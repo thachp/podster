@@ -30,6 +30,9 @@ const MARKER_HOST = "marker-host.example.org";
 
 const room = (id: string, over: Record<string, unknown> = {}) => ({ room_id: id, mode: "unattended", allowed_orgs: [], acknowledged: { public_room_warning: false }, tools: ["read", "search", "write", "edit", "shell"], network: ["github.com", MARKER_HOST, "registry.npmjs.org"], toolchains: ["python"], outputs: "share", ...over });
 const policyConfig = (over: Record<string, unknown> = {}) => ({ version: 1, revision: 1, owner_org: ORG, adapter: "claude_agent_sdk", workspace_root: "/work/podster", caps: { ...CAPS }, day_caps: { spend_micro_usd: 10_000_000 }, rooms: [room(ROOM, over), room(OTHER)] });
+/** F-18 (ruling 131): these private rooms list shell and hosts, so their unattended runs need the network acknowledgement. */
+const HOSTS = ["github.com", MARKER_HOST, "registry.npmjs.org"].sort();
+const NETWORK_ACKS = [ROOM, OTHER].map((room_id) => ({ room_id, hosts: [...HOSTS], shell: true as const }));
 const answer = (revision: number, rules: Partial<RoomRules> = {}, ws = ROOM, extra: Record<string, unknown> = {}) => ({ workspace_id: ws, revision, schema: 1, rules: { ...NONE, ...rules }, ...extra });
 
 const author = { id: "per_Person1", org: ORG, external: false, active: true, written_at: 1_700_000_000_001 };
@@ -122,7 +125,7 @@ describe("the stricter of the room's rules and the machine's policy (RP-03, RP-0
 });
 
 describe("evaluate with room rules", () => {
-  const base = { config: policyConfig(), provenance: detail("tsk_one", 1).provenance, prompt: { inputs: ["title", "instructions"], change_request_event_id: null }, authority_fresh: true, trusted_rooms: [ROOM, OTHER], budget: { spent_today_micro_usd: 0, reserved_micro_usd: 0 }, now: 1_800_000_000_000 };
+  const base = { config: policyConfig(), provenance: detail("tsk_one", 1).provenance, prompt: { inputs: ["title", "instructions"], change_request_event_id: null }, authority_fresh: true, trusted_rooms: [ROOM, OTHER], network_acknowledged: NETWORK_ACKS, budget: { spent_today_micro_usd: 0, reserved_micro_usd: 0 }, now: 1_800_000_000_000 };
   const on = (ws: string, rules?: unknown) => evaluate({ ...base, task: { id: "tsk_one", workspace_id: ws }, ...(rules === undefined ? {} : { room_rules: rules }) });
 
   it("RP-01: approval required asks in that room only, and leaves every other room's facts and key exactly as before", () => {
@@ -277,8 +280,9 @@ async function setup(config: unknown | (() => unknown) = policyConfig(), runs = 
   const reviewed: unknown[] = [];
   const prompter = { ask: async (view: AskView) => (asked.push(view), answers.shift() ?? "later"), review: async (view: unknown) => (reviewed.push(view), "later" as const) };
   const trust = { version: 1, rooms: [ROOM, OTHER].map((room_id) => ({ room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, accepted_at: 0 })) };
+  const networkAck = { version: 1, rooms: NETWORK_ACKS.map((a) => ({ room_id: a.room_id, statement_version: TRUST_STATEMENT_VERSION, statement_sha256: TRUST_STATEMENT_SHA256, hosts: a.hosts, shell: true, accepted_at: 0 })) };
   let ids = 0;
-  const deps = { poller, runs, config, adapter, prompter, clock, log, trust, newId: () => `id_${++ids}`, checkInMs: CHECK_IN_MS };
+  const deps = { poller, runs, config, adapter, prompter, clock, log, trust, networkAck, newId: () => `id_${++ids}`, checkInMs: CHECK_IN_MS };
   let lifecycle = await Lifecycle.open(deps);
   const stop = new AbortController();
   const offer = (d: Detail) => {

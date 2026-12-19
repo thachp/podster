@@ -12,8 +12,9 @@
  * only picks which statement is shown; nothing but the typed word records either.
  *
  * `podster trust <ws_…> --network` (F-5 of the M7 security review) records the shell-and-network acknowledgement, by
- * typing `acknowledge`: an unattended room with `shell`, a listed host and a repository Runner hasn't read as public needs
- * it. It's offered only for a room whose entry in `policy.json` lists `shell` and at least one host, and records those
+ * typing `acknowledge`: an unattended room with `shell` and a listed host needs it where the repository isn't read as
+ * public, the room is private, or the run has references (F-18, ruling 131). It's offered, whatever the repository,
+ * only for a room whose entry in `policy.json` lists `shell` and at least one host, and records those
  * exact hosts with the trust statement's version and hash in `shell-network.json`. Nothing is sent to Podster.
  */
 import { parsePolicyConfig } from "../core/policy.js";
@@ -159,7 +160,7 @@ async function runNetwork(deps: TrustDeps, room: string): Promise<number> {
   const answer = await terminal.question(`Type ${NETWORK_WORD} to acknowledge this for ${room}: `);
   const next = answer.trim() === NETWORK_WORD ? withNetworkAcknowledgement(record, room, entry.network, deps.now()) : null;
   if (next === null) {
-    say("Not acknowledged. Nothing was recorded, and unattended runs in this room still ask you first while its repository isn't read as public.");
+    say("Not acknowledged. Nothing was recorded, and unattended runs in this room still ask you first while its repository isn't read as public, the room is private, or the run reads references.");
     return 1;
   }
   await writeTrustRecord(deps.home, next, NETWORK_FILE);

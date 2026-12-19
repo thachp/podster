@@ -110,8 +110,9 @@ const USAGE = `Podster Runner (M7: pairing, the inbox loop, and tasks through th
                                                    accept it by typing share. Until you do, a public room set to
                                                    outputs "share" still holds the agent's words for you.
   trust   <ws_…> --network                         Acknowledge, by typing acknowledge, that a room with shell and
-                                                   listed hosts can send a private repository's code to those
-                                                   hosts. Until you do, its unattended runs ask you first.
+                                                   listed hosts can send what the public can't read to those hosts:
+                                                   needed where the repository isn't read as public, the room is
+                                                   private, or runs read references. Until then, unattended runs ask.
   config  specialists [--set <ids>|all|none]       Choose which specialists this Runner advertises, by catalog ID
                                                    or number, and tell Podster, with no new pairing. Advertising
                                                    nothing is the default. Advertising grants nothing: a workroom's

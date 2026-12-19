@@ -65,7 +65,9 @@ const current = (room = ROOM, at = NOW - 1) => ({ room_id: room, statement_versi
 
 describe("the statement's text lives in Runner", () => {
   it("has words, a version and the SHA-256 of exactly those words", () => {
-    expect(TRUST_STATEMENT_VERSION).toBe(2);
+    // Version 3 (F-18, ruling 131) widened point 3; the hash is pinned so the words can't change without it.
+    expect(TRUST_STATEMENT_VERSION).toBe(3);
+    expect(TRUST_STATEMENT_SHA256).toBe("1c6011b160b07a202c8aacec6151ee5fb7d347cfa51e7f4307385e6c168e730e");
     expect(TRUST_STATEMENT_SHA256).toBe(createHash("sha256").update(TRUST_STATEMENT, "utf8").digest("hex"));
     expect(TRUST_STATEMENT).toContain(`version ${TRUST_STATEMENT_VERSION}`);
   });
@@ -73,8 +75,14 @@ describe("the statement's text lives in Runner", () => {
   it("states the residual risk the review names: forged labels, listed hosts, the combination, the provider, spend, and how to stop", () => {
     // R-21's residual, S-51's channels, F-5's combination, the provider seeing room content (F-3's fix), condition 3's caps
     // and condition 4's stops.
-    for (const words of ["compromised", "labeled", "network", "fully reachable", "CDN", "shell", "private repository", "provider", "caps", '"ask"', "podster stop", "disconnect"])
+    for (const words of ["compromised", "labeled", "network", "fully reachable", "CDN", "shell", "isn't read as public", "the room is private", "reads references", "provider", "caps", '"ask"', "podster stop", "disconnect"])
       expect([words, TRUST_STATEMENT.includes(words)]).toEqual([words, true]);
+  });
+
+  it("counts a version 2 acceptance as none, so every room asks again under version 3", () => {
+    const v2 = { room_id: ROOM, statement_version: 2, statement_sha256: "ed3008875c50e8c724c8ceed1cbd54e9f3715f6ed822d0184b5a72fad7b981e6", accepted_at: NOW - 1 };
+    expect(acceptedRooms({ version: 1, rooms: [v2] }, NOW)).toEqual([]);
+    expect(acceptedRooms({ version: 1, rooms: [current()] }, NOW)).toEqual([ROOM]);
   });
 
   it("shows the whole statement, the room, the version, the hash and the word to type", () => {

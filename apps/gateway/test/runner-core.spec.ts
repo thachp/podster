@@ -900,6 +900,8 @@ describe("Runner's core against the gateway", () => {
     const identity = (await poller.request("get_identity")) as { org_id: string };
     const read = readRoomFacts(id, await poller.request("get_workspace", { workspace_id: id }));
     // Its own organization's room: the organization is told. It holds no push grant, so the repository isn't: unknown.
+    // It holds no merge or deploy grant (F-13), so there's no `grants` and Runner says nothing of them (apps/api's
+    // setup-facts spec covers the grants themselves).
     expect(read).toEqual({ ok: true, facts: { room_id: id, org_id: person.org } });
     if (!read.ok) return;
     const plan = planSetup({ existing: null, owner_org: identity.org_id, facts: read.facts, workspace_root: "/work/podster", allow_room_org: false, runner_home: "/home/owner/.podster-runner" });
@@ -910,12 +912,14 @@ describe("Runner's core against the gateway", () => {
     let text: string = plan.text;
     const config = () => JSON.parse(text) as unknown;
     const adapter: RunAdapter = { start: async () => Promise.reject(new Error("no runs here")), confirmStopped: async () => true };
-    const rooms = new RoomFacts({ poller, policy: { read: async () => text, write: async (next, expected) => (expected === text ? ((text = next), "written" as const) : ("changed" as const)) }, home: "/home/owner/.podster-runner", prompter: {}, clock, log: machine.deps.log });
+    const told: string[] = [];
+    const rooms = new RoomFacts({ poller, policy: { read: async () => text, write: async (next, expected) => (expected === text ? ((text = next), "written" as const) : ("changed" as const)) }, home: "/home/owner/.podster-runner", prompter: { heldGrants: (line) => void told.push(line) }, clock, log: machine.deps.log });
     const lifecycle = await Lifecycle.open({ poller, runs: new MemoryRunStore(), config, adapter, prompter: { ask: async () => "later" as const }, rooms, clock, log: machine.deps.log });
     const before = text;
     expect(await lifecycle.tick(new AbortController().signal)).toBe("idle");
     expect(text).toBe(before);
     expect(machine.lines.map((l) => JSON.parse(l)).filter((l) => l.at === "rooms.facts")).toEqual([]);
+    expect(told).toEqual([]);
   });
 });
 

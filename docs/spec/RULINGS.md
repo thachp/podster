@@ -744,3 +744,14 @@ Addendum, 2026-12-18, architect, after the review of PR 1307 (no must-fix):
 ### Ruling 129
 
 2026-12-18, M7 review F-10, architect, under the owner's delegation. Runner's diagnostics file (`logs/errors.jsonl`) is the owner's local support file, not a log under decision 29's condition 5. It stays on the owner's machine, and Runner never uploads it. It must still carry no tokens, keys or provider credentials, and the review's existing checks on that stay.
+
+### Ruling 130
+
+2026-12-18, [AGENT-TOKEN-RULESETS.md](AGENT-TOKEN-RULESETS.md) (PR 1314), architect, under the owner's delegation, on M7 review F-6 (S-21). The design is accepted. The three rulesets are `podster-branches`, `podster-tasks` and `podster-tags`, added at provisioning and by an additive backfill gated on `repo_link.branch_rules_at`. On its four questions:
+
+1. **The tag ruleset has no bypass actor.**
+2. **Releases that rulesets can't block are accepted and recorded:** draft releases, and releases on tags a working copy already carries. They're named in the doc's known limits.
+3. **The link stays `ready` while adding the rulesets keeps failing.** After 3 failures, an operator alert fires as a new finding code, which feeds the operator alerts of [ruling 123](#ruling-123). The cutoff for degrading is "before production": the production gate requires every managed repository's `branch_rules_at` to be set. No calendar date for now.
+4. **Fast-forwards on another task's branch are accepted,** because the merge job merges only the reviewed commit.
+
+Also required: the readiness read-back's 5-ruleset limit is raised, and a longer list fails closed instead of being cut off. Spikes S1 to S3, and the check that `~ALL` works for a tag target, need real GitHub App tokens on `podsterdev` repositories. They are owner items before the build starts: they need the owner's go-ahead or the owner running them. The M7 review's F-6 reference to `repository.ts:495-520` is stale; Runner's push is now at `apps/runner/src/core/repository.ts:542`.

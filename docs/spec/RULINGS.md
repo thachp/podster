@@ -736,3 +736,11 @@ Addendum, 2026-12-18, architect, after the review of PR 1307 (no must-fix):
 ### Ruling 127
 
 2026-12-18, M7 review F-15, architect, under the owner's delegation. Accepted, as M2's wake was: R-16's rebinding clause on Podster's side rests on Cloudflare's egress not reaching private addresses. `check_wake_url` (`crates/egress`) decides by name, when a wake URL is set and again before each send, and refuses IP literals and names that aren't public. No staging test of a name resolving to a private address is owed. Runner's own egress proxy is unchanged: it still checks every resolved address.
+
+### Ruling 128
+
+2026-12-18, M7 review F-14, architect, under the owner's delegation. Accepted, with the 303 as the fix, as the review offers. The approval code appears only in the claim link's first request URL. That request moves it into an HttpOnly `__Host-` cookie and redirects with `Referrer-Policy: no-referrer`, and Podster's logs carry IDs only. Moving the code into a fragment would take two hosts (the gateway and the application host) plus a contract change, for little gain. It can be reopened if a log outside Podster's control is found recording that URL.
+
+### Ruling 129
+
+2026-12-18, M7 review F-10, architect, under the owner's delegation. Runner's diagnostics file (`logs/errors.jsonl`) is the owner's local support file, not a log under decision 29's condition 5. It stays on the owner's machine, and Runner never uploads it. It must still carry no tokens, keys or provider credentials, and the review's existing checks on that stay.

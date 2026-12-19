@@ -755,3 +755,14 @@ Addendum, 2026-12-18, architect, after the review of PR 1307 (no must-fix):
 4. **Fast-forwards on another task's branch are accepted,** because the merge job merges only the reviewed commit.
 
 Also required: the readiness read-back's 5-ruleset limit is raised, and a longer list fails closed instead of being cut off. Spikes S1 to S3, and the check that `~ALL` works for a tag target, need real GitHub App tokens on `podsterdev` repositories. They are owner items before the build starts: they need the owner's go-ahead or the owner running them. The M7 review's F-6 reference to `repository.ts:495-520` is stale; Runner's push is now at `apps/runner/src/core/repository.ts:542`.
+
+### Ruling 131
+
+2026-12-19, [RUNNER-ROOM-CONTENT-EGRESS.md](RUNNER-ROOM-CONTENT-EGRESS.md) (PR 1316), architect, under the owner's delegation, on M7 review F-18. The four recommended answers in its section 4 are accepted as written:
+
+1. **The trigger is any of three.** An unattended run in a room that lists `shell` and at least one `network` host needs the shell-and-network acknowledgement when any of these holds: the room's repository isn't read as public, the run's provenance says the room is private, or the run's facts carry `references: true`.
+2. **There is one acknowledgement.** It is F-5's: the same `podster trust <room> --network` command, the same word, the same `shell-network.json` and the same record shape, binding and lapse. Only its wording widens.
+3. **The trust statement moves to version 3.** Point 3 is rewritten to name all three conditions. Every trust acceptance and every network acknowledgement lapses once.
+4. **The mid-run residual is accepted.** After a room flips to private mid-run, there is a window of up to one check-in (at most 60 s) before the run stops. Within that window, reference reads come under Rust's scope for the current state.
+
+Runner test.39 ships trust statement v2, so pilot owners re-accept once for v2 and again for v3. That is accepted, because Runner is still a test pre-release. This is Runner only: no contract or migration change. A separate builder builds it.

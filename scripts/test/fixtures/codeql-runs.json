@@ -1,0 +1,23 @@
+{
+  "total_count": 2,
+  "workflow_runs": [
+    {
+      "conclusion": "success",
+      "event": "pull_request",
+      "head_sha": "37cd188dd77cafa590c0920a5f852e70d6f6a4de",
+      "id": 51063247971,
+      "name": "CI",
+      "path": ".github/workflows/ci.yml",
+      "status": "completed"
+    },
+    {
+      "conclusion": "success",
+      "event": "dynamic",
+      "head_sha": "37cd188dd77cafa590c0920a5f852e70d6f6a4de",
+      "id": 51063238999,
+      "name": "PR #1331",
+      "path": "dynamic/github-code-scanning/codeql",
+      "status": "completed"
+    }
+  ]
+}

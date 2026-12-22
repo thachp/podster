@@ -18,7 +18,13 @@ With no flag it only reports. It passes when ALL of these hold, and prints each 
     branch whose every changed file, and the old path of every renamed one, is under docs/, or
     is a Markdown file other than CLAUDE.md and outside .claude/ and .github/
   - code scanning has an analysis of this exact head for every language its default setup lists,
-    and the "Analyze (<language>)" check of each, and "CodeQL", are there and weren't skipped
+    and the "Analyze (<language>)" check of each, and "CodeQL", are there and weren't skipped.
+    When a language has no analysis, CodeQL's own runs of the sha are read: one still queued or
+    running is waited for (every 30 s, 15 minutes at most) and the analyses are read again. If
+    CodeQL never started on the head (GitHub sometimes doesn't fire it when a pull request opens)
+    it says so, and that the fix is a new head: push an empty commit or run
+    `gh pr update-branch <pr>`, then run merge-gate at the new sha. Nothing passes a language
+    without an analysis of the exact sha.
   - ci.yml on main still has exactly the jobs this script expects
   - every file it changes could be listed, and none of them changes the forward-only migration
     guard, unless --ack-migration-guard is given (see below)
@@ -73,7 +79,7 @@ It never dismisses an alert, resolves a conflict, updates a branch or reruns any
 and is looked into.
 
 The reads GitHub sometimes fails for a moment are asked again: the code scanning alerts, the
-files it changes, the checks and the merge state. Each of those gh calls has a deadline (60 s, or PODSTER_GH_DEADLINE seconds),
+files it changes, CodeQL's runs, the checks and the merge state. Each of those gh calls has a deadline (60 s, or PODSTER_GH_DEADLINE seconds),
 and one that fails or times out is asked again after 30 s, three tries in all, before the gate
 refuses as it would have. Only a failed read is asked again; an answer GitHub gave is judged as
 it is.
@@ -159,6 +165,9 @@ gh_read() { # gh_read WHAT GH-ARGS...: gh's answer on stdout; fails after three 
   return 1
 }
 
+# The clock, for the waits below: `date +%s`, or -1 when it can't be read, which every wait counts as its time gone.
+now() { local t; t=$(date +%s 2> /dev/null) || t=; [[ "$t" =~ ^[0-9]+$ ]] && echo "$t" || echo -1; }
+
 # The pull request itself, and its head. Nothing else is read unless these all hold.
 pull=$(gh pr view "$pr" --json state,isDraft,isCrossRepository,baseRefName,headRefName,headRefOid \
   --jq '[.state, (.isDraft | tostring), (.isCrossRepository | tostring), .baseRefName, .headRefName, .headRefOid] | @tsv') \
@@ -200,9 +209,52 @@ languages=$(gh api "repos/{owner}/{repo}/code-scanning/default-setup" --jq '
   | .languages as $all
   | [$all[] | select(. as $one | any($all[]; . != $one and (split("-") | index($one) != null)) | not)]
   | unique | .[]' 2>&1) || { setup_error=$languages; languages=; }
-analysed=$(gh api "repos/{owner}/{repo}/code-scanning/analyses?ref=refs/pull/$pr/head&per_page=100" --jq "
-  if type == \"array\" then [.[] | select(.commit_sha == \"$sha\") | .category] | unique | .[] else error(\"not a list\") end") \
-  || analysed=unreadable
+read_analysed() {
+  gh api "repos/{owner}/{repo}/code-scanning/analyses?ref=refs/pull/$pr/head&per_page=100" --jq "
+    if type == \"array\" then [.[] | select(.commit_sha == \"$sha\") | .category] | unique | .[] else error(\"not a list\") end"
+}
+analysed=$(read_analysed) || analysed=unreadable
+not_analysed() { # the languages with no analysis of this head, space-separated
+  local language list=
+  for language in $languages; do
+    grep -q -x -F "/language:$language" <<< "$analysed" || list="$list $language"
+  done
+  echo "${list# }"
+}
+
+# A head missing an analysis is often one whose CodeQL run hasn't finished, or never started: since about 2026-12-21
+# GitHub's default setup has made no run at all for a pull request's opening head, though it still runs on a later push.
+# So CodeQL's own runs of this exact sha are read (its workflow is dynamic, at the path below): while one is queued or
+# running it is waited for, every 30 s for at most 15 minutes, and the analyses are read again once it has finished.
+# This only explains and waits. Whatever the runs say, a language with no analysis of this exact sha is still refused
+# below; nothing here can pass a head without one.
+CODEQL_PATH=dynamic/github-code-scanning/codeql
+codeql=
+if [ -n "$languages" ] && [ "$analysed" != unreadable ] && [ -n "$(not_analysed)" ]; then
+  waited=0
+  waiting_since=$(now)
+  while :; do
+    runs=$(gh_read "CodeQL's runs of this head" api "repos/{owner}/{repo}/actions/runs?head_sha=$sha&per_page=100" --jq "
+      if (.workflow_runs | type) == \"array\"
+      then [.workflow_runs[] | select(.path == \"$CODEQL_PATH\") | .status] | join(\" \")
+      else error(\"not a list\") end") || { codeql=unreadable; break; }
+    if [ -z "$runs" ]; then codeql=none; break; fi
+    if ! grep -q -v -x completed <<< "${runs// /$'\n'}"; then # every run, one per line, has completed
+      codeql=completed
+      analysed=$(read_analysed) || analysed=unreadable
+      break
+    fi
+    clock=$(now)
+    if [ "$waited" -ge 30 ] || [ "$waiting_since" -lt 0 ] || [ "$clock" -lt 0 ] || [ $((clock - waiting_since)) -ge 900 ]; then
+      codeql=running
+      break
+    fi
+    waited=$((waited + 1))
+    echo "        CodeQL is still running on this head ($runs), waiting 30 s for its analysis ($waited of 30)"
+    sleep 30
+  done
+fi
+
 if [ -z "$languages" ] && grep -q 'HTTP 403' <<< "${setup_error:-}"; then
   bad "could not read which languages code scanning analyses: GitHub answered 403. The token needs permission to read the code scanning default setup, which for a fine-grained token is Administration: read"
 elif [ -z "$languages" ]; then
@@ -217,6 +269,15 @@ else
       bad "code scanning has no analysis of this head for $language, so its empty alert list means nothing"
     fi
   done
+  missing=$(not_analysed)
+  if [ -n "$missing" ]; then
+    case "$codeql" in
+      none) bad "CodeQL never started on this head (GitHub didn't fire it on PR open); push an empty commit or run \`gh pr update-branch $pr\`, then rerun merge-gate at the new sha" ;;
+      completed) bad "CodeQL's run of this head finished without an analysis for $missing; look into that run, which this gate never reruns" ;;
+      running) bad "CodeQL was still running on this head after 15 minutes; run merge-gate again once it has finished" ;;
+      unreadable) bad "could not read whether CodeQL ran on this head" ;;
+    esac
+  fi
 fi
 
 # ci.yml's jobs on the base, against the list above.
@@ -375,7 +436,6 @@ fi
 # waits when GitHub fails it, so the whole wait is at most about 66 s plus one such read: about five minutes with the
 # default 60 s deadline (it was ten reads with no clock, which with failing reads could run to about 40 minutes). The
 # clock is `date +%s`; a clock that can't be read counts as the minute gone, so it stops asking sooner, never later.
-now() { local t; t=$(date +%s 2> /dev/null) || t=; [[ "$t" =~ ^[0-9]+$ ]] && echo "$t" || echo -1; }
 started=$(now)
 tries=0
 while :; do

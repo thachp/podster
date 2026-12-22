@@ -1,6 +1,6 @@
 # Upload policy
 
-Status: **approved by the owner on 2026-11-06. Uploading and downloads are deployed to staging. Linking input assets to tasks is built locally and undeployed; scanning's API side isn't built.** M2's "upload policy passes" gate stays open until these rules have been checked on a deployment. Design: [ADR 0006](../adr/0006-uploads-and-scanning.md). Decisions: [50 to 59](PRODUCT.md#decisions-needed).
+Status: **approved by the owner on 2026-11-06. Uploading and downloads are deployed to staging. Linking input assets to tasks is built locally and undeployed; scanning's API side isn't built.** *Built status, 2026-12-22 (checked against `origin/main`):* both are built: linking input assets in PR 142 (`apps/api/src/workspace/asset_links.rs`) and scanning's API side in PR 125 (the `/internal/scan-result` route, `apps/api/src/lib.rs:76`, and the scan queue in `apps/api/src/objects.rs`). This note doesn't say whether either is deployed or whether the gate's check has run. The original text is kept. M2's "upload policy passes" gate stays open until these rules have been checked on a deployment. Design: [ADR 0006](../adr/0006-uploads-and-scanning.md). Decisions: [50 to 59](PRODUCT.md#decisions-needed).
 
 ## Limits
 

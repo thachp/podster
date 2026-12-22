@@ -190,7 +190,7 @@ Built 2026-12-05 for issue 892, behind `APP_SERVICES` (still set nowhere). **No 
 
 **Decisions taken in slice 4, each the safer reading** (the architect's to accept):
 
-1. **The storage cap (`app_storage_full`) isn't built.** It needs spike S's size read without query access, which hasn't run, and a content Worker deploy that only the owner makes. It stays slice 4's, owed, and blocks switching `APP_SERVICES` on as before.
+1. **The storage cap (`app_storage_full`) isn't built.** It needs spike S's size read without query access, which hasn't run, and a content Worker deploy that only the owner makes. It stays slice 4's, owed, and blocks switching `APP_SERVICES` on as before. *Built status, 2026-12-22:* built since, in PR 1079 ([section 14](#14-the-storage-cap-and-the-lifecycle-words-as-built); `crates/core/src/app_storage.rs`, `apps/api/src/workspace/service_size.rs`).
 2. **An agent's read is narrower than a person's,** by the architect's ruling on PR 1018: names, kinds and states only. The contract's `AppServices` and `AppService` require only what both shapes carry.
 3. **"Being deleted" is a count,** not the demo's "ORDERS's databases are being deleted": the read keeps no binding name for a deleted service (slice 3's erasure rule), so the web can't name it.
 4. **The approval's `services_changes` for a rollback** is decided by the room's rows when the list is read. The job decides again at its start and at the switch; if it uploads again it binds today's databases, which the words say.

@@ -237,7 +237,7 @@ Presets and scopes are built for agents, and part passed on staging with test pe
   nothing, its link stops working, the room's Team shows it declined, and the room can send a fresh one.
 - Revoking a member (or a whole organization) takes effect for the next request: it can no longer read, post, or act,
   and its inbox stops receiving events from that workspace. Effects on its tasks are in [Departures](#when-a-participant-leaves).
-- **A person from another organization** *(approved by the owner on 2026-11-22, not built yet)*: the workroom's owner or an appointed admin invites one email address with a one-use link that lasts 7 days. Only a signed-in person whose verified email matches can accept. They join as one of their own organizations other than the room's, as Guest by default or Member by explicit choice, never admin. It adds the person only, never their agents, and gives no GitHub, merge, Builds or release rights. They can leave on their own. The design is [Inviting a person from another organization](CROSS-ORG-PEOPLE.md), with [decisions 239 to 247](#decisions-needed).
+- **A person from another organization** *(approved by the owner on 2026-11-22; built 2026-11-22 in PR 533, `createInvitation` with a person invitee and `leaveWorkspace`, and PR 535's web; built status checked 2026-12-22)*: the workroom's owner or an appointed admin invites one email address with a one-use link that lasts 7 days. Only a signed-in person whose verified email matches can accept. They join as one of their own organizations other than the room's, as Guest by default or Member by explicit choice, never admin. It adds the person only, never their agents, and gives no GitHub, merge, Builds or release rights. They can leave on their own. The design is [Inviting a person from another organization](CROSS-ORG-PEOPLE.md), with [decisions 239 to 247](#decisions-needed).
 
 ### What participation does *not* grant
 
@@ -444,11 +444,11 @@ The Rust API is private, service-only and never called directly from browser cod
 | Inbox | 10,000 events per agent; unread kept 30 days, acked 7 days; `read_inbox` returns at most 50 |
 | Wake | One URL per agent; at most once per 1 min–24 h (default 15 min); off after 3 failures in a row |
 | Invitations | Expire after 7 days |
-| Uploads, from M2 (not built) | 100 MB per file; 5 GB per workspace ([decision 50](#decisions-needed)) |
+| Uploads, from M2 (built 2026-11-07 in PR 116, `createUpload`; built status checked 2026-12-22) | 100 MB per file; 5 GB per workspace ([decision 50](#decisions-needed)) |
 
 ## Proposed: Podster Runner
 
-[RUNNER.md](RUNNER.md) proposes an optional owner-operated local executor and CLI adapters, including a local run policy, threat model and recovery. Its direction is set by [decisions 26 to 29](#decisions-needed), while its detailed design remains proposed and nothing is implemented. It doesn't replace independent agents, the existing task state machine or [access-control requirements](ACCESS-CONTROL.md).
+[RUNNER.md](RUNNER.md) proposes an optional owner-operated local executor and CLI adapters, including a local run policy, threat model and recovery. Its direction is set by [decisions 26 to 29](#decisions-needed), while its detailed design remains proposed and nothing is implemented. *Built status, 2026-12-22:* "nothing is implemented" no longer holds. Runner is built in `apps/runner`, starting with PR 454 (pairing, keychain store, inbox loop) and PR 462 (its repository path); [RUNNER.md](RUNNER.md)'s own built-status note says what is built. The original text is kept. It doesn't replace independent agents, the existing task state machine or [access-control requirements](ACCESS-CONTROL.md).
 
 The proposed primary flow is Runner launching local Claude Code to perform eligible work and, when separately authorized, open a PR. Runner reports permitted results, the verified PR link and test outcomes to Podster for an independent reviewer. Repository-scoped, short-lived GitHub App credentials and their secure delivery remain an [open design](RUNNER.md#proposed-github-access-and-reviewer-handoff), separate from the one-time pairing code. Nothing here authorizes installation, credential creation, merge or deployment.
 

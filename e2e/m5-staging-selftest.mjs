@@ -16,7 +16,7 @@ import { probeArgs } from "./m5-delivery-probe.mjs";
 import { ACCOUNT_ENV, closeTails, downWithin, openTail, refusalLines, requestHolds, STAY_UP_SECONDS, TAIL_ARGS, tailEnv, tailFault, without, wranglerReason } from "./m5-tails.mjs";
 import {
   absentId, ASKPASS_SCRIPT, cloneUrlProblem, CREDENTIAL_ENV, deliveryBody, deliveryOutcomes, deliveryProblem, deliveryTrace, gatewaySaid, LINE_WAIT_MS, LOST_AFTER_MS, requestIsFor, stopWaiting, GrantLedger, gitEnv, isCommitSha, LATE_MERGE_MS, CLOCK_SKEW_MS, leaks, loggedText, logHits, lostAuthorityEnding, worstCaseSeconds, mergeCommitProblems, movedHeadEnding, parseArgs, PLAN,
-  releaseStatusProblems, repositoryOrgProblem, requesterProblem, reviewStatusProblems, rulesetProblems, scrub, secretProblem, SIGN_UPS, signDelivery, STAGING, STAGING_APP, STAGING_ORG, stagingConfig, stagingOnly,
+  releaseStatusProblems, repositoryOrgProblem, requesterProblem, reviewStatusProblems, rulesetProblems, RULESETS, scrub, secretProblem, SIGN_UPS, signDelivery, STAGING, STAGING_APP, STAGING_ORG, stagingConfig, stagingOnly,
   STEADY, steady, Tally, WEBHOOK_PATH, WEBHOOK_SECRET_ENV, webhookSecretProblem,
 } from "./m5-staging-lib.mjs";
 
@@ -294,9 +294,9 @@ check(!webhookSecretProblem("zq9-zq9").includes("zq9"), "a refused webhook secre
   const event = { outcome: "ok", event: { request: { url: "https://gateway-staging.podster.dev/api/v1/workspaces/ws_1", headers: { cookie: "session-cookie-value-123" } } }, logs: [{ message: ['{"event":"merge.pass_failed","ws":"ws_1","task":"tsk_1","code":"provider_unavailable"}'] }], exceptions: [] };
   const text = loggedText([event]);
   check(text.includes("merge.pass_failed") && !text.includes("session-cookie-value-123") && !text.includes("gateway-staging"), "what a Worker logged is read from its logs and exceptions, never from the request the tail shows beside them");
-  const needles = [{ label: "a token", value: "ghs_secretsecretsecret" }, { label: "a branch name", value: "e2e/change-1" }, { label: "a short one", value: "e2e" }, { label: "nothing", value: undefined }];
+  const needles = [{ label: "a token", value: "ghs_secretsecretsecret" }, { label: "a branch name", value: "podster/e2e-change-1" }, { label: "a short one", value: "e2e" }, { label: "nothing", value: undefined }];
   check(leaks(text, needles).length === 0, "IDs and codes alone hold none of the run's strings");
-  const leaked = leaks(`${text} pushed e2e/change-1 with ghs_secretsecretsecret e2e`, needles);
+  const leaked = leaks(`${text} pushed podster/e2e-change-1 with ghs_secretsecretsecret e2e`, needles);
   check(JSON.stringify(leaked) === JSON.stringify(["a token", "a branch name"]) && !leaked.join().includes("ghs_"), "a token and a branch name in a log are found, by their labels and never their values; a string under 8 characters isn't looked for");
 }
 
@@ -377,11 +377,11 @@ check(absentId("tsk_aa") === null && absentId("nounderscore") === null, "an ID t
   {
     const token = `ghs_${"Z9".repeat(12)}`;
     const line = (fields) => ({ logs: [{ level: "log", message: [JSON.stringify(fields)] }], exceptions: [] });
-    const needles = [{ label: "a repository token", value: token }, { label: "an agent's OAuth access token", value: "oauth-access-token-value" }, { label: "an invitation token", value: "inv_0123456789abcdef" }, { label: "the sign-up secret", value: "s".repeat(40) }, { label: "the webhook secret", value: "w".repeat(40) }, { label: "a branch name", value: "e2e/change-1" }, { label: "too short to look for", value: "e2e" }, { label: "nothing", value: undefined }];
+    const needles = [{ label: "a repository token", value: token }, { label: "an agent's OAuth access token", value: "oauth-access-token-value" }, { label: "an invitation token", value: "inv_0123456789abcdef" }, { label: "the sign-up secret", value: "s".repeat(40) }, { label: "the webhook secret", value: "w".repeat(40) }, { label: "a branch name", value: "podster/e2e-change-1" }, { label: "too short to look for", value: "e2e" }, { label: "nothing", value: undefined }];
     const clean = [{ app: "api", events: [line({ at: "provider.delivery", delivery: "d-1", room: "ws_1", outcome: "nudged" }), line({ event: "merge.pass_failed", ws: "ws_1", code: "provider_unavailable" }), { logs: null }, {}] }, { app: "gateway", events: [line({ at: "github.webhook", delivery: "d-1", outcome: "accepted" })] }];
     check(logHits(clean, needles).length === 0, "lines of IDs and codes hold nothing of the run's");
     const dirty = [
-      { app: "api", events: [line({ event: "merge.pass_failed", ws: "ws_1", detail: `pushed e2e/change-1 with ${token}` }), line({ at: "provider.delivery", delivery: "d-1", outcome: "nudged" })] },
+      { app: "api", events: [line({ event: "merge.pass_failed", ws: "ws_1", detail: `pushed podster/e2e-change-1 with ${token}` }), line({ at: "provider.delivery", delivery: "d-1", outcome: "nudged" })] },
       { app: "gateway", events: [line({ at: "mcp.call", authorization: "Bearer oauth-access-token-value" }), { logs: [{ message: [`plain text with ${"s".repeat(40)}`] }], exceptions: [{ name: "Error", message: `invite inv_0123456789abcdef and ${"w".repeat(40)}` }] }] },
       { app: "web", events: [line({ at: `oauth-access-token-value`, note: "the event name itself is the token" }), { event: { request: { headers: { cookie: "s".repeat(40) } } }, logs: [], exceptions: [] }] },
     ];
@@ -562,24 +562,43 @@ for (const url of ["https://github.com.example.com/podsterdev/e2e.git", "http://
 // ---- GitHub's answers ----
 const APP = 5695088;
 const onDefault = { target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } } };
-const review = { id: 1, ...onDefault, rules: [{ type: "pull_request", parameters: {} }, { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: APP }] } }] };
-const update = { id: 2, ...onDefault, rules: [{ type: "update" }] };
+const review = { id: 1, name: "podster-review", ...onDefault, rules: [{ type: "pull_request", parameters: {} }, { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: APP }] } }] };
+const update = { id: 2, name: "podster-update", ...onDefault, rules: [{ type: "update" }] };
+const branches = { id: 3, name: "podster-branches", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/podster/*"] } }, rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }] };
+const taskSet = { id: 4, name: "podster-tasks", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["refs/heads/podster/*"], exclude: [] } }, rules: [{ type: "non_fast_forward" }, { type: "deletion" }] };
+const tags = { id: 5, name: "podster-tags", target: "tag", enforcement: "active", conditions: { ref_name: { include: ["~ALL"], exclude: [] } }, rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }] };
+const five = [review, update, branches, taskSet, tags];
 const none = (found) => found.problems.length === 0;
-check(none(rulesetProblems([review, update], APP)) && none(rulesetProblems([update, review], APP)) && rulesetProblems([review, update], APP).bypassRead === false, "ADR 0009's two rulesets match, in either order, and the bypass lists are said to be unread");
-const withBypass = [{ ...review, bypass_actors: [] }, { ...update, bypass_actors: [{ actor_type: "Integration", actor_id: APP, bypass_mode: "always" }] }];
+check(none(rulesetProblems(five, APP)) && none(rulesetProblems([...five].reverse(), APP)) && rulesetProblems(five, APP).bypassRead === false, "the five rulesets setup makes match, in either order, and the bypass lists are said to be unread");
+check(Object.keys(RULESETS).sort().join(",") === five.map((set) => set.name).sort().join(","), "the five expected are the five setup names");
+const merge = [{ actor_type: "Integration", actor_id: APP, bypass_mode: "always" }];
+const withBypass = [{ ...review, bypass_actors: [] }, { ...update, bypass_actors: merge }, { ...branches, bypass_actors: merge }, { ...taskSet, bypass_actors: merge }, { ...tags, bypass_actors: [] }];
 check(none(rulesetProblems(withBypass, APP)) && rulesetProblems(withBypass, APP).bypassRead === true, "with bypass lists shown, the right ones match");
+const swap = (set, changed) => five.map((s) => (s === set ? { ...s, ...changed } : s));
 const wrong = {
-  "only one ruleset": [review],
-  "a third ruleset": [review, update, { ...update, id: 3 }],
-  "the update rule missing": [review, { ...update, rules: [{ type: "deletion" }] }],
-  "one ruleset holding all three rules": [{ ...review, rules: [...review.rules, { type: "update" }] }, update],
-  "a ruleset that isn't active": [review, { ...update, enforcement: "evaluate" }],
-  "a ruleset on another branch": [{ ...review, conditions: { ref_name: { include: ["refs/heads/dev"], exclude: [] } } }, update],
-  "a ruleset with an exclusion": [review, { ...update, conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: ["refs/heads/main"] } } }],
-  "the status pinned to another App": [review, update].map((set) => JSON.parse(JSON.stringify(set).replace(String(APP), "42"))),
-  "a second required status": [{ ...review, rules: [review.rules[0], { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: APP }, { context: "ci", integration_id: APP }] } }] }, update],
-  "a bypass actor on the review ruleset": [{ ...review, bypass_actors: [{ actor_type: "Integration", actor_id: APP, bypass_mode: "always" }] }, withBypass[1]],
-  "a second bypass actor on the update ruleset": [withBypass[0], { ...update, bypass_actors: [...withBypass[1].bypass_actors, { actor_type: "OrganizationAdmin", actor_id: 1, bypass_mode: "always" }] }],
+  "only ADR 0009's two, as before F-6": [review, update],
+  "one ruleset missing": [review, update, branches, taskSet],
+  "a sixth ruleset": [...five, { ...update, id: 6, name: "e2e" }],
+  "a ruleset renamed": swap(tags, { name: "tags" }),
+  "the same name twice": [...five.slice(0, 4), { ...update, id: 5 }],
+  "the update rule missing": swap(update, { rules: [{ type: "deletion" }] }),
+  "one ruleset holding all three rules": swap(review, { rules: [...review.rules, { type: "update" }] }),
+  "a ruleset that isn't active": swap(update, { enforcement: "evaluate" }),
+  "the review ruleset on another branch": swap(review, { conditions: { ref_name: { include: ["refs/heads/dev"], exclude: [] } } }),
+  "the update ruleset with an exclusion": swap(update, { conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: ["refs/heads/main"] } } }),
+  "the branches ruleset not leaving out podster/*": swap(branches, { conditions: { ref_name: { include: ["~ALL"], exclude: [] } } }),
+  "the branches ruleset leaving out podster/** too": swap(branches, { conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/podster/**"] } } }),
+  "the branches ruleset without non_fast_forward": swap(branches, { rules: [{ type: "creation" }, { type: "update" }, { type: "deletion" }] }),
+  "the tasks ruleset on podster/**": swap(taskSet, { conditions: { ref_name: { include: ["refs/heads/podster/**"], exclude: [] } } }),
+  "the tasks ruleset with update": swap(taskSet, { rules: [...taskSet.rules, { type: "update" }] }),
+  "the tags ruleset on branches": swap(tags, { target: "branch" }),
+  "the tags ruleset without creation": swap(tags, { rules: [{ type: "update" }, { type: "deletion" }] }),
+  "the status pinned to another App": five.map((set) => JSON.parse(JSON.stringify(set).replace(String(APP), "42"))),
+  "a second required status": swap(review, { rules: [review.rules[0], { type: "required_status_checks", parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: "podster/review", integration_id: APP }, { context: "ci", integration_id: APP }] } }] }),
+  "a bypass actor on the review ruleset": withBypass.map((s) => (s.name === "podster-review" ? { ...s, bypass_actors: merge } : s)),
+  "a bypass actor on the tags ruleset": withBypass.map((s) => (s.name === "podster-tags" ? { ...s, bypass_actors: merge } : s)),
+  "a second bypass actor on the update ruleset": withBypass.map((s) => (s.name === "podster-update" ? { ...s, bypass_actors: [...merge, { actor_type: "OrganizationAdmin", actor_id: 1, bypass_mode: "always" }] } : s)),
+  "no bypass on the tasks ruleset": withBypass.map((s) => (s.name === "podster-tasks" ? { ...s, bypass_actors: [] } : s)),
   "no rulesets": [],
 };
 for (const [title, sets] of Object.entries(wrong)) check(!none(rulesetProblems(sets, APP)), `refused: ${title}`);

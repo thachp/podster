@@ -38,7 +38,7 @@ export const PLAN = [
   ["M5-04", "a request naming an organization is refused 400 invalid_argument"],
   ["M5-01", "a room admin's request, a person who isn't the owner, is recorded as pending and becomes a ready repository, with GitHub's ID recorded"],
   ["M5-02", "the repository is public and under podsterdev on GitHub, while the room is private"],
-  ["M5-01b", "GitHub shows exactly the two rulesets of ADR 0009 on the default branch, both active"],
+  ["M5-01b", "GitHub shows exactly the five rulesets setup makes (ADR 0009's two on the default branch and F-6's three), all active"],
   ["M5-03a", "a second room asking for a name GitHub already holds: setup fails name_taken, nothing is linked or adopted by the name, and a retry at once is refused 429 retry_too_soon"],
   ["M5-15a", "while that setup is failed, the room's other work goes on, a task made then is refused task_not_linked, and the first room's repository is untouched"],
   ["M5-A1", "an agent can't be made a room admin (400 invalid_argument), and has no tool to ask for a repository or give a grant"],
@@ -333,33 +333,47 @@ export function cloneUrlProblem(cloneUrl, fullName) {
 }
 
 /**
- * What's wrong with a repository's rulesets, as GitHub's public API shows them, against ADR 0009's two. An empty list
- * means they match. `bypassRead` says whether the answers carried bypass lists, which GitHub shows to administrators only.
+ * The five rulesets setup puts on a repository since F-6 (PR 1323, docs/spec/AGENT-TOKEN-RULESETS.md section 2), by
+ * name: ADR 0009's review and update rulesets on the default branch, and F-6's three. `bypass` is "merge" for the merge
+ * App alone, and "none" for no bypass actor at all.
+ */
+export const RULESETS = {
+  "podster-review": { target: "branch", include: [DEFAULT_BRANCH_REF], exclude: [], rules: "pull_request+required_status_checks", bypass: "none" },
+  "podster-update": { target: "branch", include: [DEFAULT_BRANCH_REF], exclude: [], rules: "update", bypass: "merge" },
+  "podster-branches": { target: "branch", include: ["~ALL"], exclude: ["refs/heads/podster/*"], rules: "creation+deletion+non_fast_forward+update", bypass: "merge" },
+  "podster-tasks": { target: "branch", include: ["refs/heads/podster/*"], exclude: [], rules: "deletion+non_fast_forward", bypass: "merge" },
+  "podster-tags": { target: "tag", include: ["~ALL"], exclude: [], rules: "creation+deletion+update", bypass: "none" },
+};
+
+/**
+ * What's wrong with a repository's rulesets, as GitHub's public API shows them, against the five of [`RULESETS`],
+ * checked by name, target, branches and rule types. An empty list means they match. A repository set up before F-6 has
+ * only the first two, and this run makes its repository itself, so that is never accepted here. `bypassRead` says
+ * whether the answers carried bypass lists, which GitHub shows to administrators only.
  */
 export function rulesetProblems(rulesets, mergeAppId) {
   const problems = [];
   const types = (set) => (set.rules ?? []).map((rule) => rule.type).sort().join("+");
-  if (rulesets.length !== 2) problems.push(`${rulesets.length} rulesets, not 2`);
-  const review = rulesets.filter((set) => types(set) === "pull_request+required_status_checks");
-  const update = rulesets.filter((set) => types(set) === "update");
-  if (review.length !== 1) problems.push(`${review.length} rulesets with exactly pull_request and required_status_checks`);
-  if (update.length !== 1) problems.push(`${update.length} rulesets with exactly update`);
+  const names = rulesets.map((set) => set.name).sort();
+  if (JSON.stringify(names) !== JSON.stringify(Object.keys(RULESETS).sort())) problems.push(`rulesets named ${names.join(", ") || "nothing"}, not ${Object.keys(RULESETS).sort().join(", ")}`);
   for (const set of rulesets) {
-    if (set.enforcement !== "active") problems.push(`ruleset ${set.id} is ${set.enforcement}`);
-    if (set.target !== "branch") problems.push(`ruleset ${set.id} targets ${set.target}`);
+    const want = RULESETS[set.name];
+    if (!want) continue;
+    if (set.enforcement !== "active") problems.push(`${set.name} is ${set.enforcement}`);
+    if (set.target !== want.target) problems.push(`${set.name} targets ${set.target}`);
     const refs = set.conditions?.ref_name;
-    if (JSON.stringify([refs?.include, refs?.exclude]) !== JSON.stringify([[DEFAULT_BRANCH_REF], []])) problems.push(`ruleset ${set.id} isn't on the default branch alone`);
-  }
-  for (const set of review) {
-    const rule = set.rules.find((r) => r.type === "required_status_checks")?.parameters ?? {};
-    const wanted = (rule.required_status_checks ?? []).map((c) => [c.context, c.integration_id]);
-    if (JSON.stringify(wanted) !== JSON.stringify([[STATUS_CONTEXT, mergeAppId]])) problems.push(`ruleset ${set.id} doesn't require exactly ${STATUS_CONTEXT} from the merge App`);
-    if (rule.strict_required_status_checks_policy !== false) problems.push(`ruleset ${set.id} has the strict policy on`);
-    if (set.bypass_actors && set.bypass_actors.length !== 0) problems.push(`ruleset ${set.id} has a bypass actor`);
-  }
-  for (const set of update) {
-    const bypass = (set.bypass_actors ?? []).map((a) => [a.actor_type, a.actor_id, a.bypass_mode]);
-    if (set.bypass_actors && JSON.stringify(bypass) !== JSON.stringify([["Integration", mergeAppId, "always"]])) problems.push(`ruleset ${set.id}'s bypass isn't the merge App alone`);
+    if (JSON.stringify([refs?.include, refs?.exclude]) !== JSON.stringify([want.include, want.exclude])) problems.push(`${set.name} covers ${JSON.stringify(refs?.include)} less ${JSON.stringify(refs?.exclude)}`);
+    if (types(set) !== want.rules) problems.push(`${set.name} has the rules ${types(set) || "none"}, not ${want.rules}`);
+    if (set.name === "podster-review") {
+      const rule = (set.rules ?? []).find((r) => r.type === "required_status_checks")?.parameters ?? {};
+      const wanted = (rule.required_status_checks ?? []).map((c) => [c.context, c.integration_id]);
+      if (JSON.stringify(wanted) !== JSON.stringify([[STATUS_CONTEXT, mergeAppId]])) problems.push(`${set.name} doesn't require exactly ${STATUS_CONTEXT} from the merge App`);
+      if (rule.strict_required_status_checks_policy !== false) problems.push(`${set.name} has the strict policy on`);
+    }
+    if (!set.bypass_actors) continue;
+    const bypass = set.bypass_actors.map((a) => [a.actor_type, a.actor_id, a.bypass_mode]);
+    if (want.bypass === "none" && bypass.length !== 0) problems.push(`${set.name} has a bypass actor`);
+    if (want.bypass === "merge" && JSON.stringify(bypass) !== JSON.stringify([["Integration", mergeAppId, "always"]])) problems.push(`${set.name}'s bypass isn't the merge App alone`);
   }
   return { problems, bypassRead: rulesets.length > 0 && rulesets.every((set) => Array.isArray(set.bypass_actors)) };
 }

@@ -111,7 +111,9 @@ case "$*" in
   "pr view "*" --json state,mergeCommit "*) answer merged ;;
   "pr view "*" --json state,headRefOid,mergeCommit "*) next after-merge ;;
   "api repos/{owner}/{repo}/code-scanning/alerts?ref=refs/pull/"*"/merge&state=open "*) answer alerts-merge ;;
-  "api repos/{owner}/{repo}/code-scanning/alerts?ref=refs/pull/"*"/head&state=open "*) answer alerts-head ;;
+  # With $fix/alerts-head.later, likewise: alerts a CodeQL run filed while the gate waited for it.
+  "api repos/{owner}/{repo}/code-scanning/alerts?ref=refs/pull/"*"/head&state=open "*)
+    if [ -f "$fix/alerts-head.later" ] && [ -f "$fix/codeql-runs.n" ]; then answer alerts-head.later; else answer alerts-head; fi ;;
   "api repos/{owner}/{repo}/code-scanning/default-setup "*) answer languages ;;
   # With $fix/analyses.later, the analyses read once CodeQL's runs have been read are those: a run that finishes.
   "api repos/{owner}/{repo}/code-scanning/analyses?ref=refs/pull/"*"/head&per_page=100 "*)
@@ -1216,7 +1218,7 @@ healthy; : > "$fix/analyses"; printf '%s\n' $languages | sed 's|^|/language:|' >
 printf 'queued\nin_progress\ncompleted\n' > "$fix/codeql-runs"
 check "a head whose CodeQL run is queued, then running, then done with every analysis, passes: exit 0" run 0 "$gate" 77 "$sha"
 check "  after waiting 30 s twice" test "$(grep -c '^sleep 30$' "$fix/calls")" -eq 2
-check "  saying what it waited for" said '^        CodeQL is still running on this head \(in_progress\), waiting 30 s for its analysis \(2 of 30\)$'
+check "  saying what it waited for" said '^        CodeQL has not finished on this head \(in_progress\), waiting 30 s for its analysis \(2 of 30\)$'
 check "  and reading the analyses again once the run had finished" test "$(grep -c -F 'code-scanning/analyses?ref=refs/pull/77/head' "$fix/calls")" -eq 2
 check "  then finding all four" test "$(grep -c '^ok      code scanning analysed this head for ' "$tmp/out")" -eq 4
 rm -f "$fix"/*.n
@@ -1249,20 +1251,40 @@ refused "a head CodeQL never started on" 'CodeQL never started on this head \(Gi
 : > "$fix/analyses"; echo in_progress > "$fix/codeql-runs"
 check "a CodeQL run that never finishes is waited for, then refused: exit 1" run 1 "$gate" 77 "$sha"
 check "  after 30 waits of 30 s, 15 minutes" test "$(grep -c '^sleep 30$' "$fix/calls")" -eq 30
-check "  and says so" said 'REFUSE +CodeQL was still running on this head after 15 minutes'
+check "  and says so" said 'REFUSE +CodeQL had not finished on this head after 15 minutes \(in_progress\)'
 check "  with each language still refused" test "$(grep -c 'REFUSE  code scanning has no analysis of this head for ' "$tmp/out")" -eq 4
 healthy
 
 : > "$fix/analyses"; echo in_progress > "$fix/codeql-runs"; echo 0 > "$fix/clock"; echo 100 > "$fix/clock-step"
 check "a running CodeQL run is waited for no more than 15 minutes by the clock either: exit 1" run 1 "$gate" 77 "$sha"
 check "  so with the clock 100 s on at each read, 8 waits" test "$(grep -c '^sleep 30$' "$fix/calls")" -eq 8
-check "  and refused as still running" said 'REFUSE +CodeQL was still running on this head after 15 minutes'
+check "  and refused as still running" said 'REFUSE +CodeQL had not finished on this head after 15 minutes'
 healthy
 
 : > "$fix/analyses"; echo in_progress > "$fix/codeql-runs"; touch "$fix/clock-broken"
 check "a running CodeQL run with a clock that can't be read isn't waited for: exit 1" run 1 "$gate" 77 "$sha"
 check "  no wait at all" test "$(grep -c '^sleep 30$' "$fix/calls")" -eq 0
-check "  and refused as still running" said 'REFUSE +CodeQL was still running on this head'
+check "  and refused as not finished, saying it wasn't waited for, not 15 minutes" said 'REFUSE +CodeQL had not finished on this head \(in_progress\), and the clock couldn.t be read, so it wasn.t waited for'
+check "  and nothing about 15 minutes" test "$(grep -c '15 minutes' "$tmp/out")" -eq 0
+healthy
+
+: > "$fix/analyses"; printf '%s\n' $languages | sed 's|^|/language:|' > "$fix/analyses.later"
+printf 'in_progress\ncompleted\n' > "$fix/codeql-runs"; echo 1 > "$fix/alerts-head.later"; set_check CodeQL COMPLETED NEUTRAL
+refused "a CodeQL run that files an alert while the gate waits for it" 'code scanning has 1 or more open alerts for refs/pull/77/head'
+: > "$fix/analyses"; printf '%s\n' $languages | sed 's|^|/language:|' > "$fix/analyses.later"
+printf 'in_progress\ncompleted\n' > "$fix/codeql-runs"; echo 1 > "$fix/alerts-head.later"
+check "  the report refuses, with every analysis found after the wait: exit 1" run 1 "$gate" 77 "$sha"
+check "  for the alert alone, and with its NEUTRAL CodeQL check not accepted" said 'refused, 2 problem'
+check "  the NEUTRAL refused" said 'REFUSE +check CodeQL: NEUTRAL'
+check "  having read the alerts after the wait" test "$(grep -n -E 'actions/runs|alerts\?ref=refs/pull/77/head' "$fix/calls" | tail -1 | grep -c 'alerts')" -eq 1
+healthy
+
+: > "$fix/analyses"; echo gh-fails > "$fix/analyses.later"; printf 'in_progress\ncompleted\n' > "$fix/codeql-runs"
+refused "a finished CodeQL run whose analyses then can't be read" "could not read code scanning's analyses"
+: > "$fix/analyses"; echo gh-fails > "$fix/analyses.later"; printf 'in_progress\ncompleted\n' > "$fix/codeql-runs"
+check "  the report refuses: exit 1" run 1 "$gate" 77 "$sha"
+check "  after asking for them again three times" test "$(grep -c -F 'code-scanning/analyses?ref=refs/pull/77/head' "$fix/calls")" -eq 4
+check "  with no analysis judged" test "$(grep -c 'analysis of this head for' "$tmp/out")" -eq 0
 healthy
 
 : > "$fix/analyses"; echo gh-fails > "$fix/codeql-runs"
@@ -1676,6 +1698,7 @@ real() { # the captured answers, as they were
   cp "$captured/docs-files.json" "$fix/files.json"
   cp "$captured/docs-pull.json" "$fix/changed.json"
   rm -f "$fix/compare"; cp "$captured/compare-current.json" "$fix/compare.json"
+  edit codeql-runs ".workflow_runs[].head_sha = \"$real_head\"" # captured for another head; the gate asks for this one
 }
 edit() { jq "$2" "$fix/$1.json" > "$fix/$1.new" && mv "$fix/$1.new" "$fix/$1.json"; } # edit KEY JQ
 still_open() { real; edit pull '.state = "OPEN"'; edit merge-state '.mergeStateStatus = "CLEAN"'; }
@@ -1733,8 +1756,19 @@ check "  as CodeQL never started" said 'REFUSE +CodeQL never started on this hea
 still_open; edit analyses '[.[] | .commit_sha = "ffffffffffffffffffffffffffffffffffffffff"]'
 edit codeql-runs '(.workflow_runs[] | select(.path == "dynamic/github-code-scanning/codeql")) |= (.status = "in_progress" | .conclusion = null)'
 check "the JSON with CodeQL's run in progress is waited for, then refused: exit 1" run 1 "$gate" 252 "$real_head"
-check "  as still running, from the JSON" said '^        CodeQL is still running on this head \(in_progress\)'
+check "  as still running, from the JSON" said '^        CodeQL has not finished on this head \(in_progress\)'
 check "  after 30 waits" test "$(grep -c '^sleep 30$' "$fix/calls")" -eq 30
+
+still_open; edit analyses '[.[] | .commit_sha = "ffffffffffffffffffffffffffffffffffffffff"]'
+edit codeql-runs '(.workflow_runs[] | select(.path == "dynamic/github-code-scanning/codeql")) |= (.status = null)'
+check "the JSON with CodeQL's run of no status is waited for, not read as never started: exit 1" run 1 "$gate" 252 "$real_head"
+check "  as not finished, status unknown" said 'REFUSE +CodeQL had not finished on this head after 15 minutes \(unknown\)'
+check "  and not as never started" test "$(grep -c 'never started' "$tmp/out")" -eq 0
+
+still_open; edit analyses '[.[] | .commit_sha = "ffffffffffffffffffffffffffffffffffffffff"]'
+edit codeql-runs '.workflow_runs[].head_sha = "ffffffffffffffffffffffffffffffffffffffff"'
+check "the JSON with CodeQL's run of another head only is refused: exit 1" run 1 "$gate" 252 "$real_head"
+check "  as CodeQL never started on this one" said 'REFUSE +CodeQL never started on this head'
 
 still_open; edit analyses '[.[] | .commit_sha = "ffffffffffffffffffffffffffffffffffffffff"]'; edit codeql-runs '.workflow_runs = "oops"'
 check "the JSON with a runs answer that isn't a list is refused: exit 1" run 1 "$gate" 252 "$real_head"

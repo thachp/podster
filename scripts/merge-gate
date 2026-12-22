@@ -184,22 +184,6 @@ if [ "$problems" -ne 0 ]; then
   exit 1
 fi
 
-# Code scanning's alerts, for this pull request's refs and no other. An answer that isn't a list, or no answer, counts
-# as not clean. This repository's results are filed under the head ref; the merge ref is asked too, in case that changes.
-alerts=0
-for ref in "refs/pull/$pr/merge" "refs/pull/$pr/head"; do
-  found=$(gh_read "code scanning alerts for $ref" api "repos/{owner}/{repo}/code-scanning/alerts?ref=$ref&state=open" \
-    --jq 'if type == "array" then length else error("not a list") end') || found=unknown
-  case "$found" in
-    0) ok "code scanning has no open alert for $ref" ;;
-    "" | *[!0-9]*) bad "could not read code scanning alerts for $ref"; alerts=unknown ;;
-    *)
-      bad "code scanning has $found or more open alerts for $ref"
-      if [ "$alerts" != unknown ]; then alerts=$((alerts + found)); fi
-      ;;
-  esac
-done
-
 # An empty alert list means nothing for a head nobody analysed, or that only some languages were analysed for. So
 # every language code scanning is set up for must have an analysis of this exact sha. The languages come from the
 # repository's default setup, which is where its CodeQL workflow is defined: there is no workflow file. A language
@@ -209,8 +193,10 @@ languages=$(gh api "repos/{owner}/{repo}/code-scanning/default-setup" --jq '
   | .languages as $all
   | [$all[] | select(. as $one | any($all[]; . != $one and (split("-") | index($one) != null)) | not)]
   | unique | .[]' 2>&1) || { setup_error=$languages; languages=; }
-read_analysed() {
-  gh api "repos/{owner}/{repo}/code-scanning/analyses?ref=refs/pull/$pr/head&per_page=100" --jq "
+read_analysed() { # read_analysed [again]: with "again", read as the other flaky reads are, three tries
+  local read=(gh)
+  [ "${1:-}" = again ] && read=(gh_read "code scanning's analyses")
+  "${read[@]}" api "repos/{owner}/{repo}/code-scanning/analyses?ref=refs/pull/$pr/head&per_page=100" --jq "
     if type == \"array\" then [.[] | select(.commit_sha == \"$sha\") | .category] | unique | .[] else error(\"not a list\") end"
 }
 analysed=$(read_analysed) || analysed=unreadable
@@ -227,7 +213,8 @@ not_analysed() { # the languages with no analysis of this head, space-separated
 # So CodeQL's own runs of this exact sha are read (its workflow is dynamic, at the path below): while one is queued or
 # running it is waited for, every 30 s for at most 15 minutes, and the analyses are read again once it has finished.
 # This only explains and waits. Whatever the runs say, a language with no analysis of this exact sha is still refused
-# below; nothing here can pass a head without one.
+# below; nothing here can pass a head without one. Only the first page of runs (100) is read: the worst a longer list
+# could do is change the wording or the wait, never pass a head.
 CODEQL_PATH=dynamic/github-code-scanning/codeql
 codeql=
 if [ -n "$languages" ] && [ "$analysed" != unreadable ] && [ -n "$(not_analysed)" ]; then
@@ -236,21 +223,20 @@ if [ -n "$languages" ] && [ "$analysed" != unreadable ] && [ -n "$(not_analysed)
   while :; do
     runs=$(gh_read "CodeQL's runs of this head" api "repos/{owner}/{repo}/actions/runs?head_sha=$sha&per_page=100" --jq "
       if (.workflow_runs | type) == \"array\"
-      then [.workflow_runs[] | select(.path == \"$CODEQL_PATH\") | .status] | join(\" \")
+      then [.workflow_runs[] | select(.path == \"$CODEQL_PATH\" and .head_sha == \"$sha\") | (.status // \"unknown\")]
+        | join(\" \")
       else error(\"not a list\") end") || { codeql=unreadable; break; }
     if [ -z "$runs" ]; then codeql=none; break; fi
     if ! grep -q -v -x completed <<< "${runs// /$'\n'}"; then # every run, one per line, has completed
       codeql=completed
-      analysed=$(read_analysed) || analysed=unreadable
+      analysed=$(read_analysed again) || analysed=unreadable
       break
     fi
     clock=$(now)
-    if [ "$waited" -ge 30 ] || [ "$waiting_since" -lt 0 ] || [ "$clock" -lt 0 ] || [ $((clock - waiting_since)) -ge 900 ]; then
-      codeql=running
-      break
-    fi
+    if [ "$waiting_since" -lt 0 ] || [ "$clock" -lt 0 ]; then codeql=no-clock; break; fi
+    if [ "$waited" -ge 30 ] || [ $((clock - waiting_since)) -ge 900 ]; then codeql=running; break; fi
     waited=$((waited + 1))
-    echo "        CodeQL is still running on this head ($runs), waiting 30 s for its analysis ($waited of 30)"
+    echo "        CodeQL has not finished on this head ($runs), waiting 30 s for its analysis ($waited of 30)"
     sleep 30
   done
 fi
@@ -274,11 +260,30 @@ else
     case "$codeql" in
       none) bad "CodeQL never started on this head (GitHub didn't fire it on PR open); push an empty commit or run \`gh pr update-branch $pr\`, then rerun merge-gate at the new sha" ;;
       completed) bad "CodeQL's run of this head finished without an analysis for $missing; look into that run, which this gate never reruns" ;;
-      running) bad "CodeQL was still running on this head after 15 minutes; run merge-gate again once it has finished" ;;
+      running) bad "CodeQL had not finished on this head after 15 minutes ($runs); run merge-gate again once it has" ;;
+      no-clock) bad "CodeQL had not finished on this head ($runs), and the clock couldn't be read, so it wasn't waited for; run merge-gate again once it has" ;;
       unreadable) bad "could not read whether CodeQL ran on this head" ;;
     esac
   fi
 fi
+
+# Code scanning's alerts, for this pull request's refs and no other. They are read after the analyses and any wait for
+# CodeQL above, so a run that finished during that wait and filed alerts is seen: read before it, the count was stale,
+# and a NEUTRAL CodeQL check with that stale 0 would have passed. An answer that isn't a list, or no answer, counts
+# as not clean. This repository's results are filed under the head ref; the merge ref is asked too, in case that changes.
+alerts=0
+for ref in "refs/pull/$pr/merge" "refs/pull/$pr/head"; do
+  found=$(gh_read "code scanning alerts for $ref" api "repos/{owner}/{repo}/code-scanning/alerts?ref=$ref&state=open" \
+    --jq 'if type == "array" then length else error("not a list") end') || found=unknown
+  case "$found" in
+    0) ok "code scanning has no open alert for $ref" ;;
+    "" | *[!0-9]*) bad "could not read code scanning alerts for $ref"; alerts=unknown ;;
+    *)
+      bad "code scanning has $found or more open alerts for $ref"
+      if [ "$alerts" != unknown ]; then alerts=$((alerts + found)); fi
+      ;;
+  esac
+done
 
 # ci.yml's jobs on the base, against the list above.
 workflow_jobs=$(gh api "repos/{owner}/{repo}/contents/.github/workflows/ci.yml?ref=$base" -H "Accept: application/vnd.github.raw" \

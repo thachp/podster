@@ -186,6 +186,8 @@ const SEEDS = [
   `INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, updated_at) VALUES ('rl_er_1', 'rr_er_1', 'github', 77, 8, 'podsterdev/SECRET-app', 'public', 'main', 'failed', '${P}', 1, 1)`,
   `INSERT INTO repo_link_source (link_id, source) VALUES ('rl_er_1', 'managed')`,
   `INSERT INTO upstream_check (link_id, checked_at) VALUES ('rl_er_1', 1)`,
+  // F-6's backfill record (ruling 130): names the link, so the erasure empties it first.
+  `INSERT INTO repo_link_branch_rules (link_id, branch_rules_at, failed_passes) VALUES ('rl_er_1', NULL, 2)`,
   `INSERT INTO invitation (id, role, token_hash, expires_at, status, created_by, created_at) VALUES ('inv_er_agent', 'member', '${hex("1", 64)}', 9, 'revoked', '${P}', 1)`,
   `INSERT INTO invitation_agent (invitation_id, agent_id) VALUES ('inv_er_agent', '${A}')`,
   `INSERT INTO invitation_decline (invitation_id, org_id) VALUES ('inv_er_agent', '${ORG}')`,

@@ -219,9 +219,10 @@ describe("asking for a merge", () => {
     // The branch's move to the merge commit, recorded with the merge (issue 835): the release candidate from now on.
     expect(await inRoom(r.id, (sql) => sql.exec("SELECT branch_role, sha, kind, task_id, recorded_at FROM release_branch_move ORDER BY seq").toArray())).toEqual(
       ["preview", "release"].map((branch_role) => ({ branch_role, sha: MERGED, kind: "merge", task_id: r.task, recorded_at: done.merge_finished_at })));
-    // Readiness first, with the provisioning App narrowed to this repository; then a read; the mark; the merge and its reads.
+    // Readiness first, with the provisioning App narrowed to this repository: ADR 0009's two rulesets and F-6's three. Then a
+    // read; the mark; the merge and its reads.
     const back = await readBack();
-    expect(back.reads.map((read) => read.path)).toEqual([`/repositories/${REPO_ID}`, `/repositories/${REPO_ID}/branches/main`, `/repositories/${REPO_ID}/actions/permissions`, `/repositories/${REPO_ID}/actions/permissions/workflow`, `/repositories/${REPO_ID}/rulesets?per_page=100`.replace("?per_page=100", ""), `/repositories/${REPO_ID}/rulesets/1`, `/repositories/${REPO_ID}/rulesets/2`]);
+    expect(back.reads.map((read) => read.path)).toEqual([`/repositories/${REPO_ID}`, `/repositories/${REPO_ID}/branches/main`, `/repositories/${REPO_ID}/actions/permissions`, `/repositories/${REPO_ID}/actions/permissions/workflow`, `/repositories/${REPO_ID}/rulesets?per_page=100`.replace("?per_page=100", ""), ...[1, 2, 6, 7, 8].map((n) => `/repositories/${REPO_ID}/rulesets/${n}`)]);
     expect(back.reads.every((read) => JSON.stringify(read.scope) === JSON.stringify([REPO_ID]))).toBe(true);
     const seen = await github();
     expect(seen.calls.map((c) => [c.method, c.path, c.permissions, c.status])).toEqual([

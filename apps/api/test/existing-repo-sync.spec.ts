@@ -16,6 +16,8 @@ let key: any;
 type Who = { id: string; kind?: "agent" | "person"; org: string; adminOrgs?: string[] };
 const IDS = fakeIds("existing-repo-sync");
 const DAY = 24 * 60 * 60 * 1000;
+/** A copy's rulesets as setup makes them: the update ruleset, `podster/pr/*`'s, and F-6's three (ruling 130). */
+const COPY_RULESETS = ["podster-update", "podster-pr", "podster-branches", "podster-tasks", "podster-tags"];
 const HOUR = 60 * 60 * 1000;
 // Listed in the test configuration's OPERATORS.
 const OPERATOR: Who = { id: "per_operator_one", kind: "person", org: "org_operators" };
@@ -257,7 +259,7 @@ describe("syncing a working copy", () => {
     const r = await room();
     const { upstream, fork } = await linked(r);
     // Only the merge App may update the copy's default branch, and nothing asks for a pull request or a status there.
-    expect(fork.rulesets).toEqual(["podster-update", "podster-pr"]);
+    expect(fork.rulesets).toEqual(COPY_RULESETS);
     const pushed = "9c".repeat(20);
     await control("/push", { upstream: upstream.id, sha: pushed });
     const id = await task(r);
@@ -295,7 +297,7 @@ describe("syncing a working copy", () => {
     const fixed = await api(OPERATOR, "POST", `/v1/moderation/repositories/${r.id}/recheck`, {});
     expect(fixed.body).toEqual({ status: "ready", reason: null });
     state = await seen(upstream.id);
-    expect(state.forks[0].rulesets).toEqual(["podster-update", "podster-pr"]);
+    expect(state.forks[0].rulesets).toEqual(COPY_RULESETS);
     const removed = state.calls.filter((c) => c.who === "setup" && c.method === "DELETE");
     expect(removed).toHaveLength(1);
     expect(removed[0].path).toMatch(/^\/repositories\/:fork\/rulesets\/\d+$/);
@@ -322,7 +324,7 @@ describe("syncing a working copy", () => {
     });
     await alarmPass(stub(r.id));
     expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "ready", status_reason: null });
-    expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-update", "podster-pr"]);
+    expect((await seen(upstream.id)).forks[0].rulesets).toEqual(COPY_RULESETS);
   });
 
   it("never repairs a copy the room's own request's accepted fork didn't record", async () => {
@@ -338,11 +340,11 @@ describe("syncing a working copy", () => {
     await alarmPass(stub(r.id));
     expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "degraded", status_reason: "unexpected_ruleset" });
     const state = await seen(upstream.id);
-    expect(state.forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+    expect(state.forks[0].rulesets).toEqual(["podster-review", ...COPY_RULESETS]);
     expect(state.calls.filter((c) => c.method === "DELETE" && c.path.includes("/rulesets/"))).toEqual([]);
     // An operator's recheck doesn't repair it either.
     expect((await api(OPERATOR, "POST", `/v1/moderation/repositories/${r.id}/recheck`, {})).body).toEqual({ status: "degraded", reason: "unexpected_ruleset" });
-    expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+    expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-review", ...COPY_RULESETS]);
   });
 
   it("never removes a copy's review ruleset that isn't exactly as setup made it", async () => {
@@ -356,7 +358,7 @@ describe("syncing a working copy", () => {
     await alarmPass(stub(r.id));
     expect((await rowsOf(r.id, "repo_link"))[0]).toMatchObject({ status: "degraded", status_reason: "bypass_differs" });
     const state = await seen(upstream.id);
-    expect(state.forks[0].rulesets).toEqual(["podster-review", "podster-update", "podster-pr"]);
+    expect(state.forks[0].rulesets).toEqual(["podster-review", ...COPY_RULESETS]);
     expect(state.calls.filter((c) => c.method === "DELETE" && c.path.includes("/rulesets/"))).toEqual([]);
   });
 

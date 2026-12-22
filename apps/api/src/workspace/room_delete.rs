@@ -152,6 +152,7 @@ pub(super) fn is_erased(sql: &SqlStorage) -> R<bool> {
 /// records, and the outboxes — is kept, as is `room_track_record`. apps/api/test/room-erase.spec.ts holds every table of
 /// a fully migrated room to being erased or kept with a reason, and the order to the room's own references.
 const FEATURE_ERASED: &[&[&str]] = &[
+    super::branch_rules::ERASED,
     super::cycles::ERASED,
     super::decisions::ERASED,
     super::deliverables::ERASED,

@@ -126,10 +126,12 @@ const UPSTREAM_OWNER = "someone";
 
 /**
  * Whether GitHub's rulesets refuse the merge App an update of the fork's default branch: an active ruleset on it with a
- * rule that an update by an App outside its bypass list breaks. `update` is one, and so are `pull_request` and
+ * rule that an update by an App outside its bypass list breaks. `~ALL` covers it too (F-6's `podster-branches`, spike S2); a
+ * `tag` ruleset covers no branch. `update` is one, and so are `pull_request` and
  * `required_status_checks`, since `merge-upstream` makes no pull request and sets no status.
  */
-const refusesMergeApp = (f: Fork) => f.rulesets.some((r) => r.enforcement === "active" && (r.conditions?.ref_name?.include ?? []).includes("~DEFAULT_BRANCH")
+const refusesMergeApp = (f: Fork) => f.rulesets.some((r) => r.enforcement === "active" && (r.target ?? "branch") === "branch"
+  && (r.conditions?.ref_name?.include ?? []).some((inc: string) => inc === "~DEFAULT_BRANCH" || inc === "~ALL")
   && !(r.bypass_actors ?? []).some((a: any) => a.actor_id === FAKE_GITHUB.mergeAppId && a.actor_type === "Integration" && a.bypass_mode === "always")
   && (r.rules ?? []).some((rule: any) => ["update", "pull_request", "required_status_checks"].includes(rule.type)));
 

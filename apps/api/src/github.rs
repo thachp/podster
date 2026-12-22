@@ -20,8 +20,8 @@ use podster_core::provisioning::{
     classify_creation, default_ignore_file, gone, installation_read, repository_gone,
     token_answer_matches, Bypass, Creation, InstallationRead, Observed, RepoSettings,
     RuleParameter, Ruleset, SetupStep, WorkflowPermissions, DEFAULT_BRANCH_REF,
-    DEFAULT_IGNORE_MESSAGE, DEFAULT_IGNORE_PATH, PRESENCE_PERMISSIONS, PROVISIONING_PERMISSIONS,
-    STATUS_CONTEXT,
+    DEFAULT_IGNORE_MESSAGE, DEFAULT_IGNORE_PATH, MAX_RULESETS_READ, PRESENCE_PERMISSIONS,
+    PROVISIONING_PERMISSIONS, STATUS_CONTEXT,
 };
 use podster_core::rate_limit::{
     has_secondary_marker, primary_403, rate_limit_wait_ms, LimitSignals,
@@ -93,9 +93,13 @@ const MAX_ANSWER_BYTES: usize = 256 * 1024;
 const MAX_PULL_ANSWER_BYTES: usize = 1024 * 1024;
 /// The longest base branch name read out of a pull request. A longer one is kept as no name at all.
 const MAX_BRANCH_NAME_BYTES: usize = 255;
-/// A repository Podster made has two rulesets. Reading a few more is enough to see that something else is there.
-const MAX_RULESETS_READ: usize = 5;
-pub use podster_core::provisioning::{REVIEW_RULESET_NAME, UPDATE_RULESET_NAME};
+// A repository Podster made has at most five rulesets (six on a working copy until its old review ruleset is removed).
+// Reading `MAX_RULESETS_READ` is enough to see that something else is there; a longer list is never cut off and judged
+// on the rest, it reads as unread (ruling 130).
+pub use podster_core::provisioning::{
+    BRANCHES_RULESET_NAME, REVIEW_RULESET_NAME, TAGS_RULESET_NAME, TASKS_RULESET_NAME,
+    UPDATE_RULESET_NAME,
+};
 /// A working copy's own ruleset (issue 741), beside its update ruleset; a copy has no review ruleset. Its `podster/pr/*`
 /// branches are the merge App's alone.
 pub const PR_RULESET_NAME: &str = "podster-pr";
@@ -775,6 +779,52 @@ impl GitHubApp {
         })
     }
 
+    /// One of F-6's three rulesets as setup makes it (`docs/spec/AGENT-TOKEN-RULESETS.md`, ruling 130; spike S1 made each
+    /// exactly so with the provisioning App and read it back as sent):
+    ///
+    /// - `podster-branches`: every branch but `podster/<one segment>` is the merge App's alone to create, update, delete or
+    ///   force-push, Release branches and `podster/pr/*` included.
+    /// - `podster-tasks`: nobody but the merge App force-pushes or deletes a task branch.
+    /// - `podster-tags`: nobody makes, moves or deletes a tag, with no bypass at all, so no release with a new tag.
+    fn branch_rule_body(&self, step: SetupStep) -> Option<Value> {
+        let merge_app = json!([{ "actor_id": self.config.merge_app_id, "actor_type": "Integration", "bypass_mode": "always" }]);
+        let (name, target, include, exclude, bypass, rules) = match step {
+            SetupStep::CreateBranchesRuleset => (
+                BRANCHES_RULESET_NAME,
+                "branch",
+                podster_core::provisioning::ALL_REFS,
+                json!([podster_core::provisioning::TASK_BRANCHES_REF]),
+                merge_app,
+                json!([{ "type": "creation" }, { "type": "update" }, { "type": "deletion" }, { "type": "non_fast_forward" }]),
+            ),
+            SetupStep::CreateTasksRuleset => (
+                TASKS_RULESET_NAME,
+                "branch",
+                podster_core::provisioning::TASK_BRANCHES_REF,
+                json!([]),
+                merge_app,
+                json!([{ "type": "non_fast_forward" }, { "type": "deletion" }]),
+            ),
+            SetupStep::CreateTagsRuleset => (
+                TAGS_RULESET_NAME,
+                "tag",
+                podster_core::provisioning::ALL_REFS,
+                json!([]),
+                json!([]),
+                json!([{ "type": "creation" }, { "type": "update" }, { "type": "deletion" }]),
+            ),
+            _ => return None,
+        };
+        Some(json!({
+            "name": name,
+            "target": target,
+            "enforcement": "active",
+            "conditions": { "ref_name": { "include": [include], "exclude": exclude } },
+            "bypass_actors": bypass,
+            "rules": rules,
+        }))
+    }
+
     /// One of ADR 0009's two rulesets as setup makes it: on the default branch alone, or, with `release_branch`, on the
     /// default branch and that Release branch (issue 835, slice R4), where the update ruleset also refuses `creation` and
     /// `deletion` to everyone but the merge App (spike R1).
@@ -1007,6 +1057,8 @@ impl Provider for GitHubApp {
             return Err(Failure::Status(status));
         }
         let listed = listed.as_array().ok_or(Failure::Unreadable)?;
+        // Never cut off: a longer list says some ruleset wasn't read, which core reads as one Podster didn't make.
+        let rulesets_unread = listed.len() > MAX_RULESETS_READ;
         let mut rulesets = vec![];
         for entry in listed.iter().take(MAX_RULESETS_READ) {
             let ruleset_id = id(&entry["id"]).ok_or(Failure::Unreadable)?;
@@ -1030,6 +1082,7 @@ impl Provider for GitHubApp {
                 settings,
                 workflow,
                 rulesets,
+                rulesets_unread,
             },
             described,
         ))
@@ -1067,6 +1120,15 @@ impl Provider for GitHubApp {
                 Method::Post,
                 format!("{base}/rulesets"),
                 self.pr_ruleset_body(),
+                201,
+            ),
+            // F-6's three (ruling 130), at setup and in a link's backfill (`workspace::branch_rules`).
+            SetupStep::CreateBranchesRuleset
+            | SetupStep::CreateTasksRuleset
+            | SetupStep::CreateTagsRuleset => (
+                Method::Post,
+                format!("{base}/rulesets"),
+                self.branch_rule_body(step).ok_or(Failure::Unreadable)?,
                 201,
             ),
             // A working copy's settings, which a fork takes from GitHub's defaults and the upstream's (issue 741). The

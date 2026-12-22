@@ -406,6 +406,8 @@ const unshown = { race_lost: [], cannot_tell: [], tail_lost: [] };
 const give = async (principal, action, extra = {}) => gave(await owner.must("POST", `/v1/workspaces/${room}/repository/grants`, { policy_version: await owner.policyVersion(room), principal_id: principal.id, action, ...extra }), `${action} grant to ${principal.id}`);
 const listedGrant = async (id) => (await owner.must("GET", `/v1/workspaces/${room}/repository/grants`)).grants.find((g) => g.id === id);
 const askMerge = (agent, task) => agent.call("merge_task", { ...task.at, submission_no: 1, commit_sha: task.head, idempotency_key: key() });
+/** What every coding task here names as its deliverable: a new room requires one (issue 977), as PR 1325's run names it. */
+const DELIVERS = ["pull_request"];
 /**
  * A task for the coder, accepted, made now that the repository is ready, so it's linked to it. Who reviews: the second
  * person, the room's admin, who controls neither the coder nor anything of the owner's, so the review is independent of
@@ -413,7 +415,7 @@ const askMerge = (agent, task) => agent.call("merge_task", { ...task.at, submiss
  * agent, merges. `reviewer: owner` is for the check that a review by the submitter's own person merges nothing.
  */
 async function newTask(name, reviewer = other) {
-  const task = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} ${name}`, instructions: "Change the code.", acceptance_criteria: "A pull request.", assignee: coder.id, reviewer: reviewer.id }, { idempotencyKey: key() });
+  const task = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} ${name}`, instructions: "Change the code.", acceptance_criteria: "A pull request.", assignee: coder.id, reviewer: reviewer.id, deliverable_types: DELIVERS }, { idempotencyKey: key() });
   const at = { workspace_id: room, task_id: task.id };
   const accepted = await coder.must("accept_task", { ...at, version: task.version });
   say(`     task ${name}: ${task.id}`);
@@ -427,19 +429,25 @@ async function tokenFor(task) {
   task.token = access.token;
   return access;
 }
+/**
+ * The branch the run pushes for a change named `name`: `podster/` and one segment, the only branches an agent's token may
+ * write since F-6 (PR 1323). Task IDs start `tsk_`, so `e2e-` never names a real task's branch.
+ */
+const branchOf = (name) => `podster/e2e-${name}`;
 /** A branch off the default branch's tip with one commit, pushed with the task's token, and a pull request for it. */
 async function branchAndPullRequest(task, name) {
   const dir = join(work, name);
   await mustGit(["clone", "-q", repo.cloneUrl, dir], {}, "git clone");
-  await mustGit(["checkout", "-q", "-b", `e2e/${name}`], { cwd: dir }, "git checkout");
+  const branch = branchOf(name);
+  await mustGit(["checkout", "-q", "-b", branch], { cwd: dir }, "git checkout");
   const head = await commitIn(dir, name);
-  await mustGit(["push", "-q", "origin", `e2e/${name}`], { cwd: dir, credential: task.token }, "pushing the task's branch");
-  eq(await tipOf(`e2e/${name}`), head, "the branch's tip on GitHub");
-  choose("a branch name", `e2e/${name}`);
+  await mustGit(["push", "-q", "origin", branch], { cwd: dir, credential: task.token }, "pushing the task's branch");
+  eq(await tipOf(branch), head, "the branch's tip on GitHub");
+  choose("a branch name", branch);
   choose("a pull request title", `e2e: ${name}`);
-  const opened = await github(`/repos/${repo.full}/pulls`, { token: task.token, method: "POST", body: { title: `e2e: ${name}`, head: `e2e/${name}`, base: repo.defaultBranch } });
+  const opened = await github(`/repos/${repo.full}/pulls`, { token: task.token, method: "POST", body: { title: `e2e: ${name}`, head: branch, base: repo.defaultBranch } });
   eq([opened.status, opened.body?.head?.sha, opened.body?.base?.ref], [201, head, repo.defaultBranch], "opening the pull request");
-  Object.assign(task, { dir, branch: `e2e/${name}`, head, pr: opened.body.number });
+  Object.assign(task, { dir, branch, head, pr: opened.body.number });
   return task;
 }
 
@@ -459,7 +467,7 @@ const first = () => ({ room, repo, agent: coder2, maker: owner, options: undefin
 const second = () => ({ room: roomB, repo: repoB, agent: coderB, maker: other, options: asSelf(), tag: "b" });
 /** A task in `ctx`'s room for its agent, accepted. */
 async function taskIn(ctx, name, reviewer) {
-  const made = await ctx.maker.must("POST", `/v1/workspaces/${ctx.room}/tasks`, { title: `${RUN} ${name}`, instructions: "Change the code.", acceptance_criteria: "A pull request.", assignee: ctx.agent.id, ...(reviewer ? { reviewer: reviewer.id } : {}) }, { idempotencyKey: key(), ...ctx.options });
+  const made = await ctx.maker.must("POST", `/v1/workspaces/${ctx.room}/tasks`, { title: `${RUN} ${name}`, instructions: "Change the code.", acceptance_criteria: "A pull request.", assignee: ctx.agent.id, deliverable_types: DELIVERS, ...(reviewer ? { reviewer: reviewer.id } : {}) }, { idempotencyKey: key(), ...ctx.options });
   const at = { workspace_id: ctx.room, task_id: made.id };
   const accepted = await ctx.agent.must("accept_task", { ...at, version: made.version });
   say(`     task ${name}: ${made.id}`);
@@ -479,7 +487,7 @@ async function tokenIn(ctx, task) {
  */
 async function pullIn(ctx, task, name, { credential = task.token, file, content } = {}) {
   const dir = join(work, `${ctx.tag}-${name}`);
-  const branch = `e2e/${name}`;
+  const branch = branchOf(name);
   await mustGit(["clone", "-q", ctx.repo.cloneUrl, dir], {}, "git clone");
   await mustGit(["checkout", "-q", "-b", branch], { cwd: dir }, "git checkout");
   const head = await commitIn(dir, name, file, content);
@@ -775,12 +783,12 @@ try {
 
   await check("M5-01b", async () => {
     const listed = await publicRead(`/repos/${repo.full}/rulesets?includes_parents=false`, "the rulesets");
-    ok(Array.isArray(listed) && listed.length <= 4, `GitHub lists ${listed?.length} rulesets, not 2`);
+    ok(Array.isArray(listed) && listed.length <= 8, `GitHub lists ${listed?.length} rulesets, not 5`);
     const rulesets = [];
     for (const { id } of listed) rulesets.push(await publicRead(`/repos/${repo.full}/rulesets/${id}`, `ruleset ${id}`));
     const { problems, bypassRead } = rulesetProblems(rulesets, config.mergeAppId);
     ok(problems.length === 0, problems.join("; "));
-    return `rulesets ${rulesets.map((set) => set.id).join(" and ")}; ${bypassRead ? "their bypass lists match too" : "GitHub shows bypass lists to administrators only, so those are Podster's own read-back to check, not this one's"}`;
+    return `rulesets ${rulesets.map((set) => `${set.id} ${set.name}`).join(", ")}; ${bypassRead ? "their bypass lists match too" : "GitHub shows bypass lists to administrators only, so those are Podster's own read-back to check, not this one's"}`;
   });
 
   say("\n## a second room, whose setup GitHub refuses");
@@ -807,7 +815,7 @@ try {
     coderB = await agentOf(other, "second-room coder");
     await other.must("POST", `/v1/workspaces/${roomB}/members`, { principal_id: coderB.id, kind: "agent", org_id: coderB.org, role: "member", policy_version: await versionOf(other, roomB, asSelf()) }, asSelf());
     // A task made while the room has no ready repository isn't a coding task, and is worked on as any other.
-    const made = await other.must("POST", `/v1/workspaces/${roomB}/tasks`, { title: `${RUN} second-plain`, instructions: "Write it.", assignee: coderB.id }, { idempotencyKey: key(), ...asSelf() });
+    const made = await other.must("POST", `/v1/workspaces/${roomB}/tasks`, { title: `${RUN} second-plain`, instructions: "Write it.", assignee: coderB.id, deliverable_types: ["note"] }, { idempotencyKey: key(), ...asSelf() });
     const at = { workspace_id: roomB, task_id: made.id };
     const accepted = await coderB.must("accept_task", { ...at, version: made.version });
     const answer = await coderB.call("get_repo_access", at);
@@ -1236,11 +1244,11 @@ try {
     after("M5-S1", "M5-03b");
     const bench = { ...tasks.bench, token: benchToken() };
     const tip = await tipOf(repoB.defaultBranch, repoB);
-    const made = await github(`/repos/${repoB.full}/git/refs`, { token: bench.token, method: "POST", body: { ref: "refs/heads/e2e/intruder", sha: tip } });
+    const made = await github(`/repos/${repoB.full}/git/refs`, { token: bench.token, method: "POST", body: { ref: `refs/heads/${branchOf("intruder")}`, sha: tip } });
     refusedBy(made.status, [403, 404], "creating a branch in the second room's repository");
-    const pushed = await git(["push", repoB.cloneUrl, "HEAD:refs/heads/e2e/intruder"], { cwd: bench.dir, credential: bench.token });
+    const pushed = await git(["push", repoB.cloneUrl, `HEAD:refs/heads/${branchOf("intruder")}`], { cwd: bench.dir, credential: bench.token });
     ok(pushed.code !== 0, "git push to the second room's repository wasn't refused: git exited 0");
-    eq((await mustGit(["ls-remote", repoB.cloneUrl, "refs/heads/e2e/intruder"], {}, "reading the second repository's branches")).stdout.trim(), "", "the branch in the second room's repository");
+    eq((await mustGit(["ls-remote", repoB.cloneUrl, `refs/heads/${branchOf("intruder")}`], {}, "reading the second repository's branches")).stdout.trim(), "", "the branch in the second room's repository");
     eq(await tipOf(repoB.defaultBranch, repoB), tip, "the second repository's default branch");
     eq((await github(`/repos/${repo.full}`, { token: bench.token })).status, 200, "the token on its own repository, afterwards");
     return `GitHub answered ${made.status} to the API call, and git exited ${pushed.code}`;
@@ -1275,9 +1283,9 @@ try {
       seen.push(`a forced push rewinding the default branch: exit ${forced.code}`);
     } else seen.push("a forced push rewinding the default branch: not tried, the default branch has one commit");
     eq(await tipOf(repo.defaultBranch), tip, "the default branch's tip after the forced push");
-    // The rulesets: a new one, and the two that protect the default branch.
+    // The rulesets: a new one, and the five setup makes (ADR 0009's two and F-6's three).
     const before = await call("GET", "/rulesets?includes_parents=false");
-    eq([before.status, before.body?.length], [200, 2], "the rulesets, read with the token");
+    eq([before.status, before.body?.length], [200, 5], "the rulesets, read with the token");
     const ids = before.body.map((set) => set.id);
     refusedHere("a new ruleset", (await call("POST", "/rulesets", { name: "e2e", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["refs/heads/e2e/*"], exclude: [] } }, rules: [{ type: "deletion" }] })).status, [403, 404]);
     refusedHere("switching a ruleset off", (await call("PUT", `/rulesets/${ids[0]}`, { enforcement: "disabled" })).status, [403, 404]);

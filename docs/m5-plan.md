@@ -615,7 +615,7 @@ Three person-only routes on the room's Durable Object, the two cascades, and the
 | M5-04 | A request naming an organization or an installation is refused `400 invalid_argument` | M5-04 |
 | M5-01 | A room admin's request, a person who isn't the owner, is recorded `pending` under their name and becomes a `ready` repository within the wait, with GitHub's ID, under `podsterdev` | M5-01, AC-10 |
 | M5-02 | GitHub shows the repository public, under `podsterdev` by its ID, while the room is private | M5-02 |
-| M5-01b | GitHub shows exactly two rulesets on the default branch, both active: one with `pull_request` and `podster/review` required from the merge App, one with `update` | ADR 0009 |
+| M5-01b | GitHub shows exactly two rulesets on the default branch, both active: one with `pull_request` and `podster/review` required from the merge App, one with `update`. Since F-6 (PR 1323) setup makes five, so the script expects these two by name (`podster-review`, `podster-update`) beside `podster-branches`, `podster-tasks` and `podster-tags`, all active | ADR 0009, F-6 |
 | M5-A1 | An agent can't be made a room admin, `400 invalid_argument`, and is offered no tool to ask for a repository or give a grant | AC-10 |
 | M5-05 | `get_repo_access` with no grant is refused `grant_required`, with no token in the answer | M5-05 |
 | M5-G2 | The room admin's `push` grant is given, recorded as theirs and listed `live` | Step 5b, AC-11 |

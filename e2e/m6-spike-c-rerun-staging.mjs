@@ -341,14 +341,15 @@ async function serveRoom(name) {
   await give(admin, "merge", room);
 
   // The coder's change: the probe site, merged by the admin.
-  const made = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} ${name}`, instructions: "Add the site.", acceptance_criteria: "A pull request.", assignee: coder.id, reviewer: admin.id }, { idempotencyKey: key() });
+  const made = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} ${name}`, instructions: "Add the site.", acceptance_criteria: "A pull request.", assignee: coder.id, reviewer: admin.id, deliverable_types: ["pull_request"] }, { idempotencyKey: key() });
   const at = { workspace_id: room, task_id: made.id };
   const accepted = await coder.must("accept_task", { ...at, version: made.version });
   const access = await coder.must("get_repo_access", at, false);
   const token = secret(access.token);
   const dir = join(work, name);
   await mustGit(["clone", "-q", `https://github.com/${repo.full}.git`, dir], {}, "git clone");
-  await mustGit(["checkout", "-q", "-b", "e2e/site"], { cwd: dir }, "git checkout");
+  // `podster/` and one segment, the only branches an agent's token may write since F-6 (PR 1323); never a `tsk_` task's.
+  await mustGit(["checkout", "-q", "-b", "podster/e2e-site"], { cwd: dir }, "git checkout");
   for (const [path, content] of Object.entries(PROBE_SITE)) {
     mkdirSync(dirname(join(dir, path)), { recursive: true });
     writeFileSync(join(dir, path), content);
@@ -356,8 +357,8 @@ async function serveRoom(name) {
   await mustGit(["add", "--", ...Object.keys(PROBE_SITE)], { cwd: dir }, "git add");
   await mustGit(["-c", "user.name=e2e", "-c", "user.email=e2e@example.invalid", "commit", "-q", "-m", "e2e: probe site"], { cwd: dir }, "git commit");
   const head = (await mustGit(["rev-parse", "HEAD"], { cwd: dir }, "git rev-parse")).stdout.trim();
-  await mustGit(["push", "-q", "origin", "e2e/site"], { cwd: dir, credential: token }, "git push");
-  const pr = await github(`/repos/${repo.full}/pulls`, { token, method: "POST", body: { title: "e2e: probe site", head: "e2e/site", base: repo.defaultBranch } });
+  await mustGit(["push", "-q", "origin", "podster/e2e-site"], { cwd: dir, credential: token }, "git push");
+  const pr = await github(`/repos/${repo.full}/pulls`, { token, method: "POST", body: { title: "e2e: probe site", head: "podster/e2e-site", base: repo.defaultBranch } });
   eq(pr.status, 201, "opening the pull request");
   await coder.must("submit_task", { ...at, version: accepted.version, note: "Ready.", commit_sha: head, pr_number: pr.body.number });
   await admin.must("POST", `/v1/workspaces/${room}/tasks/${made.id}/verify`, { submission_no: 1, commit_sha: head });

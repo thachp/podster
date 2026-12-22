@@ -144,7 +144,7 @@ const EXPECTED = {
   "podster-tags": { target: "tag", include: ["~ALL"], exclude: [], rules: "creation+deletion+update", bypass: [] },
 };
 /** Each of the repository's rulesets read back by ID: problems against EXPECTED, and whether bypass lists were shown. */
-async function rulesetRead({ releaseBranch = null } = {}) {
+async function rulesetRead({ covering = null } = {}) {
   const listed = await gh(`/repos/${repo.full}/rulesets?per_page=100`);
   if (listed.status !== 200 || !Array.isArray(listed.body)) throw new Error(`listing rulesets answered ${listed.status}`);
   const problems = [];
@@ -162,9 +162,9 @@ async function rulesetRead({ releaseBranch = null } = {}) {
     const want = EXPECTED[set.name];
     if (!want) continue;
     const include = [...(want.include ?? [])];
-    if (releaseBranch && ["podster-review", "podster-update"].includes(set.name)) include.push(`refs/heads/${releaseBranch}`);
+    if (covering && ["podster-review", "podster-update"].includes(set.name)) include.push(`refs/heads/${covering}`);
     const rules = (set.rules ?? []).map((r) => r.type).sort().join("+");
-    const wantRules = releaseBranch && set.name === "podster-update" ? "creation+deletion+update" : want.rules;
+    const wantRules = covering && set.name === "podster-update" ? "creation+deletion+update" : want.rules;
     if (set.enforcement !== "active") problems.push(`${set.name} ${set.enforcement}`);
     if (set.target !== want.target) problems.push(`${set.name} target ${set.target}`);
     if (JSON.stringify(set.conditions?.ref_name?.include ?? []) !== JSON.stringify(include)) problems.push(`${set.name} include`);
@@ -405,7 +405,7 @@ try {
       const access2 = await C.must("get_repo_access", t2.at, false);
       token2 = secret(access2?.token);
       readToken = token2;
-      const after = await rulesetRead({ releaseBranch });
+      const after = await rulesetRead({ covering: releaseBranch });
       rec("6-release", "After R4's move, the review and update rulesets cover the Release branch and the three new rulesets are unchanged", after.problems.length === 0, `${after.count} rulesets; problems: ${after.problems.join("; ") || "none"}`);
       await must(["fetch", "-q", "origin", releaseBranch], "git fetch");
       await must(["checkout", "-q", "-b", "rel", "FETCH_HEAD"], "git checkout");

@@ -323,9 +323,12 @@ export function releaseRun({ signupSecret, options, runName, workPrefix, fastSto
     return repo;
   }
 
-  /** A task for `coder` in room `at`, accepted, reviewed by `reviewer`. Its name is its branch's, so unique in the run. */
+  /**
+   * A task for `coder` in room `at`, accepted, reviewed by `reviewer`. It names a pull request as its deliverable, which a
+   * new room requires (issue 977). Its name is its branch's, so unique in the run, and is one segment.
+   */
   async function newTask({ owner, coder, reviewer }, name, at) {
-    const made = await owner.must("POST", `/v1/workspaces/${at}/tasks`, { title: `${runName} ${name}`, instructions: "Change the site.", acceptance_criteria: "A pull request.", assignee: coder.id, reviewer: reviewer.id }, { idempotencyKey: key() });
+    const made = await owner.must("POST", `/v1/workspaces/${at}/tasks`, { title: `${runName} ${name}`, instructions: "Change the site.", acceptance_criteria: "A pull request.", assignee: coder.id, reviewer: reviewer.id, deliverable_types: ["pull_request"] }, { idempotencyKey: key() });
     const ids = { workspace_id: at, task_id: made.id };
     const accepted = await coder.must("accept_task", { ...ids, version: made.version });
     leftBehind.push(`task ${made.id}`);
@@ -343,7 +346,10 @@ export function releaseRun({ signupSecret, options, runName, workPrefix, fastSto
     const token = secret(access.token);
     const repo = repos.get(task.room);
     const dir = join(work, task.name);
-    const branch = `e2e/${task.name}`;
+    // `podster/` and one segment, the only branches an agent's token may write since F-6 (PR 1323). Task IDs start
+    // `tsk_`, so `e2e-` never names a real task's branch.
+    if (!/^[a-z0-9-]+$/.test(task.name)) throw new Error(`a task name must be one branch segment: ${task.name}`);
+    const branch = `podster/e2e-${task.name}`;
     await mustGit(["clone", "-q", repo.cloneUrl, dir], {}, "git clone");
     await mustGit(["checkout", "-q", "-b", branch], { cwd: dir }, "git checkout");
     for (const [path, content] of Object.entries(files)) {

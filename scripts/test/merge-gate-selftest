@@ -5,6 +5,8 @@
 # script's own jq expressions over it, so it needs `jq`. The two compare-*.json files are GitHub's compare answers for
 # #252's head against main as it was when #252 merged (6 commits behind) and against its merge base (up to date),
 # captured on 2026-11-19 and cut to the fields the gate reads: the commit and file lists carry authors and patches.
+# codeql-runs.json is GitHub's list of workflow runs for #1331's head, captured on 2026-12-22 and cut to the fields
+# shown: ci.yml's run and CodeQL's dynamic one.
 # The check that nothing under scripts/ pipes into a reader that stops early reads them with `python3`.
 #
 #   scripts/test/merge-gate-selftest

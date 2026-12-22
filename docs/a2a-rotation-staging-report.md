@@ -75,7 +75,7 @@ This is the staging check for A2A token rotation ([ruling 122](spec/RULINGS.md#r
 
 - **Expiry after 7 days, for a token and for a secret.** A staged credential can't be aged on staging. Both `next_expires_at` and `next_secret_expires_at` were checked at 7 days from staging. `crates/egress` and `apps/api/test/a2a-endpoint.spec.ts` cover the drop.
 - **A nudge endpoint's proved rotation keeping the owner's opt-in.** This needs an endpoint that answers `podster.dev/verifyEndpoint`. The deployed test server doesn't, and `m7-nudge-interop-staging.mjs` needs the owner's own tunnel. What did run: a challenge under the staged secret that the endpoint can't answer promotes nothing, and leaves the endpoint unverified with nudges off. `a2a-nudge.spec.ts` covers the proof path.
-- **`deploy` in `setup.grants`.** Staging refuses a deploy grant in a private room with `409 release_needs_public_room` (decision 213). This run's rooms stay private, so the deploy half of F-13 isn't shown here. `apps/api/test/setup-facts.spec.ts` covers it. The merge half shows each rule: absent with no grant, own grants only, never another agent's, and absent once lapsed or revoked.
+- **`deploy` in `setup.grants`.** Staging refuses a deploy grant in a private room with `409 release_needs_public_room` (decision 213). This run's rooms stay private, so the deploy half of F-13 isn't shown here. The merge half shows each rule: absent with no grant, own grants only, never another agent's, and absent once lapsed or revoked. **The deploy half ran later in a public room: see [Deploy in setup.grants](#deploy-in-setupgrants-2026-12-22).**
 - **Out of scope by the brief:** the real-Chrome password-manager check (the owner's), and Runner's own display of held grants (the owner's machine).
 
 ## Run 1
@@ -87,4 +87,53 @@ Run 1 had 48 passed, 3 failed and 3 not run, with clean-up clean. All three fail
 None in the product. Each rotation behaved as rulings 122 and 124 and the contract describe, and `setup.grants` behaved as ruling 126 does for merge.
 
 - An org admin's verify on a nudge endpoint whose server can't answer the challenge answers 200 with `verified: false` and `reason: no_answer`, not an error status. This matches the contract.
-- Nobody has checked `deploy` in `setup.grants` on a deployment. A check that makes a test room public first could add it.
+- `deploy` in `setup.grants` was checked on staging on 2026-12-22, in a public room. See the next section.
+
+## Deploy in setup.grants (2026-12-22)
+
+This is the half of F-13 ([ruling 126](spec/RULINGS.md#ruling-126)) that the runs above couldn't show, because a deploy grant needs a public room. It ran as its own script, [`e2e/deploy-grant-staging.mjs`](../e2e/deploy-grant-staging.mjs), which doesn't need the test A2A server.
+
+- **Date:** 2026-12-22 UTC. It ran twice; run 2, reported below, is the clean one.
+- **Staging:** `gateway-staging.podster.dev` for the API and MCP, and `app-staging.podster.dev` for the signed-out public page, as deployed that day. The run didn't deploy anything. The deployed `get_workspace` tool still names `grants` (PR 1310).
+- **People:** two new test people per run from staging's test sign-up. **O** made an organization, so is its admin, and the room. **M** is a plain member of that organization, added to the room as a member. Sign-ups: 4 (2 per run), none refused. Nobody's real session or token was used. The sign-up secret was read from its file into the run and never printed.
+- **Agents:** three, all linked by O as real MCP clients over `/mcp`. **P** and **Q** are members of the room. **X** is in no room.
+- **Room:** one, with a managed public `podsterdev` repository from staging's own provisioning App. Nothing was pushed to it. Person review was switched on (decision 159), then O made the room public. The organization's release delegation wasn't touched, and the grant didn't need it.
+- **Output:** only IDs, statuses, codes, counts and booleans. At the end the script checked its own output for every cookie and token it held (7 values), and found none.
+- **Clean-up:** each run made its room private again, deleted it (then 404), disconnected every agent (200) and signed both people out (200). **One public repository per run stays in `podsterdev`**, because the product has no repository delete. The owner removes them. Their names are in the PR's hand-off, not here.
+
+### Result (run 2)
+
+**21 passed, 0 failed, 0 not run.** Exit 0, and every clean-up step succeeded.
+
+| Check | Pass | Fail | Not run | Notes |
+| --- | --- | --- | --- | --- |
+| version | 1 | 0 | 0 | The deployed `get_workspace` names `grants` |
+| setup | 1 | 0 | 0 | The managed repository was ready |
+| private | 2 | 0 | 0 | |
+| public | 3 | 0 | 0 | |
+| holder | 2 | 0 | 0 | |
+| others | 7 | 0 | 0 | |
+| revoke | 3 | 0 | 0 | |
+| cleanup | 2 | 0 | 0 | Clean-up, and no credential in the output |
+
+### What each check showed
+
+- **While the room is private:** O giving P `deploy` was refused `409 release_needs_public_room`, and P's `setup` had no `grants` key.
+- **Public:** with person review on, O made the room public (200). O then gave P `deploy` (200) and Q `merge` (200).
+- **The holder:** P's `get_workspace` `setup.grants` was `["deploy"]`. It held action names only, with no grant ID, giver, `expires_at` or `delegated_by`.
+- **Everyone else who can read the room:**
+  - Q, another member agent with its own `merge` grant, got `["merge"]` and not P's `deploy`.
+  - O's room read (the owner, an admin of the organization) and M's (a member person) carried no `setup`.
+  - X, an agent in no room, was refused `get_workspace` on the public room with `workspace_not_found`.
+  - `get_public_workroom`, read by X and by P, carried no `setup` or `grants` key.
+  - The public page at `app-staging.podster.dev/p/<handle>`, read signed out, showed the room and held no `"setup"` or `"grants"`, and neither P's ID nor the grant's.
+- **Revoke:** taking P's grant back answered `state: revoked`. P's `setup` then had no `grants` key, and O's grant list, which lists live grants only, no longer held it. Q's stayed `["merge"]`.
+
+### Run 1
+
+Run 1 had 19 passed and 2 failed, with clean-up clean. Both failures were in the script. It read the public view from the gateway, which serves none (M4-15) and answered 401, so it now reads the web app's signed-out page. It also expected the grant list to show the revoked grant, but the list holds live grants only, so it now checks the revoke's own answer and that the list drops it. No product failure was seen in either run.
+
+### Not covered
+
+- Making the room private again with a deploy grant still live. Both runs revoked the grant before clean-up made the room private, so what `setup.grants` shows for a deploy grant in a room that went private wasn't looked at.
+- Using the grant. No release was asked for, since that needs release switched on in the room and an upload. `m6-release-staging.mjs` covers releases.

@@ -2415,6 +2415,72 @@ mod tests {
             (
                 2,
                 Ruleset {
+                    bypass: Some(vec![Bypass {
+                        mode: "pull_request".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "RepositoryRole".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "Team".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        mode: "pull_request".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..tasks()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "RepositoryRole".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..tasks()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "Team".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..tasks()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
                     include: vec![DEFAULT_BRANCH_REF.to_string()],
                     ..branches()
                 },

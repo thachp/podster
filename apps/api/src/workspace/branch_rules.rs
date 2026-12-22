@@ -30,15 +30,52 @@ const BACKFILL_FAILING: &str = "branch_rules_backfill_failing";
 type ReadBack = std::result::Result<(Observed, Described), Failure>;
 
 /// Whether the link on `repo_id` is still being backfilled: it has no row here, or its `branch_rules_at` is unset. A room
-/// that can't say is judged as backfilling, which only ever adds the three, never removes or edits anything.
-pub(super) fn backfill_due(sql: &SqlStorage, repo_id: i64) -> bool {
-    rows(
+/// that can't say answers an error, which its callers take as a read that couldn't be made: never as backfilling, which
+/// would stop readiness requiring the three (the architect's review of PR 1323).
+pub(super) fn backfill_due(sql: &SqlStorage, repo_id: i64) -> R<bool> {
+    // Test builds only: the room can't read its backfill record while it holds `test_branch_rules_unreadable`.
+    #[cfg(feature = "failpoints")]
+    if !rows(
+        sql,
+        "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_branch_rules_unreadable'",
+        vec![],
+    )?
+    .is_empty()
+    {
+        return Err(ApiError::internal("test: backfill record unreadable"));
+    }
+    Ok(rows(
         sql,
         "SELECT 1 AS set_at FROM repo_link_branch_rules b JOIN repo_link l ON l.id = b.link_id
          WHERE l.provider_repo_id = ? AND b.branch_rules_at IS NOT NULL",
         vec![repo_id.into()],
-    )
-    .map_or(true, |found| found.is_empty())
+    )?
+    .is_empty())
+}
+
+thread_local! {
+    /// The links a backfill pass is adding to now, by room and repository: a second readiness pass in the same object skips
+    /// the backfill while one runs, so two passes never add the same ruleset twice (the architect's review of PR 1323).
+    static IN_FLIGHT: std::cell::RefCell<std::collections::HashSet<(String, i64)>> = Default::default();
+}
+
+/// A backfill pass's hold on its link, given back when the pass ends however it ends, a dropped future included.
+struct InFlight((String, i64));
+
+impl InFlight {
+    /// The hold, or `None` while another pass holds the link.
+    fn take(room: &str, repo_id: i64) -> Option<InFlight> {
+        let key = (room.to_string(), repo_id);
+        IN_FLIGHT
+            .with(|held| held.borrow_mut().insert(key.clone()))
+            .then_some(InFlight(key))
+    }
+}
+
+impl Drop for InFlight {
+    fn drop(&mut self) {
+        IN_FLIGHT.with(|held| held.borrow_mut().remove(&self.0));
+    }
 }
 
 /// Records that the link `link_id` carries all three exactly, now: at setup, which made them, and when a backfill's
@@ -123,6 +160,14 @@ impl Workspace {
             return read_back;
         }
         let repo_id = expected.repo_id;
+        // Another pass is adding to this link now: this one adds nothing, and readiness judges what it read.
+        let Some(_held) = InFlight::take(room, repo_id) else {
+            console_log!(
+                "{}",
+                json!({ "event": "repository.branch_rules_in_flight", "ws": room, "repository": repo_id })
+            );
+            return read_back;
+        };
         let steps = match &read_back {
             Ok((observed, _)) if observed.present => missing_steps(expected, observed),
             _ => return read_back,

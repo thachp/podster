@@ -176,6 +176,13 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     }
     // The fork as setup made it before 2026-12-02: with a managed repository's review ruleset, put first.
     // With `bypassMerge`, someone has since added the merge App to its bypass list.
+    // The fork as a copy set up before F-6 (ruling 130) carries it: without `podster-branches`, `podster-tasks` and `podster-tags`.
+    if (url.pathname === "/before-branch-rules") {
+      const { fork } = (await request.json()) as { fork: number };
+      const found = forks.get(fork);
+      if (found) found.rulesets = found.rulesets.filter((r) => !["podster-branches", "podster-tasks", "podster-tags"].includes(r.name));
+      return json({ ok: !!found });
+    }
     if (url.pathname === "/legacy-review") {
       const { fork, bypassMerge } = (await request.json()) as { fork: number; bypassMerge?: boolean };
       const found = forks.get(fork);

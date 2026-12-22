@@ -179,7 +179,7 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
    * rulesets, an initial commit. Each is one test's own, with its own script, and apart from the provisioning spec's
    * repositories, tokens and call log, which that spec resets while others run.
    */
-  type ReadyScript = { readRepo?: number; actionsRead?: number; hideBypass?: boolean; token?: number; workflowRead?: number; limited?: Limited; presenceRevoke?: number; hang?: boolean; gate?: boolean; rulesetWrite?: number; rulesetWritesOk?: number; rulesetCreate?: number; rulesetCreatesOk?: number };
+  type ReadyScript = { readRepo?: number; actionsRead?: number; hideBypass?: boolean; token?: number; workflowRead?: number; limited?: Limited; presenceRevoke?: number; hang?: boolean; gate?: boolean; rulesetWrite?: number; rulesetWritesOk?: number; rulesetCreate?: number; rulesetCreatesOk?: number; createGate?: boolean };
   const readyRepos = new Map<number, Repo & { script: ReadyScript }>();
   const readyTokens = new Map<string, number[]>();
   const readyIssued = new Set<string>();
@@ -771,6 +771,13 @@ export function createFakeGithub(): (request: Request) => Promise<Response | nul
     const creating = request.method === "POST" && scoped && repo && scope.includes(repo.id) && scoped[2] === "/rulesets";
     if (creating && repo) {
       readyReads.push({ repo: repo.id, path: `POST ${path}`, scope });
+      // `createGate`: the first creation waits at the gate of the repository's ID until a test releases it.
+      if (repo.script.createGate) {
+        repo.script.createGate = false;
+        const held = new Promise<void>((open) => gates.set(repo.id, [...(gates.get(repo.id) ?? []), open]));
+        for (const told of gateWatchers.get(repo.id)?.splice(0) ?? []) told();
+        await held;
+      }
       if (repo.script.rulesetCreate) {
         if ((repo.script.rulesetCreatesOk ?? 0) <= 0) return json({ message: "SECRET-PROVIDER-TEXT" }, repo.script.rulesetCreate);
         repo.script.rulesetCreatesOk = (repo.script.rulesetCreatesOk ?? 0) - 1;

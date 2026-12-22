@@ -347,6 +347,36 @@ describe("syncing a working copy", () => {
     expect((await seen(upstream.id)).forks[0].rulesets).toEqual(["podster-review", ...COPY_RULESETS]);
   });
 
+  it("backfills F-6's three rulesets on the room's own copy set up before them", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await control("/before-branch-rules", { fork: fork.id });
+    await inRoom(r.id, (sql) => sql.exec("DELETE FROM repo_link_branch_rules"));
+    expect((await api(OPERATOR, "POST", `/v1/moderation/repositories/${r.id}/recheck`, {})).body).toEqual({ status: "ready", reason: null });
+    const state = await seen(upstream.id);
+    expect(state.forks[0].rulesets).toEqual(COPY_RULESETS);
+    expect(state.calls.filter((c) => c.who === "setup" && c.method === "POST" && /\/rulesets$/.test(c.path))).toHaveLength(3 + 5);
+    expect((await rowsOf(r.id, "repo_link_branch_rules"))[0].branch_rules_at).toBeGreaterThan(0);
+    expect(state.live).toEqual([]);
+  });
+
+  it("never writes F-6's rulesets to a copy the room's own request's accepted fork didn't record", async () => {
+    const r = await room();
+    const { upstream, fork } = await linked(r);
+    await control("/before-branch-rules", { fork: fork.id });
+    const before = (await seen(upstream.id)).calls.filter((c) => c.method !== "GET" && c.path.includes("/rulesets")).length;
+    await inRoom(r.id, (sql) => {
+      sql.exec("DELETE FROM repo_link_branch_rules");
+      sql.exec("UPDATE repo_request_source SET created_repo_id = ?", fork.id + 1);
+    });
+    // Still backfilling, so it reads ready; but nothing is added, and the backfill never completes (the production gate's).
+    expect((await api(OPERATOR, "POST", `/v1/moderation/repositories/${r.id}/recheck`, {})).body).toEqual({ status: "ready", reason: null });
+    const state = await seen(upstream.id);
+    expect(state.forks[0].rulesets).toEqual(["podster-update", "podster-pr"]);
+    expect(state.calls.filter((c) => c.method !== "GET" && c.path.includes("/rulesets")).length).toBe(before);
+    expect((await rowsOf(r.id, "repo_link_branch_rules"))[0]?.branch_rules_at ?? null).toBeNull();
+  });
+
   it("never removes a copy's review ruleset that isn't exactly as setup made it", async () => {
     const r = await room();
     const { upstream, fork } = await linked(r);

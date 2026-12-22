@@ -1193,6 +1193,38 @@ describe("the backfill of F-6's branch rulesets", () => {
     expect(await link(r.id)).toMatchObject({ status: "ready", status_reason: null });
   });
 
+  it("fails closed when the room can't read its backfill record: no read counts as ready, and nothing is added", async () => {
+    const r = await room();
+    // Set, and someone has since deleted `podster-branches` and `podster-tags`: judged normally, this degrades the link.
+    await ready({ rulesets: "some_branch_rules" });
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_branch_rules_unreadable (x INTEGER)"));
+    // Unreadable is a read that couldn't be made, never a backfill that tolerates the missing two.
+    const unread = await recheck(OPERATOR, r.id);
+    expect([unread.status, unread.body?.error?.code]).toEqual([502, "provider_unavailable"]);
+    expect(await creations()).toBe(0);
+    expect((await readBack()).reads).toEqual([]);
+    expect(await link(r.id)).toMatchObject({ status: "ready", status_reason: null });
+    // Readable again, the same read degrades it.
+    await inRoom(r.id, (sql) => sql.exec("DROP TABLE test_branch_rules_unreadable"));
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "degraded", reason: "ruleset_missing" });
+  });
+
+  it("adds nothing in a second pass while a first is still adding, so no ruleset is made twice", async () => {
+    const r = await room();
+    await unset(r.id);
+    await ready({ rulesets: "before_branch_rules", script: { createGate: true } });
+    // The first pass holds at its first creation; a second pass meanwhile reads, adds nothing, and reads ready.
+    const first = recheck(OPERATOR, r.id);
+    await fetch(`https://github-fake.example.com/gate-reached?repo=${REPO_ID}`);
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "ready", reason: null });
+    expect(await creations()).toBe(1);
+    await fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+    expect((await first).body).toEqual({ status: "ready", reason: null });
+    expect(await creations()).toBe(3);
+    expect(await rulesetNames()).toEqual(["podster-branches", "podster-review", "podster-tags", "podster-tasks", "podster-update"]);
+    expect((await branchRules(r.id))?.at).toBeGreaterThan(0);
+  });
+
   it("never reads a list longer than it reads as ready: a ruleset it didn't read is one Podster didn't make", async () => {
     const r = await room();
     await ready({ rulesets: "too_many" });

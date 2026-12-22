@@ -1315,6 +1315,11 @@ impl Workspace {
                 Err(_) => return Readiness::CouldNotRead(0),
             }
         };
+        // A room that can't read its backfill record has made no read: never judged as backfilling (fails closed).
+        let Ok(backfill) = super::branch_rules::backfill_due(&self.state.storage().sql(), repo_id)
+        else {
+            return Readiness::CouldNotRead(0);
+        };
         let expected = Expected {
             repo_id,
             org_id: provider.config().org_id,
@@ -1324,7 +1329,7 @@ impl Workspace {
             release_branch: coverage.covered.as_deref(),
             release_branch_before: coverage.before(),
             // F-6's three (ruling 130): not needed, and added, while the link's `branch_rules_at` is unset.
-            backfill: super::branch_rules::backfill_due(&self.state.storage().sql(), repo_id),
+            backfill,
         };
         let mut read_back = provider.read_back(repo_id).await;
         // The one repair a read-back makes (2026-12-02): a working copy set up with a review ruleset, which refuses the

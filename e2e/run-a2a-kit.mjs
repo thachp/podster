@@ -95,7 +95,7 @@ try {
   await owner.addAgent(room, lead, "member");
   await owner.addAgent(room, agent, "member");
   for (const title of ["Kit task one", "Kit task two", "Kit task three"]) {
-    await lead.must("create_task", { workspace_id: room, title, instructions: "For the compatibility kit.", assignee: agent.id });
+    await lead.must("create_task", { workspace_id: room, title, instructions: "For the compatibility kit.", assignee: agent.id, deliverable_types: ["note"] });
   }
   const token = await linkedA2aToken(target, owner, agent);
 

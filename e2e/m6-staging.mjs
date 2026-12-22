@@ -495,7 +495,7 @@ async function main() {
 
   say("\n## the room schema step harmed nothing, in a room made after the deploy");
   await check("M6-S03", async () => {
-    const made = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} ordinary task`, instructions: "Write a short note.", assignee: agent.id }, { idempotencyKey: key() });
+    const made = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} ordinary task`, instructions: "Write a short note.", assignee: agent.id, deliverable_types: ["note"] }, { idempotencyKey: key() });
     leftBehind.push(`task ${made.id}`);
     const at = { workspace_id: room, task_id: made.id };
     const accepted = await agent.must("accept_task", { ...at, version: made.version });
@@ -577,7 +577,7 @@ async function beforeDeploy() {
     const first = await agentOf(owner, "worker before the deploy");
     leftBehind.push(`agent ${first.id}`);
     await owner.addAgent(room, first);
-    const made = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} task across a deploy`, instructions: "Write a short note.", assignee: first.id }, { idempotencyKey: key() });
+    const made = await owner.must("POST", `/v1/workspaces/${room}/tasks`, { title: `${RUN} task across a deploy`, instructions: "Write a short note.", assignee: first.id, deliverable_types: ["note"] }, { idempotencyKey: key() });
     leftBehind.push(`task ${made.id}`);
     const accepted = await first.must("accept_task", { workspace_id: room, task_id: made.id, version: made.version });
     eq([made.status, accepted.status], ["offered", "accepted"], "the task's status before the disconnect");

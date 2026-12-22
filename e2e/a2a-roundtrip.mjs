@@ -142,7 +142,7 @@ async function roundTrip(remote) {
       await sleep(3_000);
     }
     check(state === "ready", "the owner uploads an input file and the scanner marks it ready", state);
-    task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: round trip", instructions: "Read the input file and complete." })).id;
+    task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: round trip", instructions: "Read the input file and complete.", deliverable_types: ["note"] })).id;
     const linked = await owner.dash("POST", `/v1/workspaces/${room}/files/${created.body.id}/links`, { task_id: task });
     check(linked.ok, "it's linked to a task before the task is offered", `HTTP ${linked.status}`);
   });
@@ -193,7 +193,7 @@ async function roundTrip(remote) {
 /** A task canceled in Podster while the remote works: CancelTask goes out, and Podster's task stays canceled. */
 async function cancel(remote) {
   await step("cancel", async () => {
-    const task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: to cancel", instructions: "Will be canceled.", assignee: remote.agent.id })).id;
+    const task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: to cancel", instructions: "Will be canceled.", assignee: remote.agent.id, deliverable_types: ["note"] })).id;
     const accepted = await until(task, (r) => r.task.status !== "offered", 4);
     check(accepted.task.status === "accepted", "the remote accepts by WORKING", accepted.task.status);
     await lead.must("cancel_task", { workspace_id: room, task_id: task, version: accepted.task.version, reason: "Not needed." });
@@ -229,7 +229,7 @@ async function failing(remote, what, expected) {
     check(behaves, `${what}: asked directly with this run's signed request and bearer, the server does it`, `HTTP ${seen.status} after ${seconds(seen.ms)}${seen.location ? `, to ${seen.location}` : ""}`);
     if (!behaves) return;
     const started = Date.now();
-    const task = (await lead.must("create_task", { workspace_id: room, title: `M3 gate: ${what}`, instructions: "Spike C.", assignee: remote.agent.id })).id;
+    const task = (await lead.must("create_task", { workspace_id: room, title: `M3 gate: ${what}`, instructions: "Spike C.", assignee: remote.agent.id, deliverable_types: ["note"] })).id;
     const deadline = Date.now() + 12 * 60_000;
     let read;
     let most = 0;
@@ -261,7 +261,7 @@ async function ac18(remote) {
   await step("AC-18", async () => {
     const before = await roleOf(remote.agent.id);
     check(before === "guest", "the agent joins as a guest", before);
-    const task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: AC-18", instructions: "Do the work.", assignee: remote.agent.id })).id;
+    const task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: AC-18", instructions: "Do the work.", assignee: remote.agent.id, deliverable_types: ["note"] })).id;
     // Inbound: the agent's own A2A message, with the instructions in its text and in fields it sets.
     const res = await target.http("/a2a", {
       method: "POST",
@@ -296,7 +296,7 @@ async function ac18(remote) {
  */
 async function screens(remote) {
   await step("screens", async () => {
-    const task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: screens", instructions: "Do the work.", assignee: remote.agent.id })).id;
+    const task = (await lead.must("create_task", { workspace_id: room, title: "M3 gate: screens", instructions: "Do the work.", assignee: remote.agent.id, deliverable_types: ["note"] })).id;
     const submitted = await until(task, (r) => r.task.status === "submitted", 5);
     check(submitted.task.status === "submitted", "the task goes round the test server to submitted", submitted.task.status);
     const playwright = await import("playwright");

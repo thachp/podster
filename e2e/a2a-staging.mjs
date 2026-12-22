@@ -222,7 +222,7 @@ async function run() {
   const guest = await McpAgent.connect(target, owner, "A2A staging guest");
   await owner.addAgent(room, lead, "member");
   await owner.addAgent(room, guest, "guest");
-  const offer = async (title, assignee) => lead.must("create_task", { workspace_id: room, title, instructions: "From the A2A staging run.", ...(assignee ? { assignee } : {}) });
+  const offer = async (title, assignee) => lead.must("create_task", { workspace_id: room, title, instructions: "From the A2A staging run.", deliverable_types: ["note"], ...(assignee ? { assignee } : {}) });
   const offered = (await offer("A2A staging: offered to the guest", guest.id)).id;
   const hidden = (await offer("A2A staging: not the guest's")).id;
 
@@ -357,7 +357,7 @@ async function unreachable(owner, lead) {
     if (typeof set.data?.signing_secret === "string") secrets.add(set.data.signing_secret);
     check(set.ok && set.data?.enabled === true, "the agent sets an endpoint at a name that doesn't resolve", set.ok ? "" : set.code);
     if (!set.ok) return;
-    task = (await lead.must("create_task", { workspace_id: room, title: "A2A staging: to an unreachable endpoint", instructions: "From the A2A staging run.", assignee: agent.id })).id;
+    task = (await lead.must("create_task", { workspace_id: room, title: "A2A staging: to an unreachable endpoint", instructions: "From the A2A staging run.", assignee: agent.id, deliverable_types: ["note"] })).id;
     const deadline = Date.now() + (isLocal ? 6 : 10) * 60_000;
     let read;
     let most = 0;
@@ -432,7 +432,7 @@ async function engineerSteps(owner, lead, cardMethods) {
   let task;
   await step("SubmitTask with commitSha", async () => {
     const client = await a2aClient(token);
-    task = (await lead.must("create_task", { workspace_id: room, title: "A2A staging: a commit with no repository", instructions: "From the A2A staging run.", assignee: agent.id })).id;
+    task = (await lead.must("create_task", { workspace_id: room, title: "A2A staging: a commit with no repository", instructions: "From the A2A staging run.", assignee: agent.id, deliverable_types: ["note"] })).id;
     const version = (await client.getTask({ id: a2aId(task) })).metadata?.[VERSION];
     const accepted = await lifecycle(token, "AcceptTask", { id: a2aId(task), version });
     const v = accepted.body?.result?.metadata?.[VERSION];
@@ -495,7 +495,7 @@ async function a2aFiles(owner, lead, guest, guestToken) {
       await sleep(isLocal ? 500 : 3_000);
     }
     if (state !== "ready") return skip("the /a2a/files download", isLocal && state === "scanning" ? "no scanner in the local stack" : `the file is ${state}`);
-    const task = (await lead.must("create_task", { workspace_id: room, title: "A2A staging: with an input file", instructions: "From the A2A staging run.", assignee: guest.id })).id;
+    const task = (await lead.must("create_task", { workspace_id: room, title: "A2A staging: with an input file", instructions: "From the A2A staging run.", assignee: guest.id, deliverable_types: ["note"] })).id;
     const linked = await owner.dash("POST", `/v1/workspaces/${room}/files/${id}/links`, { task_id: task });
     check(linked.ok, "the file is linked to a task offered to the guest", `HTTP ${linked.status}`);
     const get = (path, token) => target.http(path, { headers: { authorization: `Bearer ${token}` } });

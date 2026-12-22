@@ -105,6 +105,8 @@ pub const CODES: &[(&str, Option<Tier>)] = &[
     ("failures_full", Some(Tier::B)),
     ("repo_unpublish_stalled", Some(Tier::B)),
     ("installation_unconfirmed", Some(Tier::B)),
+    // F-6's backfill that keeps failing (ruling 130, question 3; AGENT-TOKEN-RULESETS.md section 3).
+    ("branch_rules_backfill_failing", Some(Tier::B)),
     ("script_delete_failing", Some(Tier::B)),
     ("store_delete_failing", Some(Tier::B)),
     ("service_delete_failing", Some(Tier::B)),
@@ -486,8 +488,9 @@ mod tests {
         }
         let a = CODES.iter().filter(|(_, t)| *t == Some(Tier::A)).count();
         let b = CODES.iter().filter(|(_, t)| *t == Some(Tier::B)).count();
-        assert_eq!((a, b), (10, 26));
-        assert_eq!(tiered_codes().count(), 36);
+        assert_eq!((a, b), (10, 27));
+        assert_eq!(tiered_codes().count(), 37);
+        assert_eq!(tier("branch_rules_backfill_failing"), Some(Tier::B));
         assert_eq!(Tier::from_name("a"), Some(Tier::A));
         assert_eq!(Tier::from_name(Tier::B.name()), Some(Tier::B));
         assert_eq!(Tier::from_name("c"), None);

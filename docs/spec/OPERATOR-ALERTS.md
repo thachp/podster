@@ -32,6 +32,7 @@ Tier **A** emails at once. Tier **B** goes in the hourly digest. Tier **—** st
 | `failures_full` | `reconcile.rs:524`, `:1224` | B |
 | `repo_unpublish_stalled` | `repo_ceiling.rs:51`, `:195`, `workspace/repo_unpublish.rs:143` | B |
 | `installation_unconfirmed` | `workspace/repo_unpublish.rs:45`, `:351` | B |
+| `branch_rules_backfill_failing` *(F-6, [AGENT-TOKEN-RULESETS.md](AGENT-TOKEN-RULESETS.md), ruling 130)* | `workspace/branch_rules.rs` | B |
 | `script_delete_failing`, `store_delete_failing`, `service_delete_failing` | `workspace/takedown.rs:802`, `:829`, `:858` | B |
 | `release_bookkeeping_failing` | `workspace/takedown.rs:65`, `:782` | B |
 | `storage_cap_unread` | `workspace/service_size.rs:479-488` | B |

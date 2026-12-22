@@ -231,7 +231,8 @@ describe("linking an existing repository: the job", () => {
     for (const mint of upstreamMints) expect(mint.body).toEqual({ repository_ids: [u.id], permissions: { contents: "read", metadata: "read" } });
     // Set up as a managed repository, with its settings set and a copy's rulesets: the update ruleset and the
     // `podster/pr/*` one, and no review ruleset, which would refuse the merge App's sync (2026-12-02). Nothing committed.
-    expect(fork).toMatchObject({ deleted: false, actionsEnabled: false, rulesets: ["podster-update", "podster-pr"] });
+    // Then F-6's three (ruling 130): no write outside `podster/<task>`, no force-push or delete of one, and no tag.
+    expect(fork).toMatchObject({ deleted: false, actionsEnabled: false, rulesets: ["podster-update", "podster-pr", "podster-branches", "podster-tasks", "podster-tags"] });
     expect(fork.settings).toEqual({ has_issues: false, has_wiki: false, has_projects: false, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false });
     expect(state.calls.some((c) => c.path.includes("/contents"))).toBe(false);
     // Every token this job held was revoked.

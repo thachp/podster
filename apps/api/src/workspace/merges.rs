@@ -1315,6 +1315,11 @@ impl Workspace {
                 Err(_) => return Readiness::CouldNotRead(0),
             }
         };
+        // A room that can't read its backfill record has made no read: never judged as backfilling (fails closed).
+        let Ok(backfill) = super::branch_rules::backfill_due(&self.state.storage().sql(), repo_id)
+        else {
+            return Readiness::CouldNotRead(0);
+        };
         let expected = Expected {
             repo_id,
             org_id: provider.config().org_id,
@@ -1323,6 +1328,8 @@ impl Workspace {
             upstream,
             release_branch: coverage.covered.as_deref(),
             release_branch_before: coverage.before(),
+            // F-6's three (ruling 130): not needed, and added, while the link's `branch_rules_at` is unset.
+            backfill,
         };
         let mut read_back = provider.read_back(repo_id).await;
         // The one repair a read-back makes (2026-12-02): a working copy set up with a review ruleset, which refuses the
@@ -1348,6 +1355,10 @@ impl Workspace {
                 Err(failure) => Err(failure),
             };
         }
+        // Then F-6's backfill, on the same provenance rule as the repair for a working copy.
+        let read_back = self
+            .backfill_branch_rules(&provider, &expected, !upstream || ours, room, read_back)
+            .await;
         // "Gone" counts only while the App's own installation reads healthy (decided by the architect on 2026-11-14): a
         // GitHub incident, or the installation suspended or removed, would otherwise read as every repository gone.
         let installation = match &read_back {

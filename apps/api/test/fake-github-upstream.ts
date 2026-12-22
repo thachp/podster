@@ -126,10 +126,12 @@ const UPSTREAM_OWNER = "someone";
 
 /**
  * Whether GitHub's rulesets refuse the merge App an update of the fork's default branch: an active ruleset on it with a
- * rule that an update by an App outside its bypass list breaks. `update` is one, and so are `pull_request` and
+ * rule that an update by an App outside its bypass list breaks. `~ALL` covers it too (F-6's `podster-branches`, spike S2); a
+ * `tag` ruleset covers no branch. `update` is one, and so are `pull_request` and
  * `required_status_checks`, since `merge-upstream` makes no pull request and sets no status.
  */
-const refusesMergeApp = (f: Fork) => f.rulesets.some((r) => r.enforcement === "active" && (r.conditions?.ref_name?.include ?? []).includes("~DEFAULT_BRANCH")
+const refusesMergeApp = (f: Fork) => f.rulesets.some((r) => r.enforcement === "active" && (r.target ?? "branch") === "branch"
+  && (r.conditions?.ref_name?.include ?? []).some((inc: string) => inc === "~DEFAULT_BRANCH" || inc === "~ALL")
   && !(r.bypass_actors ?? []).some((a: any) => a.actor_id === FAKE_GITHUB.mergeAppId && a.actor_type === "Integration" && a.bypass_mode === "always")
   && (r.rules ?? []).some((rule: any) => ["update", "pull_request", "required_status_checks"].includes(rule.type)));
 
@@ -174,6 +176,13 @@ export async function fakeGithubUpstream(request: Request): Promise<Response | n
     }
     // The fork as setup made it before 2026-12-02: with a managed repository's review ruleset, put first.
     // With `bypassMerge`, someone has since added the merge App to its bypass list.
+    // The fork as a copy set up before F-6 (ruling 130) carries it: without `podster-branches`, `podster-tasks` and `podster-tags`.
+    if (url.pathname === "/before-branch-rules") {
+      const { fork } = (await request.json()) as { fork: number };
+      const found = forks.get(fork);
+      if (found) found.rulesets = found.rulesets.filter((r) => !["podster-branches", "podster-tasks", "podster-tags"].includes(r.name));
+      return json({ ok: !!found });
+    }
     if (url.pathname === "/legacy-review") {
       const { fork, bypassMerge } = (await request.json()) as { fork: number; bypassMerge?: boolean };
       const found = forks.get(fork);

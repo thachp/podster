@@ -25,8 +25,10 @@
 // route. Endpoints it set are deleted at the end. No signing secret or token is printed, which it checks at the end.
 //
 // `--self-test` runs none of that: it starts the SDK server on a free loopback port and drives it as Podster would, with
-// signatures made here, to check the server half before an owner's run. It reaches nothing but 127.0.0.1.
-import { fork } from "node:child_process";
+// signatures made here, to check the server half before an owner's run. It reaches nothing but 127.0.0.1. It then runs
+// itself once more with m7-nudge-interop-standin.mjs preloaded, whose server can't start, to see that recorded as a
+// failed step with the summary line rather than thrown.
+import { fork, spawnSync } from "node:child_process";
 import { createHmac, randomBytes } from "node:crypto";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -87,7 +89,10 @@ const received = [];
 async function startServer(port) {
   const child = fork(join(here, "a2a-sdk-endpoint.mjs"), [], { cwd: here, env: childEnv({ PORT: port }), stdio: ["ignore", "ignore", "ignore", "ipc"] });
   const listening = await new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error("the SDK server didn't start within 15 s")), 15_000);
+    const timer = setTimeout(() => {
+      child.kill("SIGTERM");
+      reject(new Error("the SDK server didn't start within 15 s"));
+    }, 15_000);
     child.on("message", (message) => {
       if (message?.listening !== undefined) {
         clearTimeout(timer);
@@ -126,7 +131,17 @@ const nudgeShape = (r, wantRoom, task) => {
 // ---- the self-test: loopback only ----
 
 if (args.includes("--self-test")) {
-  const selfServer = await startServer(0);
+  // A start that fails (a fork refused, or no `listening` within 15 s under load) is a failed step with the summary
+  // line, never an uncaught rejection: the regression case at the end runs this self-test with a child that can't start.
+  let selfServer;
+  await step("the SDK server starts on a loopback port", async () => {
+    selfServer = await startServer(0);
+  });
+  if (selfServer) await selfTest(selfServer);
+  finish();
+}
+
+async function selfTest(selfServer) {
   const selfBase = `http://127.0.0.1:${selfServer.port}`;
   const secret = `a2asec_${randomBytes(24).toString("hex")}`;
   const sign = (body, s = secret) => {
@@ -158,7 +173,17 @@ if (args.includes("--self-test")) {
     check((await post("/plain/1", verifyBody)).body?.error?.code === -32601, "the plain SDK server answers the challenge with method not found");
   });
   selfServer.stop();
-  finish();
+  await step("a failed start", async () => {
+    // m7-nudge-interop-standin.mjs replaces fork with a child that exits 2 before it listens.
+    const run = spawnSync(process.execPath, ["--import", join(here, "m7-nudge-interop-standin.mjs"), fileURLToPath(import.meta.url), "--self-test"], {
+      cwd: here, env: childEnv(), encoding: "utf8", timeout: 30_000, killSignal: "SIGKILL",
+    });
+    const out = run.stdout ?? "";
+    check(run.status === 1 && /^FAIL the SDK server starts on a loopback port: the SDK server exited \(2\)$/m.test(out),
+      "a server that can't start is a failed step, not an uncaught error", `exit ${run.status ?? run.signal}`);
+    check(/^1 passed, 1 failed, 0 skipped\.$/m.test(out) && !/Error: |at file:/.test(run.stderr ?? ""),
+      "  and the run still ends with its summary line, with nothing thrown on stderr", (run.stderr ?? "").split("\n")[0].slice(0, 200));
+  });
 }
 
 // ---- the deployed run ----

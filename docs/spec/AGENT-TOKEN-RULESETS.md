@@ -1,6 +1,6 @@
 # Agent-token rulesets: branches other than the default
 
-**Status: Accepted, [ruling 130](RULINGS.md#ruling-130)** (architect, 2026-12-18, under the owner's delegation), on all four questions in section 4 as recommended, with question 3 settled as written there. Written 2026-12-18 for the [M7 security review](../security/m7-review.md)'s F-6 (S-21), and the ruleset design that [M5's plan](../m5-plan.md#owed-before-production) says is owed before production. **Built** in PR 1323 (section 3 as written, with the build notes there); the staging check of section 2 with a real token is owed after deploy. Nothing here has run against GitHub except what is marked **Verified** or **refuted**, with its source; the owner's spikes S1–S3 ran on 2026-12-22 (section 4). **GitHub's documentation** means docs.github.com, read on 2026-12-18 and not run. The M7 review's F-6 row cites `repository.ts:495-520`; that reference is stale, and Runner's push is now at `apps/runner/src/core/repository.ts:542`.
+**Status: Accepted, [ruling 130](RULINGS.md#ruling-130)** (architect, 2026-12-18, under the owner's delegation), on all four questions in section 4 as recommended, with question 3 settled as written there. Written 2026-12-18 for the [M7 security review](../security/m7-review.md)'s F-6 (S-21), and the ruleset design that [M5's plan](../m5-plan.md#owed-before-production) says is owed before production. **Built** in PR 1323 (section 3 as written, with the build notes there); section 2's staging check with a real token ran on 2026-12-22 on a managed repository: 29 passed, 0 failed, 4 not run ([report](../branch-rules-staging-report.md), PR 1325). Nothing here has run against GitHub except what is marked **Verified** or **refuted**, with its source; the owner's spikes S1–S3 ran on 2026-12-22 (section 4). **GitHub's documentation** means docs.github.com, read on 2026-12-18 and not run. The M7 review's F-6 row cites `repository.ts:495-520`; that reference is stale, and Runner's push is now at `apps/runner/src/core/repository.ts:542`.
 
 ## 1. Today
 
@@ -38,7 +38,17 @@ Provisioning adds these on every repository Podster sets up, managed or working 
 - **No new App permission.** The provisioning App's Administration write made rulesets naming a bypass actor (**Verified**, ADR 0009, `201`). A `tag` target needs nothing more, and `~ALL` works as its include (**Verified**, S1, 2026-12-22). Organization rulesets would need an organization permission, so they aren't used.
 - **Backfill.** Existing links get the three added by the read-back that already runs (daily, before a token or a send, and an operator's recheck), only while the link's new `branch_rules_at` is null. The read-back adds, never edits. Once all three read back exactly, it sets `branch_rules_at`. After that, a missing or changed one is judged as today (`ruleset_missing`, `ruleset_differs`, `bypass_differs`), so a rule someone removed is never silently put back.
 
-### Staging check, with a real token (the run comes later)
+### Staging check, with a real token (ran 2026-12-22)
+
+**Result:** 29 passed, 0 failed, 4 not run, on staging at PR 1323's merge, with `e2e/branch-rules-staging.mjs` ([report](../branch-rules-staging-report.md)).
+- **Managed repository:** steps 1 to 5 were each refused or allowed exactly as written below, and every refusal left the branch and tag lists unchanged.
+- **Controls (step 6):** the merge App's merge and the R4 Release branch both succeeded, and the read-back showed exactly the five rulesets, before and after R4's move.
+
+These weren't run, and why:
+- **A public working copy, and its sync in step 6.** Test people have no GitHub account, so they can't install or authorize the upstream App. The gateway answered `401 upstream_authorization_required`.
+- **Step 7's backfill.** No link set up before the change could be reached: a test person's links are made after it, with all five rulesets. Removing a ruleset by hand needs Administration, which the run didn't hold.
+- **Bypass lists, read from GitHub.** GitHub shows them only to administrators, so the agent token couldn't read them. Podster's `ready`, which is the provisioning App's exact check of them, stood in.
+
 
 Run on one managed repository and one public working copy on `podsterdev`, after the backfill. Use an agent token from `get_repo_access` for an accepted task. Each step names the status it expects, and after each, the branch and tag lists must be unchanged:
 

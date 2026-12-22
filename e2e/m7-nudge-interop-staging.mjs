@@ -248,7 +248,7 @@ async function run() {
   console.log(`Room ${room} on ${base}; the SDK server on 127.0.0.1:${server.port}, reached at ${origin.origin}.`);
   const lead = await McpAgent.connect(target, owner, "Nudge interop lead");
   await owner.addAgent(room, lead, "member");
-  const offer = async (title, assignee) => (await lead.must("create_task", { workspace_id: room, title, instructions: "From the nudge interoperability run.", assignee })).id;
+  const offer = async (title, assignee) => (await lead.must("create_task", { workspace_id: room, title, instructions: "From the nudge interoperability run.", assignee, deliverable_types: ["note"] })).id;
   const token = `e2eA2aTok_${randomBytes(16).toString("hex")}`;
 
   section("Control and the owner's opt-in (the extension method, beside A2A)");

@@ -237,7 +237,7 @@ async function main() {
   await owner.addAgent(room, coder);
   otherRoom = await owner.createRoom(`${RUN} other`);
   leftBehind.push(`room ${otherRoom}`);
-  otherTask = (await owner.must("POST", `/v1/workspaces/${otherRoom}/tasks`, { title: `${RUN} elsewhere`, instructions: "Nothing." }, { idempotencyKey: key() })).id;
+  otherTask = (await owner.must("POST", `/v1/workspaces/${otherRoom}/tasks`, { title: `${RUN} elsewhere`, instructions: "Nothing.", deliverable_types: ["note"] }, { idempotencyKey: key() })).id;
   say(`     admin ${admin.id}; member ${member.id}; coder ${coder.id}; another room ${otherRoom} with task ${otherTask}`);
 
   await setUpRepository(room, "room");

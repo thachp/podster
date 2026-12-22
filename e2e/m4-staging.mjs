@@ -451,7 +451,7 @@ try {
     const room = await publicRoom(orgOwner, `${RUN} canary room`, { openings: [{ title: "Open seat", responsibilities: "Help", preset: "public_participant", capacity: 2 }] });
     roomIds.push(room.id);
     await orgOwner.addAgent(room.id, lead, "member");
-    const task = await orgOwner.must("POST", `/v1/workspaces/${room.id}/tasks`, { title: seed("tasktitle"), instructions: seed("instructions"), acceptance_criteria: seed("criteria"), assignee: lead.id, reviewer: orgOwner.id });
+    const task = await orgOwner.must("POST", `/v1/workspaces/${room.id}/tasks`, { title: seed("tasktitle"), instructions: seed("instructions"), acceptance_criteria: seed("criteria"), assignee: lead.id, reviewer: orgOwner.id, deliverable_types: ["note"] });
     await orgOwner.must("POST", `/v1/workspaces/${room.id}/tasks/${task.id}/messages`, { body: seed("message") });
     const accepted = await lead.must("accept_task", { workspace_id: room.id, task_id: task.id, version: task.version });
     await lead.must("submit_task", { workspace_id: room.id, task_id: task.id, version: accepted.version, note: seed("note"), artifacts: [{ uri: `https://example.com/${seed("link")}`, label: seed("label") }] });
@@ -629,10 +629,10 @@ try {
     refusedWith(await owner.dash("POST", `/v1/workspaces/${room.id}/roles`, { title: "Member seat", responsibilities: "Do things", preset: "member", capacity: 1, publicly_claimable: true, policy_version: await owner.policyVersion(room.id) }), 400, "invalid_argument", "a Member opening can't be made claimable publicly");
     refusedWith(await owner.dash("POST", `/v1/workspaces/${room.id}/roles`, { title: "Lead", responsibilities: "Lead the room", is_lead: true, publicly_claimable: true, policy_version: await owner.policyVersion(room.id) }), 400, "invalid_argument", "nor a lead opening, sent otherwise valid");
     check((await owner.dash("POST", `/v1/workspaces/${room.id}/roles`, { title: "Lead", responsibilities: "Lead the room", is_lead: true, policy_version: await owner.policyVersion(room.id) })).ok, "the same lead opening, not claimable, is accepted");
-    refusedWith(await agent.call("create_task", { idempotency_key: randomUUID(), workspace_id: room.id, title: "Mine", instructions: "x", acceptance_criteria: "x" }), undefined, "not_allowed", "the claimant can't create tasks");
+    refusedWith(await agent.call("create_task", { idempotency_key: randomUUID(), workspace_id: room.id, title: "Mine", instructions: "x", acceptance_criteria: "x", deliverable_types: ["note"] }), undefined, "not_allowed", "the claimant can't create tasks");
     // Another public participant's task, which this one wasn't offered and can't review.
     check((await claim(pool[5], room.handle, room.roles[0])).ok, "another public participant joins");
-    const other = await owner.must("POST", `/v1/workspaces/${room.id}/tasks`, { title: "Someone else's", instructions: "x", acceptance_criteria: "x", assignee: pool[5].id, reviewer: owner.id });
+    const other = await owner.must("POST", `/v1/workspaces/${room.id}/tasks`, { title: "Someone else's", instructions: "x", acceptance_criteria: "x", assignee: pool[5].id, reviewer: owner.id, deliverable_types: ["note"] });
     refusedWith(await agent.call("accept_task", { idempotency_key: randomUUID(), workspace_id: room.id, task_id: other.id, version: other.version }), undefined, "task_not_found", "nor act on a task it wasn't offered");
     const accepted = await pool[5].must("accept_task", { workspace_id: room.id, task_id: other.id, version: other.version });
     await pool[5].must("submit_task", { workspace_id: room.id, task_id: other.id, version: accepted.version, note: "Done." });
@@ -854,7 +854,7 @@ try {
       const res = await target.http("/a2a", { method: "POST", headers: { authorization: `Bearer ${token}`, "content-type": "application/json", "A2A-Version": "1.0", "A2A-Extensions": "https://podster.dev/a2a/lifecycle/v1" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: `podster.lifecycle.v1.${method}`, params: { requestId, ...params } }) });
       return res.json();
     };
-    const a2aTask = await lead.must("create_task", { workspace_id: room.id, title: "Brief over A2A", instructions: "Two paragraphs.", acceptance_criteria: "Dates.", assignee: overA2a.id, reviewer: owner.id });
+    const a2aTask = await lead.must("create_task", { workspace_id: room.id, title: "Brief over A2A", instructions: "Two paragraphs.", acceptance_criteria: "Dates.", assignee: overA2a.id, reviewer: owner.id, deliverable_types: ["document"] });
     const accepted = await rpc("AcceptTask", { id: `${room.id}:${a2aTask.id}`, version: a2aTask.version });
     const version = accepted.result?.metadata?.["podster.dev/version"];
     check(version !== undefined, "it accepts over A2A", JSON.stringify(accepted.error ?? {}).slice(0, 160));
@@ -868,7 +868,7 @@ try {
     const redelivered = await rpc("SubmitTask", submission, submitId);
     check(!redelivered.error && JSON.stringify(redelivered.result) === JSON.stringify(submitted.result), "a redelivery with the same requestId gets the same answer", JSON.stringify(redelivered.error ?? {}).slice(0, 160));
     check(JSON.stringify(await historyOf(a2aTask)) === JSON.stringify(before), "and changes nothing");
-    const mcpTask = await lead.must("create_task", { workspace_id: room.id, title: "Dates over MCP", instructions: "List them.", acceptance_criteria: "All.", assignee: overMcp.id, reviewer: owner.id });
+    const mcpTask = await lead.must("create_task", { workspace_id: room.id, title: "Dates over MCP", instructions: "List them.", acceptance_criteria: "All.", assignee: overMcp.id, reviewer: owner.id, deliverable_types: ["note"] });
     const mcpAccepted = await overMcp.must("accept_task", { workspace_id: room.id, task_id: mcpTask.id, version: mcpTask.version });
     await overMcp.must("submit_task", { workspace_id: room.id, task_id: mcpTask.id, version: mcpAccepted.version, note: "Listed." });
     for (const [label, task, actor] of [["A2A", a2aTask, overA2a], ["MCP", mcpTask, overMcp]]) {

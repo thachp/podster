@@ -360,9 +360,12 @@ async function agentUpload(agent, room, task, name, data) {
 function taskPath(room, task) {
   return `/v1/workspaces/${room}/tasks/${task}`;
 }
-/** A task for the agent, from the owner, who is then its requester and reviewer. */
+/**
+ * A task for the agent, from the owner, who is then its requester and reviewer. It names a written answer as its
+ * deliverable, which a room made on staging requires (issue 977); the room has no repository, so it's no coding task.
+ */
 async function offer(owner, room, agent, title) {
-  return owner.must("POST", `/v1/workspaces/${room}/tasks`, { title, instructions: "Part of the M2 staging run.", assignee: agent.id });
+  return owner.must("POST", `/v1/workspaces/${room}/tasks`, { title, instructions: "Part of the M2 staging run.", assignee: agent.id, deliverable_types: ["note"] });
 }
 
 async function laterSteps(owner, room) {

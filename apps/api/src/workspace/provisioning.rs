@@ -1415,6 +1415,8 @@ impl Workspace {
             // A new repository covers no Release branch yet (issue 835): that is slice R4's job, on a ready link.
             release_branch: None,
             release_branch_before: None,
+            // Setup makes F-6's three with the rest, and the link is ready only once they read back exactly.
+            backfill: false,
         };
         let (observed, _) = match provider.read_back(repo_id).await {
             Ok(read) => read,
@@ -1497,6 +1499,8 @@ impl Workspace {
                     requester.as_str().into(), now.into(), now.into(), now.into(),
                 ],
             )?;
+            // Its F-6 rulesets read back exactly just now (`verify_ready` above): nothing to backfill.
+            super::branch_rules::mark_set(sql, &link, now)?;
             exec(
                 sql,
                 "UPDATE repo_request SET state = ?, reason = NULL, job_failures = 0, job_not_before = NULL, limited_since = NULL, limited_call = NULL, updated_at = ? WHERE id = ?",

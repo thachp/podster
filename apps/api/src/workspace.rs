@@ -77,6 +77,7 @@ mod agent_invitations;
 mod app_env;
 mod app_services;
 mod asset_links;
+mod branch_rules;
 mod changes;
 mod collaboration;
 mod cursor;

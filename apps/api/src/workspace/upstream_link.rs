@@ -404,6 +404,8 @@ impl Workspace {
             // A working copy never covers a separate Release branch (issue 835): release is off in its room.
             release_branch: None,
             release_branch_before: None,
+            // Setup makes F-6's three with the rest, and the link is ready only once they read back exactly.
+            backfill: false,
         };
         let (observed, _) = match provider.read_back(fork_id).await {
             Ok(read) => read,
@@ -486,6 +488,8 @@ impl Workspace {
                     requester.as_str().into(), now.into(), now.into(), now.into(),
                 ],
             )?;
+            // Its F-6 rulesets read back exactly just now (`verify_ready` above): nothing to backfill.
+            super::branch_rules::mark_set(sql, &link, now)?;
             // The fork counts as the first sync (slice E6): its head, as the read-back just found it, is what an accepted
             // task starts from until a sync records another.
             let head = podster_core::upstream_sync::synced_head(

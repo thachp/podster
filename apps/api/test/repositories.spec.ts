@@ -159,6 +159,8 @@ describe("the managed repositories migration", () => {
       sql.exec("DROP TABLE repo_token_mint");
       sql.exec("DROP TABLE repo_token");
       sql.exec("DROP TABLE provider_delivery");
+      // Step 131's backfill record (F-6) names a link, so it goes before the links; its step runs again behind this one.
+      sql.exec("DROP TABLE repo_link_branch_rules");
       // Step 72's link source names a link, so it goes before the links; its step runs again behind this one.
       sql.exec("DROP TABLE repo_link_source");
       // Step 73's request source names a request, so it goes before the requests; its step runs again behind this one.
@@ -189,7 +191,7 @@ describe("the managed repositories migration", () => {
 
   it("gives a new room the same tables, empty", async () => {
     const { id } = await room();
-    expect(await inRoom(id, (sql) => sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'repo_%' OR name IN ('provider_grant', 'task_change')) ORDER BY name").toArray().map((t: any) => t.name))).toEqual([...TABLES, "repo_link_source", "repo_read", "repo_request_source", "repo_token", "repo_token_mint"].sort());
+    expect(await inRoom(id, (sql) => sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND (name LIKE 'repo_%' OR name IN ('provider_grant', 'task_change')) ORDER BY name").toArray().map((t: any) => t.name))).toEqual([...TABLES, "repo_link_branch_rules", "repo_link_source", "repo_read", "repo_request_source", "repo_token", "repo_token_mint"].sort());
     expect((await footprint(id)).rows).toEqual([0, 0, 0, 0, 0]);
   });
 

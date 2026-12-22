@@ -829,7 +829,8 @@ describe("the provisioning job", () => {
       mint, `POST /orgs/${GH.orgLogin}/repos`, `DELETE ${REVOKE}`,
       // A token for this one repository, for everything after, revoked when the job ends.
       mint, ...readBack,
-      `PUT /repositories/${id}/actions/permissions`, `POST /repositories/${id}/rulesets`, `POST /repositories/${id}/rulesets`,
+      // ADR 0009's two, then F-6's three (ruling 130).
+      `PUT /repositories/${id}/actions/permissions`, ...Array(5).fill(`POST /repositories/${id}/rulesets`),
       ...readBack, ...two,
       `DELETE ${REVOKE}`,
     ]);
@@ -843,14 +844,28 @@ describe("the provisioning job", () => {
     // Issues, wiki, projects and auto-merge off from the start, and branches kept after a merge.
     expect(seen[1].body).toEqual({ name: "engineering", private: false, auto_init: true, has_issues: false, has_wiki: false, has_projects: false, allow_auto_merge: false, delete_branch_on_merge: false });
     expect(made.settings).toEqual({ has_issues: false, has_wiki: false, has_projects: false, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: false });
-    // The repository as setup left it: Actions off, and exactly the two rulesets of ADR 0009.
+    // The repository as setup left it: Actions off, and exactly the two rulesets of ADR 0009 and F-6's three.
     expect(made.actionsEnabled).toBe(false);
-    const [review, update] = made.rulesets;
+    expect(made.rulesets).toHaveLength(5);
+    const [review, update, branches, tasks, tags] = made.rulesets;
     expect(review).toMatchObject({ name: "podster-review", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [] });
     expect(review.rules.map((x: any) => x.type)).toEqual(["pull_request", "required_status_checks"]);
     expect(review.rules[1].parameters.required_status_checks).toEqual([{ context: "podster/review", integration_id: GH.mergeAppId }]);
     expect(update).toMatchObject({ name: "podster-update", enforcement: "active", bypass_actors: [{ actor_id: GH.mergeAppId, actor_type: "Integration", bypass_mode: "always" }] });
     expect(update.rules).toEqual([{ type: "update" }]);
+    // F-6 (ruling 130, spike S1): every branch outside `podster/<one segment>` the merge App's alone; task branches never
+    // force-pushed or deleted but by it; and no tag for anyone, with no bypass at all.
+    const mergeApp = [{ actor_id: GH.mergeAppId, actor_type: "Integration", bypass_mode: "always" }];
+    expect(branches).toMatchObject({ name: "podster-branches", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~ALL"], exclude: ["refs/heads/podster/*"] } }, bypass_actors: mergeApp });
+    expect(branches.rules).toEqual([{ type: "creation" }, { type: "update" }, { type: "deletion" }, { type: "non_fast_forward" }]);
+    expect(tasks).toMatchObject({ name: "podster-tasks", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["refs/heads/podster/*"], exclude: [] } }, bypass_actors: mergeApp });
+    expect(tasks.rules).toEqual([{ type: "non_fast_forward" }, { type: "deletion" }]);
+    expect(tags).toMatchObject({ name: "podster-tags", target: "tag", enforcement: "active", conditions: { ref_name: { include: ["~ALL"], exclude: [] } }, bypass_actors: [] });
+    expect(tags.rules).toEqual([{ type: "creation" }, { type: "update" }, { type: "deletion" }]);
+    // Setup made all three, so the link has nothing to backfill.
+    const [branchRules] = await rowsOf(r.id, "repo_link_branch_rules");
+    expect(branchRules).toMatchObject({ link_id: link.id, failed_passes: 0 });
+    expect(branchRules.branch_rules_at).toBe(link.verified_at);
     // The default `.gitignore`, seeded by the merge App before either ruleset, with a token for contents alone, revoked.
     expect(made.files).toEqual({ ".gitignore": DEFAULT_IGNORE });
     const seeding = await seedCalls(id);
@@ -1025,13 +1040,14 @@ describe("the provisioning job", () => {
   it("links nothing unless the read-back is exactly right, for each way it can be wrong", async () => {
     const stray = { id: 7, name: "someone-elses", target: "branch", enforcement: "active", conditions: { ref_name: { include: ["~DEFAULT_BRANCH"], exclude: [] } }, bypass_actors: [], rules: [{ type: "deletion" }], source_type: "Organization" };
     const cases: [string, object, string, number][] = [
-      // [what's wrong, the fake's script, the reason, how many setup calls went out]
-      ["a ruleset is missing", { ruleset: "drop_review" }, "ruleset_missing", 3],
-      ["the other ruleset is missing", { ruleset: "drop_update" }, "ruleset_missing", 3],
-      ["a ruleset isn't active", { ruleset: "inactive" }, "ruleset_inactive", 3],
-      ["the update ruleset has an extra bypass actor", { ruleset: "extra_bypass" }, "bypass_differs", 3],
-      ["the bypass lists can't be seen", { hideBypass: true }, "bypass_differs", 3],
-      ["Actions are still on", { disableActions: "ignore" }, "actions_enabled", 3],
+      // [what's wrong, the fake's script, the reason, how many setup calls went out: Actions and five rulesets, at most]
+      ["a ruleset is missing", { ruleset: "drop_review" }, "ruleset_missing", 6],
+      ["the other ruleset is missing", { ruleset: "drop_update" }, "ruleset_missing", 6],
+      ["F-6's tag ruleset is missing", { ruleset: "drop_tags" }, "ruleset_missing", 6],
+      ["a ruleset isn't active", { ruleset: "inactive" }, "ruleset_inactive", 6],
+      ["the update ruleset has an extra bypass actor", { ruleset: "extra_bypass" }, "bypass_differs", 6],
+      ["the bypass lists can't be seen", { hideBypass: true }, "bypass_differs", 6],
+      ["Actions are still on", { disableActions: "ignore" }, "actions_enabled", 6],
       ["Actions can't be read", { actionsRead: 403 }, "read_back_failed", 0],
       ["a ruleset Podster didn't make is there", { fresh: { rulesets: [stray] } }, "unexpected_ruleset", 0],
       ["the default branch has no commit", { fresh: { hasCommit: false } }, "no_initial_commit", 0],
@@ -1046,7 +1062,7 @@ describe("the provisioning job", () => {
       ["auto-merge is on", { fresh: { settings: { has_issues: false, has_wiki: false, has_projects: false, has_discussions: false, allow_auto_merge: true, delete_branch_on_merge: false } } }, "settings_differ", 0],
       ["merged branches are deleted", { fresh: { settings: { has_issues: false, has_wiki: false, has_projects: false, has_discussions: false, allow_auto_merge: false, delete_branch_on_merge: true } } }, "settings_differ", 0],
       // Workflows that can write are narrowed by setup, and one that stays wide is a difference.
-      ["workflows can still write", { fresh: { workflow: { default_workflow_permissions: "write", can_approve_pull_request_reviews: false } }, workflowWrite: "ignore" }, "workflow_permissions_differ", 4],
+      ["workflows can still write", { fresh: { workflow: { default_workflow_permissions: "write", can_approve_pull_request_reviews: false } }, workflowWrite: "ignore" }, "workflow_permissions_differ", 7],
     ];
     for (const [what, script, reason, setupCalls] of cases) {
       const r = await room({ script });

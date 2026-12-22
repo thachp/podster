@@ -1117,3 +1117,119 @@ describe("the read-back while an agent holds a token", () => {
     expect((await readBack()).reads.length).toBe(reads);
   });
 });
+
+// F-6's three rulesets (`podster-branches`, `podster-tasks`, `podster-tags`; AGENT-TOKEN-RULESETS.md, ruling 130) on a link
+// set up before them: the read-back adds only what's missing, only while the link's `branch_rules_at` is unset, and judges
+// them as any other ruleset once all three have read back exactly.
+describe("the backfill of F-6's branch rulesets", () => {
+  /** The link's backfill record: when all three read back, and failed passes in a row. */
+  const branchRules = (id: string) => inRoom(id, (sql) => sql.exec("SELECT branch_rules_at AS at, failed_passes AS failed FROM repo_link_branch_rules").toArray()[0] as { at: number | null; failed: number } | undefined);
+  /** The provisioning App's ruleset creations on this test's repository, since the room was set up. */
+  const creations = async () => (await readBack()).reads.filter((read) => read.path.startsWith("POST ")).length;
+  /** The repository's rulesets, by name, as the stand-in holds them now. */
+  const rulesetNames = async () => ((await (await fetch(`https://github-fake.example.com/ready-repo-state?repo=${REPO_ID}`)).json()) as { rulesets: { name: string }[] }).rulesets.map((r) => r.name).sort();
+  const failing = (id: string) => inModeration((sql) => hasTable(sql, "takedown_finding") ? sql.exec("SELECT subject, detail FROM takedown_finding WHERE code = 'branch_rules_backfill_failing' AND subject = ?", id).toArray() : []);
+  const unset = (id: string) => inRoom(id, (sql) => sql.exec("DELETE FROM repo_link_branch_rules"));
+
+  it("adds the three to a link set up before them, keeps it ready, and sets branch_rules_at once they read back exactly", async () => {
+    const r = await room();
+    // The room's mint found all five exactly: nothing was added, and the link has nothing to backfill.
+    expect((await branchRules(r.id))?.at).toBeGreaterThan(0);
+    // A link set up before F-6: its two rulesets alone, and no record yet.
+    await unset(r.id);
+    await ready({ rulesets: "before_branch_rules" });
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "ready", reason: null });
+    expect(await creations()).toBe(3);
+    expect(await rulesetNames()).toEqual(["podster-branches", "podster-review", "podster-tags", "podster-tasks", "podster-update"]);
+    expect(await link(r.id)).toMatchObject({ status: "ready", status_reason: null });
+    expect((await branchRules(r.id))?.at).toBeGreaterThan(0);
+    expect(await tokens(r.id)).toEqual(["held"]);
+    // Set: someone removes one, and the next read degrades the link instead of putting it back.
+    await ready({ rulesets: "some_branch_rules" });
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "degraded", reason: "ruleset_missing" });
+    expect(await creations()).toBe(3);
+  });
+
+  it("adds only what's still missing", async () => {
+    const r = await room();
+    await unset(r.id);
+    await ready({ rulesets: "some_branch_rules" });
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "ready", reason: null });
+    expect(await creations()).toBe(2);
+    expect(await rulesetNames()).toEqual(["podster-branches", "podster-review", "podster-tags", "podster-tasks", "podster-update"]);
+    expect((await branchRules(r.id))?.at).toBeGreaterThan(0);
+  });
+
+  it("adds nothing to a repository that isn't otherwise ready, and judges it with its own reason", async () => {
+    const r = await room();
+    await unset(r.id);
+    await ready({ rulesets: "no_update" });
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "degraded", reason: "ruleset_missing" });
+    expect(await creations()).toBe(0);
+    expect((await branchRules(r.id))?.at ?? null).toBeNull();
+  });
+
+  it("keeps a link ready while an add fails, tells operators from the third failed pass, and finishes once the adds go through", async () => {
+    const r = await room();
+    await inModeration((sql) => hasTable(sql, "takedown_finding") && sql.exec("DELETE FROM takedown_finding WHERE code = 'branch_rules_backfill_failing'"));
+    await unset(r.id);
+    await ready({ rulesets: "before_branch_rules", script: { rulesetCreate: 422 } });
+    for (const pass of [1, 2]) {
+      expect((await recheck(OPERATOR, r.id)).body, `pass ${pass}`).toEqual({ status: "ready", reason: null });
+      expect(await branchRules(r.id), `pass ${pass}`).toEqual({ at: null, failed: pass });
+      expect(await failing(r.id), `pass ${pass}`).toEqual([]);
+    }
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "ready", reason: null });
+    expect(await branchRules(r.id)).toEqual({ at: null, failed: 3 });
+    // About the room by its ID, with the failed call's status: nothing GitHub said, no ruleset or branch name.
+    expect(await failing(r.id)).toEqual([{ subject: r.id, detail: "422" }]);
+    // One call each pass: the first failure stops the pass.
+    expect(await creations()).toBe(3);
+    // GitHub takes them again: all three go on, and the link is done.
+    await ready({ script: {} });
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "ready", reason: null });
+    expect((await branchRules(r.id))?.at).toBeGreaterThan(0);
+    expect((await branchRules(r.id))?.failed).toBe(0);
+    expect(await link(r.id)).toMatchObject({ status: "ready", status_reason: null });
+  });
+
+  it("fails closed when the room can't read its backfill record: no read counts as ready, and nothing is added", async () => {
+    const r = await room();
+    // Set, and someone has since deleted `podster-branches` and `podster-tags`: judged normally, this degrades the link.
+    await ready({ rulesets: "some_branch_rules" });
+    await inRoom(r.id, (sql) => sql.exec("CREATE TABLE test_branch_rules_unreadable (x INTEGER)"));
+    // Unreadable is a read that couldn't be made, never a backfill that tolerates the missing two.
+    const unread = await recheck(OPERATOR, r.id);
+    expect([unread.status, unread.body?.error?.code]).toEqual([502, "provider_unavailable"]);
+    expect(await creations()).toBe(0);
+    expect((await readBack()).reads).toEqual([]);
+    expect(await link(r.id)).toMatchObject({ status: "ready", status_reason: null });
+    // Readable again, the same read degrades it.
+    await inRoom(r.id, (sql) => sql.exec("DROP TABLE test_branch_rules_unreadable"));
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "degraded", reason: "ruleset_missing" });
+  });
+
+  it("adds nothing in a second pass while a first is still adding, so no ruleset is made twice", async () => {
+    const r = await room();
+    await unset(r.id);
+    await ready({ rulesets: "before_branch_rules", script: { createGate: true } });
+    // The first pass holds at its first creation; a second pass meanwhile reads, adds nothing, and reads ready.
+    const first = recheck(OPERATOR, r.id);
+    await fetch(`https://github-fake.example.com/gate-reached?repo=${REPO_ID}`);
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "ready", reason: null });
+    expect(await creations()).toBe(1);
+    await fetch("https://github-fake.example.com/agent-release", { method: "POST", body: JSON.stringify({ id: REPO_ID }) });
+    expect((await first).body).toEqual({ status: "ready", reason: null });
+    expect(await creations()).toBe(3);
+    expect(await rulesetNames()).toEqual(["podster-branches", "podster-review", "podster-tags", "podster-tasks", "podster-update"]);
+    expect((await branchRules(r.id))?.at).toBeGreaterThan(0);
+  });
+
+  it("never reads a list longer than it reads as ready: a ruleset it didn't read is one Podster didn't make", async () => {
+    const r = await room();
+    await ready({ rulesets: "too_many" });
+    expect((await recheck(OPERATOR, r.id)).body).toEqual({ status: "degraded", reason: "unexpected_ruleset" });
+    // Eight are read, and no more.
+    expect((await readBack()).reads.filter((read) => /\/rulesets\/\d+$/.test(read.path))).toHaveLength(8);
+  });
+});

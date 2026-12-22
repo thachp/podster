@@ -22,6 +22,32 @@ pub const REVIEW_RULESET_NAME: &str = "podster-review";
 /// `podster/pr/*` ruleset, so it is told from that one by this name and by covering the default branch (spike R1, issue
 /// 835).
 pub const UPDATE_RULESET_NAME: &str = "podster-update";
+/// A ruleset's condition for every branch or every tag, as the provider writes it.
+pub const ALL_REFS: &str = "~ALL";
+/// A task's branches, `podster/<one segment>`, as a ruleset's condition (F-6, `docs/spec/AGENT-TOKEN-RULESETS.md`). In
+/// fnmatch `*` doesn't match `/`, so `podster/pr/*` isn't among them.
+pub const TASK_BRANCHES_REF: &str = "refs/heads/podster/*";
+/// The name setup gives the ruleset that keeps every branch outside `podster/<one segment>` to the merge App (F-6).
+pub const BRANCHES_RULESET_NAME: &str = "podster-branches";
+/// The name setup gives the ruleset that refuses a force-push or delete of a task branch to all but the merge App (F-6).
+pub const TASKS_RULESET_NAME: &str = "podster-tasks";
+/// The name setup gives the ruleset that refuses every tag to everyone, with no bypass (F-6, ruling 130 question 1).
+pub const TAGS_RULESET_NAME: &str = "podster-tags";
+/// The most rulesets a read-back reads (ruling 130). Podster makes at most five, and a working copy set up before
+/// 2026-12-02 carries a sixth until its read-back removes it. A list longer than this is never cut off: it reads as a
+/// ruleset Podster didn't make ([`Observed::rulesets_unread`]).
+pub const MAX_RULESETS_READ: usize = 8;
+// The most Podster ever makes fits: five, and a working copy's old review ruleset before its removal.
+const _: () = assert!(MAX_RULESETS_READ >= 6);
+/// Failed backfill passes in a row (`Expected::backfill`) before operators are told by the finding
+/// `branch_rules_backfill_failing` (ruling 130, question 3). Until then, and after, the link stays ready while its
+/// `branch_rules_at` is unset: the production gate, not this count, requires every link backfilled.
+pub const BACKFILL_FAILED_PASSES_TOLD: i64 = 3;
+
+/// Whether a backfill that has failed `failed_passes` passes in a row is told to operators.
+pub fn backfill_failing(failed_passes: i64) -> bool {
+    failed_passes >= BACKFILL_FAILED_PASSES_TOLD
+}
 /// How many hex digits the server adds to a name on a retry.
 pub const RETRY_SUFFIX_DIGITS: usize = 6;
 
@@ -332,6 +358,11 @@ pub struct Expected<'a> {
     /// While the rulesets are being moved from one coverage to another, the coverage they may still have: each ruleset
     /// must read back as exactly one of the two. `None` when no move is under way.
     pub release_branch_before: Option<Option<&'a str>>,
+    /// The link's three F-6 rulesets (`podster-branches`, `podster-tasks`, `podster-tags`) are still being added to a link
+    /// set up before them: its `branch_rules_at` is still unset. Then readiness doesn't need them, [`missing_steps`] plans
+    /// only their creation and only while everything else reads ready, and one that is present is still judged exactly.
+    /// False at setup and once all three have read back exactly, after which a missing one is judged as any other.
+    pub backfill: bool,
 }
 
 impl<'a> Expected<'a> {
@@ -587,6 +618,9 @@ pub struct Observed {
     pub settings: RepoSettings,
     pub workflow: WorkflowPermissions,
     pub rulesets: Vec<Ruleset>,
+    /// The provider listed more than [`MAX_RULESETS_READ`] rulesets, so some weren't read. Never cut off and judged on
+    /// the rest: an unread ruleset reads as one Podster didn't make (ruling 130).
+    pub rulesets_unread: bool,
 }
 
 /// Why a repository isn't ready. Each is a reason code the room's people see.
@@ -702,6 +736,25 @@ pub enum SetupStep {
     /// always the last step, after the update ruleset that keeps the default branch to the merge App is in place. The one
     /// rule setup ever removes: a review ruleset that differs is still refused, never repaired.
     RemoveReviewRuleset(i64),
+    /// `podster-branches` (F-6): no creation, update, deletion or force-push of any branch outside
+    /// [`TASK_BRANCHES_REF`], with the merge App as the only bypass actor. On every repository.
+    CreateBranchesRuleset,
+    /// `podster-tasks` (F-6): no force-push or deletion of a task branch, with the merge App as the only bypass actor.
+    CreateTasksRuleset,
+    /// `podster-tags` (F-6): no creation, update or deletion of any tag, with no bypass actor at all.
+    CreateTagsRuleset,
+}
+
+impl SetupStep {
+    /// One of the three F-6 rulesets' creations: the only steps a backfill ([`Expected::backfill`]) ever takes.
+    pub fn is_branch_rule(self) -> bool {
+        matches!(
+            self,
+            SetupStep::CreateBranchesRuleset
+                | SetupStep::CreateTasksRuleset
+                | SetupStep::CreateTagsRuleset
+        )
+    }
 }
 
 #[derive(PartialEq, Eq)]
@@ -709,6 +762,12 @@ enum Kind {
     Review,
     Update,
     PrBranches,
+    /// `podster-branches`.
+    Branches,
+    /// `podster-tasks`.
+    Tasks,
+    /// `podster-tags`.
+    Tags,
 }
 
 fn sorted_types(ruleset: &Ruleset) -> Vec<&str> {
@@ -720,9 +779,12 @@ fn sorted_types(ruleset: &Ruleset) -> Vec<&str> {
 /// Which of Podster's rulesets this one reads as. On a managed repository, `creation`, `deletion` and `update` are an
 /// update ruleset extended to a Release branch only when it is named [`UPDATE_RULESET_NAME`] and covers the default
 /// branch (spike R1's third difference); otherwise they are a working copy's `podster/pr/*` ruleset, which a managed
-/// repository never has.
+/// repository never has. The same three rules on a `tag` target are `podster-tags`, whatever its name.
 fn kind(ruleset: &Ruleset, expected: &Expected) -> Option<Kind> {
     match sorted_types(ruleset).as_slice() {
+        ["creation", "deletion", "update"] if ruleset.target == "tag" => Some(Kind::Tags),
+        ["creation", "deletion", "non_fast_forward", "update"] => Some(Kind::Branches),
+        ["deletion", "non_fast_forward"] => Some(Kind::Tasks),
         ["pull_request", "required_status_checks"] => Some(Kind::Review),
         ["update"] => Some(Kind::Update),
         ["creation", "deletion", "update"]
@@ -739,7 +801,13 @@ fn kind(ruleset: &Ruleset, expected: &Expected) -> Option<Kind> {
 
 /// Whether a ruleset of a kind covers exactly the branches of this coverage, with the rules that coverage needs.
 fn covers(ruleset: &Ruleset, kind: &Kind, release_branch: Option<&str>) -> bool {
+    let only = |wanted: &str| {
+        ruleset.include.len() == 1 && ruleset.include.first().map(String::as_str) == Some(wanted)
+    };
     match kind {
+        // The F-6 three cover what they cover whatever the room's Release branch: `~ALL` takes it in.
+        Kind::Branches | Kind::Tags => only(ALL_REFS),
+        Kind::Tasks => only(TASK_BRANCHES_REF),
         Kind::PrBranches => {
             ruleset.include.len() == 1
                 && ruleset.include.first().map(String::as_str) == Some(PR_BRANCHES_REF)
@@ -752,7 +820,27 @@ fn covers(ruleset: &Ruleset, kind: &Kind, release_branch: Option<&str>) -> bool 
     }
 }
 
-/// Whether one of the two rulesets is exactly as it must be.
+/// The target a ruleset of a kind has: `tag` for `podster-tags`, `branch` for every other.
+fn target_of(kind: &Kind) -> &'static str {
+    match kind {
+        Kind::Tags => "tag",
+        _ => "branch",
+    }
+}
+
+/// Whether a ruleset's `exclude` is exactly what its kind's has: `podster-branches` leaves out the task branches, and
+/// every other ruleset leaves out nothing.
+fn excludes_exactly(ruleset: &Ruleset, kind: &Kind) -> bool {
+    match kind {
+        Kind::Branches => {
+            ruleset.exclude.len() == 1
+                && ruleset.exclude.first().map(String::as_str) == Some(TASK_BRANCHES_REF)
+        }
+        _ => ruleset.exclude.is_empty(),
+    }
+}
+
+/// Whether one of Podster's rulesets is exactly as it must be.
 fn check_ruleset(ruleset: &Ruleset, kind: &Kind, expected: &Expected) -> Result<(), NotReady> {
     if ruleset.enforcement != "active" {
         return Err(NotReady::RulesetInactive);
@@ -765,9 +853,9 @@ fn check_ruleset(ruleset: &Ruleset, kind: &Kind, expected: &Expected) -> Result<
             .coverages()
             .any(|coverage| covers(ruleset, kind, coverage))
     };
-    if ruleset.target != "branch"
+    if ruleset.target != target_of(kind)
         || !covered
-        || !ruleset.exclude.is_empty()
+        || !excludes_exactly(ruleset, kind)
         || !parameters_as_set(ruleset)
     {
         return Err(NotReady::RulesetDiffers);
@@ -786,7 +874,13 @@ fn check_ruleset(ruleset: &Ruleset, kind: &Kind, expected: &Expected) -> Result<
                 return Err(NotReady::BypassDiffers);
             }
         }
-        Kind::Update | Kind::PrBranches => {
+        // Nobody makes tags (ruling 130 question 1): not the merge App, not an organization owner.
+        Kind::Tags => {
+            if !bypass.is_empty() {
+                return Err(NotReady::BypassDiffers);
+            }
+        }
+        Kind::Update | Kind::PrBranches | Kind::Branches | Kind::Tasks => {
             let only_merge_app = bypass.len() == 1
                 && bypass.first().is_some_and(|actor| {
                     actor.actor_id == Some(expected.merge_app_id)
@@ -912,12 +1006,30 @@ pub fn gone(repo_id: i64) -> Observed {
             can_approve_pull_request_reviews: false,
         },
         rulesets: vec![],
+        rulesets_unread: false,
     }
 }
 
 /// What setup still has to add, or why this repository can't be made ready. Anything present and wrong is a refusal:
 /// setup never edits or removes a rule, so a rule someone changed is seen and not papered over.
+///
+/// For a backfill ([`Expected::backfill`]) it is additive only: the three F-6 rulesets' creations that are still missing,
+/// and only when everything else reads ready, so a backfill never adds anything to a repository that isn't otherwise
+/// exactly as setup left it, and never adds anything else.
 pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<SetupStep>, NotReady> {
+    let steps = all_steps(expected, observed)?;
+    if !expected.backfill {
+        return Ok(steps);
+    }
+    judge(expected, &steps)?;
+    Ok(steps
+        .into_iter()
+        .filter(|step| step.is_branch_rule())
+        .collect())
+}
+
+/// Every step a repository still needs, whatever the backfill.
+fn all_steps(expected: &Expected, observed: &Observed) -> Result<Vec<SetupStep>, NotReady> {
     if !observed.present {
         return Err(NotReady::RepositoryGone);
     }
@@ -960,9 +1072,16 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     if !observed.workflow.as_expected() {
         steps.push(SetupStep::RestrictWorkflowPermissions);
     }
+    // Some ruleset wasn't read (ruling 130): one that can't be seen is one Podster can't vouch for.
+    if observed.rulesets_unread {
+        return Err(NotReady::UnexpectedRuleset);
+    }
     let mut review = false;
     let mut update = false;
     let mut pr_branches = false;
+    let mut branches = false;
+    let mut tasks = false;
+    let mut tags = false;
     let mut legacy_review = None;
     for ruleset in &observed.rulesets {
         let found = kind(ruleset, expected).ok_or(NotReady::UnexpectedRuleset)?;
@@ -985,6 +1104,9 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
             // Only a working copy has one. On a managed repository it's one Podster didn't make.
             Kind::PrBranches if !expected.upstream => return Err(NotReady::UnexpectedRuleset),
             Kind::PrBranches => &mut pr_branches,
+            Kind::Branches => &mut branches,
+            Kind::Tasks => &mut tasks,
+            Kind::Tags => &mut tags,
         };
         // A second ruleset of a kind is one Podster didn't make.
         if *seen {
@@ -1002,6 +1124,16 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
     if expected.upstream && !pr_branches {
         steps.push(SetupStep::CreatePrRuleset);
     }
+    // F-6's three, on every repository, after the rulesets that guard the default branch.
+    if !branches {
+        steps.push(SetupStep::CreateBranchesRuleset);
+    }
+    if !tasks {
+        steps.push(SetupStep::CreateTasksRuleset);
+    }
+    if !tags {
+        steps.push(SetupStep::CreateTagsRuleset);
+    }
     // Last, so the update ruleset is there first: the default branch is never left to anyone but the merge App.
     if let Some(id) = legacy_review {
         steps.push(SetupStep::RemoveReviewRuleset(id));
@@ -1010,14 +1142,19 @@ pub fn missing_steps(expected: &Expected, observed: &Observed) -> Result<Vec<Set
 }
 
 /// Whether what was read back is exactly what readiness needs. Nothing missing, nothing different, nothing extra.
+///
+/// During a backfill ([`Expected::backfill`]) the three F-6 rulesets may still be missing; one that is there is judged.
 pub fn verify_ready(expected: &Expected, observed: &Observed) -> Result<(), NotReady> {
+    judge(expected, &all_steps(expected, observed)?)
+}
+
+/// What the steps a repository still needs say about its readiness.
+fn judge(expected: &Expected, steps: &[SetupStep]) -> Result<(), NotReady> {
     // The default ignore file isn't judged: a room may edit or remove it, and a repository with no rulesets is missing
     // them anyway.
-    let steps = missing_steps(expected, observed)?;
-    match steps
-        .iter()
-        .find(|step| **step != SetupStep::SeedDefaultIgnore)
-    {
+    match steps.iter().find(|step| {
+        **step != SetupStep::SeedDefaultIgnore && !(expected.backfill && step.is_branch_rule())
+    }) {
         None => Ok(()),
         Some(SetupStep::SeedDefaultIgnore) => Ok(()),
         Some(SetupStep::DisableActions) => Err(NotReady::ActionsEnabled),
@@ -1026,7 +1163,10 @@ pub fn verify_ready(expected: &Expected, observed: &Observed) -> Result<(), NotR
         Some(
             SetupStep::CreateReviewRuleset
             | SetupStep::CreateUpdateRuleset
-            | SetupStep::CreatePrRuleset,
+            | SetupStep::CreatePrRuleset
+            | SetupStep::CreateBranchesRuleset
+            | SetupStep::CreateTasksRuleset
+            | SetupStep::CreateTagsRuleset,
         ) => Err(NotReady::RulesetMissing),
         Some(SetupStep::RemoveReviewRuleset(_)) => Err(NotReady::UnexpectedRuleset),
     }
@@ -1039,7 +1179,13 @@ pub fn copy_review_repair(expected: &Expected, observed: &Observed) -> Option<i6
     if !expected.upstream {
         return None;
     }
-    match missing_steps(expected, observed).ok()?.as_slice() {
+    // During a backfill the F-6 three may still be missing beside it: the backfill adds them after the removal.
+    let steps: Vec<SetupStep> = all_steps(expected, observed)
+        .ok()?
+        .into_iter()
+        .filter(|step| !(expected.backfill && step.is_branch_rule()))
+        .collect();
+    match steps.as_slice() {
         [SetupStep::RemoveReviewRuleset(id)] => Some(*id),
         _ => None,
     }
@@ -1068,7 +1214,9 @@ pub fn cover_edits(expected: &Expected, observed: &Observed) -> Result<Vec<Cover
     let mut edits = vec![];
     for ruleset in &observed.rulesets {
         let found = kind(ruleset, expected).ok_or(NotReady::UnexpectedRuleset)?;
-        if found == Kind::PrBranches || covers(ruleset, &found, expected.release_branch) {
+        // Only the review and update rulesets name a Release branch: `podster/pr/*` and the F-6 three are left alone.
+        let moves = matches!(found, Kind::Review | Kind::Update);
+        if !moves || covers(ruleset, &found, expected.release_branch) {
             continue;
         }
         edits.push(CoverEdit {
@@ -1095,6 +1243,7 @@ mod tests {
         upstream: false,
         release_branch: None,
         release_branch_before: None,
+        backfill: false,
     };
 
     fn ruleset(types: &[&str]) -> Ruleset {
@@ -1146,6 +1295,40 @@ mod tests {
         }
     }
 
+    /// `podster-branches` as setup makes it.
+    fn branches() -> Ruleset {
+        Ruleset {
+            include: vec![ALL_REFS.to_string()],
+            exclude: vec![TASK_BRANCHES_REF.to_string()],
+            bypass: Some(vec![merge_app()]),
+            ..ruleset(&["creation", "update", "deletion", "non_fast_forward"])
+        }
+    }
+
+    /// `podster-tasks` as setup makes it.
+    fn tasks() -> Ruleset {
+        Ruleset {
+            include: vec![TASK_BRANCHES_REF.to_string()],
+            bypass: Some(vec![merge_app()]),
+            ..ruleset(&["non_fast_forward", "deletion"])
+        }
+    }
+
+    /// `podster-tags` as setup makes it: no bypass at all.
+    fn tags() -> Ruleset {
+        Ruleset {
+            target: "tag".to_string(),
+            include: vec![ALL_REFS.to_string()],
+            ..ruleset(&["creation", "update", "deletion"])
+        }
+    }
+
+    /// The rulesets given, then F-6's three as setup makes them.
+    fn with_branch_rules(mut rulesets: Vec<Ruleset>) -> Vec<Ruleset> {
+        rulesets.extend([branches(), tasks(), tags()]);
+        rulesets
+    }
+
     fn merge_app() -> Bypass {
         Bypass {
             actor_id: Some(7),
@@ -1175,7 +1358,8 @@ mod tests {
                 default: "read".to_string(),
                 can_approve_pull_request_reviews: false,
             },
-            rulesets: vec![review(), update()],
+            rulesets: with_branch_rules(vec![review(), update()]),
+            rulesets_unread: false,
         }
     }
 
@@ -1208,7 +1392,7 @@ mod tests {
     }
 
     #[test]
-    fn a_working_copy_has_its_settings_set_and_two_rulesets_and_nothing_committed() {
+    fn a_working_copy_has_its_settings_set_and_its_rulesets_and_nothing_committed() {
         // No review ruleset: the copy's default branch takes nothing reviewed, and only the merge App may update it.
         assert_eq!(
             missing_steps(&COPY, &fresh_fork()),
@@ -1217,10 +1401,13 @@ mod tests {
                 SetupStep::DisableActions,
                 SetupStep::CreateUpdateRuleset,
                 SetupStep::CreatePrRuleset,
+                SetupStep::CreateBranchesRuleset,
+                SetupStep::CreateTasksRuleset,
+                SetupStep::CreateTagsRuleset,
             ])
         );
         let set_up = Observed {
-            rulesets: vec![update(), pr_branches()],
+            rulesets: with_branch_rules(vec![update(), pr_branches()]),
             ..ready()
         };
         assert_eq!(missing_steps(&COPY, &set_up), Ok(vec![]));
@@ -1228,7 +1415,7 @@ mod tests {
         assert_eq!(copy_review_repair(&COPY, &set_up), None);
         // Without its `podster/pr/*` ruleset it isn't ready, and with settings someone changed it isn't either.
         let no_pr = Observed {
-            rulesets: vec![update()],
+            rulesets: with_branch_rules(vec![update()]),
             ..ready()
         };
         assert_eq!(verify_ready(&COPY, &no_pr), Err(NotReady::RulesetMissing));
@@ -1254,7 +1441,7 @@ mod tests {
     #[test]
     fn a_working_copy_set_up_with_a_review_ruleset_has_it_removed_last_and_only_as_setup_made_it() {
         let legacy = Observed {
-            rulesets: vec![legacy_review(), update(), pr_branches()],
+            rulesets: with_branch_rules(vec![legacy_review(), update(), pr_branches()]),
             ..ready()
         };
         assert_eq!(
@@ -1269,7 +1456,7 @@ mod tests {
         assert_eq!(copy_review_repair(&COPY, &legacy), Some(31));
         // The update ruleset goes on first, and the removal waits for it: never a moment with the branch unguarded.
         let no_update = Observed {
-            rulesets: vec![legacy_review(), pr_branches()],
+            rulesets: with_branch_rules(vec![legacy_review(), pr_branches()]),
             ..ready()
         };
         assert_eq!(
@@ -1318,7 +1505,7 @@ mod tests {
             ),
         ] {
             let seen = Observed {
-                rulesets: vec![changed, update(), pr_branches()],
+                rulesets: with_branch_rules(vec![changed, update(), pr_branches()]),
                 ..ready()
             };
             assert_eq!(missing_steps(&COPY, &seen), Err(reason));
@@ -1326,7 +1513,12 @@ mod tests {
         }
         // Two are one Podster didn't make.
         let twice = Observed {
-            rulesets: vec![legacy_review(), legacy_review(), update(), pr_branches()],
+            rulesets: with_branch_rules(vec![
+                legacy_review(),
+                legacy_review(),
+                update(),
+                pr_branches(),
+            ]),
             ..ready()
         };
         assert_eq!(
@@ -1335,7 +1527,7 @@ mod tests {
         );
         // A managed repository is never repaired: its review ruleset is its own.
         let managed = Observed {
-            rulesets: vec![legacy_review(), update()],
+            rulesets: with_branch_rules(vec![legacy_review(), update()]),
             ..ready()
         };
         assert_eq!(missing_steps(&EXPECTED, &managed), Ok(vec![]));
@@ -1350,7 +1542,7 @@ mod tests {
             Err(NotReady::SettingsDiffer)
         );
         let with_third = Observed {
-            rulesets: vec![review(), update(), pr_branches()],
+            rulesets: with_branch_rules(vec![review(), update(), pr_branches()]),
             ..ready()
         };
         assert_eq!(
@@ -1371,7 +1563,7 @@ mod tests {
     #[test]
     fn the_pr_branch_ruleset_must_be_exactly_as_setup_makes_it() {
         let with = |third: Ruleset| Observed {
-            rulesets: vec![update(), third],
+            rulesets: with_branch_rules(vec![update(), third]),
             ..ready()
         };
         let cases: [(Ruleset, NotReady); 5] = [
@@ -1416,7 +1608,7 @@ mod tests {
         }
         // A second one of it is one Podster didn't make.
         let twice = Observed {
-            rulesets: vec![update(), pr_branches(), pr_branches()],
+            rulesets: with_branch_rules(vec![update(), pr_branches(), pr_branches()]),
             ..ready()
         };
         assert_eq!(
@@ -1592,7 +1784,10 @@ mod tests {
                 SetupStep::SeedDefaultIgnore,
                 SetupStep::DisableActions,
                 SetupStep::CreateReviewRuleset,
-                SetupStep::CreateUpdateRuleset
+                SetupStep::CreateUpdateRuleset,
+                SetupStep::CreateBranchesRuleset,
+                SetupStep::CreateTasksRuleset,
+                SetupStep::CreateTagsRuleset,
             ])
         );
         assert_eq!(
@@ -1600,7 +1795,7 @@ mod tests {
             Err(NotReady::ActionsEnabled)
         );
         let half = Observed {
-            rulesets: vec![review()],
+            rulesets: with_branch_rules(vec![review()]),
             ..ready()
         };
         assert_eq!(
@@ -1612,7 +1807,7 @@ mod tests {
             Err(NotReady::RulesetMissing)
         );
         let other_half = Observed {
-            rulesets: vec![update()],
+            rulesets: with_branch_rules(vec![update()]),
             ..ready()
         };
         assert_eq!(
@@ -1882,7 +2077,7 @@ mod tests {
     /// The two rulesets as slice R4 leaves them for a Release branch named `branch` (spike R1), with the IDs GitHub gave.
     fn covering(branch: &str) -> Vec<Ruleset> {
         let include = vec![DEFAULT_BRANCH_REF.to_string(), release_branch_ref(branch)];
-        vec![
+        with_branch_rules(vec![
             Ruleset {
                 id: Some(1),
                 name: REVIEW_RULESET_NAME.to_string(),
@@ -1896,7 +2091,7 @@ mod tests {
                 bypass: Some(vec![merge_app()]),
                 ..ruleset(&["update", "creation", "deletion"])
             },
-        ]
+        ])
     }
 
     fn named(mut rulesets: Vec<Ruleset>) -> Vec<Ruleset> {
@@ -1998,7 +2193,7 @@ mod tests {
             ..COPY
         };
         let copy_ready = Observed {
-            rulesets: vec![update(), pr_branches()],
+            rulesets: with_branch_rules(vec![update(), pr_branches()]),
             ..ready()
         };
         assert_eq!(verify_ready(&copy, &copy_ready), Ok(()));
@@ -2112,6 +2307,500 @@ mod tests {
             ),
             Err(NotReady::ActionsEnabled)
         );
+    }
+
+    /// A link set up before F-6's three, still being backfilled.
+    const BACKFILL: Expected = Expected {
+        backfill: true,
+        ..EXPECTED
+    };
+
+    #[test]
+    fn a_repository_is_ready_only_with_all_three_branch_rulesets_exactly_as_setup_makes_them() {
+        // Managed and copy, each with its full set, are ready; without any one of the three they aren't.
+        let managed = ready();
+        let copy = Observed {
+            rulesets: with_branch_rules(vec![update(), pr_branches()]),
+            ..ready()
+        };
+        assert_eq!(verify_ready(&EXPECTED, &managed), Ok(()));
+        assert_eq!(verify_ready(&COPY, &copy), Ok(()));
+        for (missing, step) in [
+            (2, SetupStep::CreateBranchesRuleset),
+            (3, SetupStep::CreateTasksRuleset),
+            (4, SetupStep::CreateTagsRuleset),
+        ] {
+            for (expected, observed) in [(EXPECTED, &managed), (COPY, &copy)] {
+                let mut without = observed.clone();
+                without.rulesets.remove(missing);
+                assert_eq!(missing_steps(&expected, &without), Ok(vec![step]));
+                assert_eq!(
+                    verify_ready(&expected, &without),
+                    Err(NotReady::RulesetMissing)
+                );
+            }
+        }
+        // Each changed: inactive, an extra or missing bypass actor, another include or exclude, another target.
+        let organization_admin = Bypass {
+            actor_id: Some(1),
+            actor_type: "OrganizationAdmin".to_string(),
+            mode: "always".to_string(),
+        };
+        let cases: Vec<(usize, Ruleset, NotReady)> = vec![
+            (
+                2,
+                Ruleset {
+                    enforcement: "evaluate".to_string(),
+                    ..branches()
+                },
+                NotReady::RulesetInactive,
+            ),
+            (
+                3,
+                Ruleset {
+                    enforcement: "disabled".to_string(),
+                    ..tasks()
+                },
+                NotReady::RulesetInactive,
+            ),
+            (
+                4,
+                Ruleset {
+                    enforcement: "evaluate".to_string(),
+                    ..tags()
+                },
+                NotReady::RulesetInactive,
+            ),
+            (
+                2,
+                Ruleset {
+                    bypass: Some(vec![merge_app(), organization_admin.clone()]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    bypass: Some(vec![merge_app(), organization_admin.clone()]),
+                    ..tasks()
+                },
+                NotReady::BypassDiffers,
+            ),
+            // Nobody bypasses the tag ruleset, the merge App included.
+            (
+                4,
+                Ruleset {
+                    bypass: Some(vec![merge_app()]),
+                    ..tags()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                4,
+                Ruleset {
+                    bypass: None,
+                    ..tags()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    bypass: Some(vec![]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        mode: "pull_request".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "RepositoryRole".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "Team".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..branches()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        mode: "pull_request".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..tasks()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "RepositoryRole".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..tasks()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    bypass: Some(vec![Bypass {
+                        actor_type: "Team".to_string(),
+                        ..merge_app()
+                    }]),
+                    ..tasks()
+                },
+                NotReady::BypassDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    include: vec![DEFAULT_BRANCH_REF.to_string()],
+                    ..branches()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    exclude: vec![],
+                    ..branches()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    exclude: vec!["refs/heads/podster/**".to_string()],
+                    ..branches()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    exclude: vec![TASK_BRANCHES_REF.to_string(), PR_BRANCHES_REF.to_string()],
+                    ..branches()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    include: vec!["refs/heads/podster/**".to_string()],
+                    ..tasks()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    exclude: vec![PR_BRANCHES_REF.to_string()],
+                    ..tasks()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                4,
+                Ruleset {
+                    include: vec!["refs/tags/v*".to_string()],
+                    ..tags()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                4,
+                Ruleset {
+                    exclude: vec!["refs/tags/v*".to_string()],
+                    ..tags()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                2,
+                Ruleset {
+                    target: "tag".to_string(),
+                    ..branches()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            (
+                3,
+                Ruleset {
+                    target: "push".to_string(),
+                    ..tasks()
+                },
+                NotReady::RulesetDiffers,
+            ),
+            // On a branch target, the tag ruleset's rules are a `podster/pr/*` ruleset a managed repository never has.
+            (
+                4,
+                Ruleset {
+                    target: "branch".to_string(),
+                    ..tags()
+                },
+                NotReady::UnexpectedRuleset,
+            ),
+            // A rule short is a ruleset Podster didn't make.
+            (
+                3,
+                Ruleset {
+                    rule_types: vec!["deletion".to_string()],
+                    ..tasks()
+                },
+                NotReady::UnexpectedRuleset,
+            ),
+        ];
+        for (i, (at, changed, reason)) in cases.into_iter().enumerate() {
+            let mut observed = ready();
+            observed.rulesets[at] = changed;
+            assert_eq!(missing_steps(&EXPECTED, &observed), Err(reason), "case {i}");
+            assert_eq!(verify_ready(&EXPECTED, &observed), Err(reason), "case {i}");
+            // A backfill judges one that is there exactly too, and never adds over it.
+            assert_eq!(missing_steps(&BACKFILL, &observed), Err(reason), "case {i}");
+            assert_eq!(verify_ready(&BACKFILL, &observed), Err(reason), "case {i}");
+        }
+        // A second one of each is one Podster didn't make.
+        for extra in [branches(), tasks(), tags()] {
+            let mut twice = ready();
+            twice.rulesets.push(extra);
+            assert_eq!(
+                verify_ready(&EXPECTED, &twice),
+                Err(NotReady::UnexpectedRuleset)
+            );
+        }
+        // On a working copy, the tag ruleset on a branch target is a second `podster/pr/*` ruleset.
+        let mut copy_branch_tags = copy.clone();
+        copy_branch_tags.rulesets[4].target = "branch".to_string();
+        assert_eq!(
+            verify_ready(&COPY, &copy_branch_tags),
+            Err(NotReady::UnexpectedRuleset)
+        );
+    }
+
+    #[test]
+    fn a_backfill_only_adds_the_three_and_only_while_everything_else_is_ready() {
+        // A link set up before F-6: its two rulesets, none of the three. Ready while backfilling; the backfill adds the
+        // three and nothing else.
+        let before = Observed {
+            rulesets: vec![review(), update()],
+            ..ready()
+        };
+        let three = vec![
+            SetupStep::CreateBranchesRuleset,
+            SetupStep::CreateTasksRuleset,
+            SetupStep::CreateTagsRuleset,
+        ];
+        assert_eq!(verify_ready(&BACKFILL, &before), Ok(()));
+        assert_eq!(missing_steps(&BACKFILL, &before), Ok(three.clone()));
+        // Partway: only what's still missing.
+        let partway = Observed {
+            rulesets: vec![review(), update(), tasks()],
+            ..ready()
+        };
+        assert_eq!(verify_ready(&BACKFILL, &partway), Ok(()));
+        assert_eq!(
+            missing_steps(&BACKFILL, &partway),
+            Ok(vec![
+                SetupStep::CreateBranchesRuleset,
+                SetupStep::CreateTagsRuleset
+            ])
+        );
+        // All three in: nothing to add, and ready whether or not the backfill is over.
+        assert_eq!(missing_steps(&BACKFILL, &ready()), Ok(vec![]));
+        assert_eq!(verify_ready(&BACKFILL, &ready()), Ok(()));
+        assert_eq!(verify_ready(&EXPECTED, &ready()), Ok(()));
+        // Anything else missing or different: nothing is added, and the reason is the one it has.
+        let no_update = Observed {
+            rulesets: vec![review()],
+            ..ready()
+        };
+        assert_eq!(
+            missing_steps(&BACKFILL, &no_update),
+            Err(NotReady::RulesetMissing)
+        );
+        assert_eq!(
+            verify_ready(&BACKFILL, &no_update),
+            Err(NotReady::RulesetMissing)
+        );
+        let actions_on = Observed {
+            actions_enabled: Some(true),
+            ..before.clone()
+        };
+        assert_eq!(
+            missing_steps(&BACKFILL, &actions_on),
+            Err(NotReady::ActionsEnabled)
+        );
+        let workflow = Observed {
+            workflow: WorkflowPermissions {
+                default: "write".to_string(),
+                can_approve_pull_request_reviews: false,
+            },
+            ..before.clone()
+        };
+        assert_eq!(
+            missing_steps(&BACKFILL, &workflow),
+            Err(NotReady::WorkflowPermissionsDiffer)
+        );
+        // Once the backfill is over, a missing one is judged as any other: never put back silently.
+        assert_eq!(
+            verify_ready(&EXPECTED, &before),
+            Err(NotReady::RulesetMissing)
+        );
+        assert_eq!(
+            verify_ready(&EXPECTED, &partway),
+            Err(NotReady::RulesetMissing)
+        );
+        // A working copy: the same, and a pre-2026-12-02 review ruleset is still removed first, the three added after.
+        let copy_backfill = Expected {
+            backfill: true,
+            ..COPY
+        };
+        let copy_before = Observed {
+            rulesets: vec![update(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(verify_ready(&copy_backfill, &copy_before), Ok(()));
+        assert_eq!(missing_steps(&copy_backfill, &copy_before), Ok(three));
+        assert_eq!(
+            verify_ready(&COPY, &copy_before),
+            Err(NotReady::RulesetMissing)
+        );
+        let legacy = Observed {
+            rulesets: vec![legacy_review(), update(), pr_branches()],
+            ..ready()
+        };
+        assert_eq!(copy_review_repair(&copy_backfill, &legacy), Some(31));
+        assert_eq!(
+            missing_steps(&copy_backfill, &legacy),
+            Err(NotReady::UnexpectedRuleset)
+        );
+        // Not backfilling, a copy missing the three is judged, never repaired.
+        assert_eq!(copy_review_repair(&COPY, &legacy), None);
+    }
+
+    #[test]
+    fn operators_are_told_of_a_backfill_from_its_third_failed_pass_in_a_row() {
+        assert!(!backfill_failing(0));
+        assert!(!backfill_failing(1));
+        assert!(!backfill_failing(2));
+        assert!(backfill_failing(3));
+        assert!(backfill_failing(4));
+        assert!(backfill_failing(i64::MAX));
+    }
+
+    #[test]
+    fn more_rulesets_than_are_read_is_never_ready() {
+        let unread = Observed {
+            rulesets_unread: true,
+            ..ready()
+        };
+        for expected in [EXPECTED, BACKFILL] {
+            assert_eq!(
+                missing_steps(&expected, &unread),
+                Err(NotReady::UnexpectedRuleset)
+            );
+            assert_eq!(
+                verify_ready(&expected, &unread),
+                Err(NotReady::UnexpectedRuleset)
+            );
+        }
+        let copy_unread = Observed {
+            rulesets: with_branch_rules(vec![update(), pr_branches()]),
+            rulesets_unread: true,
+            ..ready()
+        };
+        assert_eq!(
+            verify_ready(&COPY, &copy_unread),
+            Err(NotReady::UnexpectedRuleset)
+        );
+        assert_eq!(copy_review_repair(&COPY, &copy_unread), None);
+    }
+
+    #[test]
+    fn a_move_to_a_release_branch_leaves_the_three_branch_rulesets_alone() {
+        let moving = Expected {
+            release_branch: Some("release"),
+            release_branch_before: Some(None),
+            ..EXPECTED
+        };
+        let before = Observed {
+            rulesets: named(ready().rulesets),
+            ..ready()
+        };
+        // Only the update and review rulesets are edited, by their IDs, whatever IDs the three carry.
+        let mut with_ids = before.clone();
+        for (i, ruleset) in with_ids.rulesets.iter_mut().enumerate().skip(2) {
+            ruleset.id = Some(10 + i as i64);
+        }
+        for observed in [&before, &with_ids] {
+            assert_eq!(
+                cover_edits(&moving, observed),
+                Ok(vec![
+                    CoverEdit {
+                        ruleset_id: 2,
+                        review: false
+                    },
+                    CoverEdit {
+                        ruleset_id: 1,
+                        review: true
+                    },
+                ])
+            );
+        }
+        // Done, and on the way back: the three are ready on either coverage, unedited.
+        let done = Observed {
+            rulesets: covering("release"),
+            ..ready()
+        };
+        assert_eq!(cover_edits(&moving, &done), Ok(vec![]));
+        assert_eq!(
+            verify_ready(
+                &Expected {
+                    release_branch_before: None,
+                    ..moving
+                },
+                &done
+            ),
+            Ok(())
+        );
+        // A move on a link still being backfilled may go ahead without them.
+        let backfilling = Expected {
+            backfill: true,
+            ..moving
+        };
+        let two = Observed {
+            rulesets: named(vec![review(), update()]),
+            ..ready()
+        };
+        assert_eq!(cover_edits(&backfilling, &two).map(|e| e.len()), Ok(2));
+        assert_eq!(cover_edits(&moving, &two), Err(NotReady::RulesetMissing));
     }
 
     #[test]
@@ -2492,13 +3181,13 @@ mod tests {
             let mut parameters = review_parameters();
             parameters.extend(extra);
             Observed {
-                rulesets: vec![
+                rulesets: with_branch_rules(vec![
                     Ruleset {
                         rule_parameters: parameters,
                         ..review()
                     },
                     update(),
-                ],
+                ]),
                 ..ready()
             }
         };
@@ -2575,7 +3264,7 @@ mod tests {
         use RuleParameter::{Bool, Int, Other, Texts};
         // As GitHub reads them back with its own defaults, they are ready: on a managed repository and on a copy.
         let defaults = Observed {
-            rulesets: vec![
+            rulesets: with_branch_rules(vec![
                 Ruleset {
                     rule_parameters: [
                         review_parameters(),
@@ -2609,12 +3298,12 @@ mod tests {
                     )],
                     ..update()
                 },
-            ],
+            ]),
             ..ready()
         };
         assert_eq!(verify_ready(&EXPECTED, &defaults), Ok(()));
         let copy = |update: Ruleset| Observed {
-            rulesets: vec![update, pr_branches()],
+            rulesets: with_branch_rules(vec![update, pr_branches()]),
             ..ready()
         };
         let fetch_merge = |allowed: bool| Ruleset {
@@ -2633,7 +3322,7 @@ mod tests {
             Err(NotReady::RulesetDiffers)
         );
         let managed = Observed {
-            rulesets: vec![review(), fetch_merge(true)],
+            rulesets: with_branch_rules(vec![review(), fetch_merge(true)]),
             ..ready()
         };
         assert_eq!(
@@ -2673,13 +3362,13 @@ mod tests {
             );
         }
         let pr_with = |name: &str| Observed {
-            rulesets: vec![
+            rulesets: with_branch_rules(vec![
                 update(),
                 Ruleset {
                     rule_parameters: vec![param("creation", name, Bool(false))],
                     ..pr_branches()
                 },
-            ],
+            ]),
             ..ready()
         };
         assert_eq!(
@@ -2692,13 +3381,13 @@ mod tests {
             let mut parameters = review_parameters();
             change(&mut parameters);
             Observed {
-                rulesets: vec![
+                rulesets: with_branch_rules(vec![
                     Ruleset {
                         rule_parameters: parameters,
                         ..review()
                     },
                     update(),
-                ],
+                ]),
                 ..ready()
             }
         };
@@ -2751,14 +3440,14 @@ mod tests {
         }
         // A copy's pre-2026-12-02 review ruleset is removed only when its parameters are as setup made them too.
         let legacy = |parameters: Vec<(String, String, RuleParameter)>| Observed {
-            rulesets: vec![
+            rulesets: with_branch_rules(vec![
                 Ruleset {
                     rule_parameters: parameters,
                     ..legacy_review()
                 },
                 update(),
                 pr_branches(),
-            ],
+            ]),
             ..ready()
         };
         assert_eq!(

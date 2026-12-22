@@ -697,6 +697,10 @@ impl Workspace {
             upstream: false,
             release_branch: target,
             release_branch_before: None,
+            // A link still being backfilled may move its two rulesets without F-6's three; one that is there is judged.
+            // A record the room can't read waits, as a read that couldn't be made does: never judged as backfilling.
+            backfill: super::branch_rules::backfill_due(&self.state.storage().sql(), repo.repo_id)
+                .map_err(|_| Stop::Wait)?,
         };
         let (observed, _) = provider
             .read_back(repo.repo_id)
@@ -742,6 +746,8 @@ impl Workspace {
                 upstream: false,
                 release_branch: to.as_deref(),
                 release_branch_before: now_coverage.before(),
+                backfill: super::branch_rules::backfill_due(&sql, repo.repo_id)
+                    .map_err(|_| Stop::Wait)?,
             };
             let (observed, _) = provider
                 .read_back(repo.repo_id)

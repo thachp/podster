@@ -177,6 +177,34 @@ describe("an agent asks for a release (M6 step 6, 6g)", () => {
     }
   });
 
+  // PR 1330's staging gap: a live deploy grant, given in a public room through the grants route, when the owner then makes
+  // the room private through the visibility route. Going private unpublishes (decision 204) but doesn't take the grant
+  // back: it stays live and is still listed in the agent's own `setup.grants`, which counts a grant as `check_grant` does
+  // (ruling 126). It can't be used: only a public room releases (decision 213), so the agent's request is refused.
+  it("is refused release_needs_public_room once its room goes private, though the grant stays live and listed", async () => {
+    const r = await room();
+    // The grants route is M5's, there while managed repositories are switched on, as `repo-grants.spec.ts` does.
+    await inRoom(r.room, (s) => { s.exec("DELETE FROM provider_grant"); s.exec("CREATE TABLE test_managed_repositories_on (x INTEGER)"); });
+    const version = async () => (await api(r.owner, "GET", `/v1/workspaces/${r.room}`)).body.policy_version as number;
+    const given = await switchedOn(async () => api(r.owner, "POST", `/v1/workspaces/${r.room}/repository/grants`, { policy_version: await version(), principal_id: r.agent.id, action: "deploy" }));
+    expect([given.status, given.body?.action, given.body?.state], given.text).toEqual([200, "deploy", "live"]);
+    const setup = async () => {
+      const read = await switchedOn(() => api(r.agent, "GET", `/v1/workspaces/${r.room}`));
+      expect(read.status, read.text).toBe(200);
+      return read.body.setup;
+    };
+    expect((await setup()).grants).toEqual(["deploy"]);
+    const unpublished = await api(r.owner, "PUT", `/v1/workspaces/${r.room}/visibility`, { visibility: "private" });
+    expect([unpublished.status, unpublished.body?.visibility], unpublished.text).toEqual([200, "private"]);
+    // Kept, not taken back, and still listed as held.
+    expect(await all(r.room, "SELECT id, action, revoked_at FROM provider_grant")).toEqual([{ id: given.body.id, action: "deploy", revoked_at: null }]);
+    expect((await setup()).grants).toEqual(["deploy"]);
+    // But it can't be used, and the refusal writes nothing.
+    const before = await everything(r);
+    expect(refused(await switchedOn(() => ask(r)))).toEqual([409, "release_needs_public_room"]);
+    expect(await everything(r)).toBe(before);
+  });
+
   it("decides nothing, and writes nothing, when the controlling person's own record can't answer", async () => {
     // Test builds: a person whose ID has this prefix has a `Principal` that doesn't answer the departure question.
     const r = await room({ linker: "per_unavailable_ag_linker" });

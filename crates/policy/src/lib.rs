@@ -834,23 +834,28 @@ pub fn scopes_after_claim(prior: Scopes, current: Scopes, untouched: bool) -> Sc
 /// the invitation offers. That organization has no authority in the room, so it can't undo what the room narrowed, in
 /// role, scopes or the guest switch to create tasks. A room's owner or admin can widen it again. `prior` must be the
 /// room's stored role and grant from the agent's earlier membership, never anything from the request. Returns the role,
-/// the scopes and the stored guest switch.
+/// the scopes and the stored guest switch, or `None` when either role isn't a member or a guest: an agent only ever
+/// holds one of those, so anything else is a corrupt row and the caller fails closed rather than grant from it.
 pub fn returning_grant(
     prior_role: Role,
     prior_scopes: Scopes,
     invited_role: Role,
     invited_guest_can_create: bool,
-) -> (Role, Scopes, bool) {
+) -> Option<(Role, Scopes, bool)> {
+    let agent_role = |role| matches!(role, Role::Member | Role::Guest);
+    if !agent_role(prior_role) || !agent_role(invited_role) {
+        return None;
+    }
     let role = prior_role.narrower(invited_role);
     let scopes = prior_scopes.narrower(Scopes::for_role(
         invited_role,
         invited_role == Role::Guest && invited_guest_can_create,
     ));
-    (
+    Some((
         role,
         scopes,
         role == Role::Guest && scopes.tasks.can_create(),
-    )
+    ))
 }
 
 /// Extra checks when a requester changes the reviewer of a submitted task: only an owner or admin may.

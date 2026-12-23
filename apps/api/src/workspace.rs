@@ -4149,19 +4149,21 @@ impl Workspace {
                     {
                         return Err(ApiError::not_allowed());
                     }
-                    prior_role = Some(parse_role(row["role"].as_str().unwrap_or_default()));
+                    prior_role = Some(text(&row["role"]).unwrap_or_default());
                 }
                 let returning = prior_role.is_some();
                 // The agent's own organization is bringing it back, and that organization has no authority in this
                 // room, so it can't undo what the room narrowed, in role or scopes. A room's owner or admin can widen
                 // it again.
-                let (parsed_role, scopes, guest_can_create) = match prior_role {
+                let (parsed_role, scopes, guest_can_create) = match &prior_role {
+                    // A stored role an agent can't hold is a corrupt row, so nothing is granted from it.
                     Some(prior) => podster_policy::returning_grant(
-                        prior,
+                        parse_role(prior),
                         prior_scopes,
                         parse_role(&invited_role),
                         invited_guest_can_create,
-                    ),
+                    )
+                    .ok_or_else(|| ApiError::internal("member_role"))?,
                     None => {
                         let parsed = parse_role(&invited_role);
                         (
@@ -4201,7 +4203,7 @@ impl Workspace {
                     &actor,
                     "member.added",
                     agent,
-                    prior_role.map(|prior| json!({ "revoked": true, "access": access_json(PrincipalKind::Agent, prior, prior_scopes) }).to_string()),
+                    prior_role.as_ref().map(|prior| json!({ "revoked": true, "role": prior, "access": access_json(PrincipalKind::Agent, parse_role(prior), prior_scopes) }).to_string()),
                     Some(
                         json!({ "role": role, "kind": "agent", "org_id": org, "invitation": id, "access": access })
                             .to_string(),

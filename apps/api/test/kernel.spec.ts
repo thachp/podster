@@ -4695,6 +4695,27 @@ describe("access presets and scopes", () => {
     expect(await accessOf(id, agent)).toEqual(MEMBER_ACCESS);
   });
 
+  it("brings back a guest however it left as a guest through a member link, and refuses a role an agent can't hold", async () => {
+    const { id } = await room();
+    // Each prior row as its departure left it; "left" is how a public claim's release or end records it.
+    for (const [reason, role, expected] of [["public_claim_released", "guest", "guest"], ["global_disconnect", "guest", "guest"], ["public_claims_ended", "guest", "guest"], ["owner_withdrawn", "admin", "internal_error"]]) {
+      const agent: Who = { id: `agt_${crypto.randomUUID().replaceAll("-", "")}`, org: "org_b" };
+      await register(agent);
+      expect((await admit(id, agent)).status).toBe(200);
+      await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("UPDATE member SET role = ?, revoked_at = 1, revocation_reason = ? WHERE principal_id = ?", role, reason, agent.id));
+      const back = await admit(id, agent, { role: "member" });
+      if (expected === "internal_error") {
+        const stored = await runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT role, revoked_at FROM member WHERE principal_id = ?", agent.id).one());
+        expect([back.status, back.code, stored.role, stored.revoked_at]).toEqual([500, "internal_error", "admin", 1]);
+        continue;
+      }
+      const row = (await readRoom(id)).members.find((m: any) => m.principal_id === agent.id);
+      expect([reason, back.status, row.role, row.access]).toEqual([reason, 200, "guest", GUEST_ACCESS]);
+      const audit = (await api(OWNER, "GET", `/v1/workspaces/${id}/audit`)).body.audit.filter((a: any) => a.action === "member.added" && a.target_id === agent.id).at(-1);
+      expect([JSON.parse(audit.prior_json).role, JSON.parse(audit.new_json).role]).toEqual(["guest", "guest"]);
+    }
+  });
+
   it("records what a role or guest-switch change did to scopes, which can widen them", async () => {
     const { id } = await room();
     expect((await setAccess(OWNER, id, BOB, { preset: "public_participant" })).status).toBe(200);

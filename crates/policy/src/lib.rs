@@ -71,6 +71,27 @@ impl Role {
         Role::Guest,
         Role::None,
     ];
+
+    /// How much authority the role carries, so two roles can be compared: owner, admin, member, guest, then none.
+    const fn rank(self) -> u8 {
+        match self {
+            Role::Owner => 4,
+            Role::Admin => 3,
+            Role::Member => 2,
+            Role::Guest => 1,
+            Role::None => 0,
+        }
+    }
+
+    /// The lesser of the two roles. Used where someone without room authority brings a participant back, so they can't
+    /// undo a role the room narrowed, as `Scopes::narrower` does for scopes.
+    pub fn narrower(self, other: Role) -> Role {
+        if self.rank() <= other.rank() {
+            self
+        } else {
+            other
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -807,6 +828,29 @@ pub fn scopes_after_claim(prior: Scopes, current: Scopes, untouched: bool) -> Sc
     } else {
         prior.narrower(current)
     }
+}
+
+/// What an agent its own organization brings back into a room gets: no more than it held before it left, and no more than
+/// the invitation offers. That organization has no authority in the room, so it can't undo what the room narrowed, in
+/// role, scopes or the guest switch to create tasks. A room's owner or admin can widen it again. `prior` must be the
+/// room's stored role and grant from the agent's earlier membership, never anything from the request. Returns the role,
+/// the scopes and the stored guest switch.
+pub fn returning_grant(
+    prior_role: Role,
+    prior_scopes: Scopes,
+    invited_role: Role,
+    invited_guest_can_create: bool,
+) -> (Role, Scopes, bool) {
+    let role = prior_role.narrower(invited_role);
+    let scopes = prior_scopes.narrower(Scopes::for_role(
+        invited_role,
+        invited_role == Role::Guest && invited_guest_can_create,
+    ));
+    (
+        role,
+        scopes,
+        role == Role::Guest && scopes.tasks.can_create(),
+    )
 }
 
 /// Extra checks when a requester changes the reviewer of a submitted task: only an owner or admin may.

@@ -4643,6 +4643,8 @@ describe("access presets and scopes", () => {
     expect((await api(OWNER, "POST", `/v1/workspaces/${id}/members/${BOB.id}/clear-removal`, {})).status).toBe(200);
     expect((await admit(id, BOB)).status).toBe(200);
     expect(await accessOf(id, BOB)).toEqual(GUEST_ACCESS);
+    // A member coming back through a guest invitation is a guest.
+    expect((await readRoom(id)).members.find((m: any) => m.principal_id === BOB.id).role).toBe("guest");
   });
 
   it("doesn't let an agent's own organization undo what the room narrowed, by withdrawing and returning it", async () => {
@@ -4651,6 +4653,7 @@ describe("access presets and scopes", () => {
     await register(agent);
     expect((await admit(id, agent, { role: "member" })).status).toBe(200);
     expect(await accessOf(id, agent)).toEqual(MEMBER_ACCESS);
+    expect((await readRoom(id)).members.find((m: any) => m.principal_id === agent.id).role).toBe("member");
     const link = await api(OWNER, "POST", `/v1/workspaces/${id}/invitations`, { role: "member", invited_org_id: "org_b" });
     expect(link.status).toBe(200);
     expect((await setAccess(OWNER, id, agent, { preset: "public_participant" })).status).toBe(200);
@@ -4659,11 +4662,37 @@ describe("access presets and scopes", () => {
     const back = (await readRoom(id)).members.find((m: any) => m.principal_id === agent.id);
     expect(back.access).toEqual({ preset: "public_participant", tasks: "own", artifacts: "shared", conversations: "own", review: "none" });
     expect(back.guest_can_create).toBe(false);
+    // The room made it a guest, so a member link doesn't bring the member role back either.
+    expect(back.role).toBe("guest");
     const audit = (await api(OWNER, "GET", `/v1/workspaces/${id}/audit`)).body.audit.filter((a: any) => a.action === "member.added" && a.target_id === agent.id).at(-1);
     expect(JSON.parse(audit.prior_json).access.preset).toBe("public_participant");
     expect(JSON.parse(audit.new_json).access.preset).toBe("public_participant");
     // The room can still widen it, because that's the room's call.
     expect((await setAccess(OWNER, id, agent, { preset: "member" })).body.access).toEqual(MEMBER_ACCESS);
+  });
+
+  it("doesn't let an agent's own organization make a cleared guest a member, by accepting a member link", async () => {
+    const { id } = await room();
+    const agent: Who = { id: `agt_${crypto.randomUUID().replaceAll("-", "")}`, org: "org_b" };
+    await register(agent);
+    expect((await admit(id, agent, { guest_can_create: true })).status).toBe(200);
+    expect((await api(OWNER, "DELETE", `/v1/workspaces/${id}/members/${agent.id}`, {})).status).toBe(200);
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/members/${agent.id}/clear-removal`, {})).status).toBe(200);
+    expect((await admit(id, agent, { role: "member" })).status).toBe(200);
+    const back = (await readRoom(id)).members.find((m: any) => m.principal_id === agent.id);
+    // A guest, with what it had as one, its switch to create tasks included.
+    expect([back.role, back.guest_can_create]).toEqual(["guest", true]);
+    expect(back.access).toEqual({ ...GUEST_ACCESS, preset: null, tasks: "own_create" });
+    // So a check keyed on role refuses it as it does any guest.
+    for (const t of ["test_releases_on", "test_app_env_on"]) await BINDINGS.DB.prepare(`CREATE TABLE ${t} (x INTEGER)`).run();
+    try {
+      const env = await api(agent, "GET", `/v1/workspaces/${id}/app-env`);
+      expect([env.status, env.code]).toEqual([403, (await api(BOB, "GET", `/v1/workspaces/${id}/app-env`)).code]);
+    } finally { for (const t of ["test_releases_on", "test_app_env_on"]) await BINDINGS.DB.prepare(`DROP TABLE ${t}`).run(); }
+    // The room's owner can still make it a member.
+    expect((await api(OWNER, "POST", `/v1/workspaces/${id}/members/${agent.id}/role`, { role: "member" })).status).toBe(200);
+    expect((await readRoom(id)).members.find((m: any) => m.principal_id === agent.id).role).toBe("member");
+    expect(await accessOf(id, agent)).toEqual(MEMBER_ACCESS);
   });
 
   it("records what a role or guest-switch change did to scopes, which can widen them", async () => {

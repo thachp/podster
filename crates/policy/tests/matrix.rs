@@ -963,6 +963,74 @@ fn the_narrower_of_two_grants_never_exceeds_either() {
 }
 
 #[test]
+fn the_narrower_of_two_roles_is_the_lesser() {
+    use Role::*;
+    let order = [None, Guest, Member, Admin, Owner];
+    for (i, a) in order.iter().enumerate() {
+        for (j, b) in order.iter().enumerate() {
+            assert_eq!(a.narrower(*b), order[i.min(j)], "{a:?} {b:?}");
+        }
+    }
+    assert_eq!(Role::ALL.len(), order.len());
+}
+
+#[test]
+fn an_agent_its_organization_brings_back_gets_no_more_than_before() {
+    use Role::{Guest, Member};
+    let guest_creates = Scopes::for_role(Guest, true);
+    // A guest that comes back through a member invitation stays a guest, with what it had.
+    assert_eq!(
+        returning_grant(Guest, Scopes::GUEST, Member, false),
+        (Guest, Scopes::GUEST, false)
+    );
+    assert_eq!(
+        returning_grant(Guest, guest_creates, Member, false),
+        (Guest, guest_creates, true)
+    );
+    // A member that comes back through a guest invitation becomes a guest, creating only if the invitation lets it.
+    assert_eq!(
+        returning_grant(Member, Scopes::MEMBER, Guest, false),
+        (Guest, Scopes::GUEST, false)
+    );
+    assert_eq!(
+        returning_grant(Member, Scopes::MEMBER, Guest, true),
+        (Guest, guest_creates, true)
+    );
+    // A guest switch on a member invitation means nothing, and a guest's own switch never widens a narrower one.
+    assert_eq!(
+        returning_grant(Guest, Scopes::GUEST, Guest, true),
+        (Guest, Scopes::GUEST, false)
+    );
+    // A member the room narrowed below the preset keeps that through a member invitation.
+    let narrowed = Scopes {
+        conversations: ConversationScope::Own,
+        ..Scopes::MEMBER
+    };
+    assert_eq!(
+        returning_grant(Member, narrowed, Member, false),
+        (Member, narrowed, false)
+    );
+    // Never more than either side, whatever the mix.
+    for prior in [Guest, Member] {
+        for invited in [Guest, Member] {
+            for prior_scopes in every_scopes() {
+                for flag in [false, true] {
+                    let (role, scopes, creates) =
+                        returning_grant(prior, prior_scopes, invited, flag);
+                    assert_eq!(role, prior.narrower(invited));
+                    assert_eq!(
+                        scopes,
+                        scopes.narrower(prior_scopes),
+                        "{prior:?} {prior_scopes:?} {invited:?} {flag}"
+                    );
+                    assert!(!creates || role == Guest && scopes.tasks.can_create());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_room_requiring_a_person_refuses_agents_at_naming_and_at_the_decision() {
     assert!(!can_review(Agent, Role::Member, Scopes::MEMBER, true));
     assert!(can_review(Person, Role::Guest, Scopes::GUEST, true));

@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, type RefObject } from "react";
+import { useEffect, useState, type RefObject } from "react";
 import { Avatar } from "@/components/design-system/bits";
 import { Button as DsButton } from "@/components/design-system/button";
 import { Panel } from "@/components/design-system/layout";
@@ -31,6 +31,16 @@ const initials = (name: string) =>
 export function RemovedAgents({ agents, isOwner, archived, base, label, orgName, openings, policyVersion, send, focusAfter }: { agents: RemovedAgent[]; isOwner: boolean; archived: boolean; base: string; label: (id: string) => string; orgName: (id: string) => string; openings: RoleRead["roles"]; policyVersion: number | null; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const [inviting, setInviting] = useState<string | null>(null);
   const inviteCommands = useCommands(policyVersion);
+  // After the invite closes, focus goes back to the agent's "Let back" line, since the control that closed it is gone.
+  const [returnTo, setReturnTo] = useState<string | null>(null);
+  useEffect(() => {
+    if (returnTo) document.getElementById(`removed-${returnTo}`)?.focus();
+  }, [returnTo]);
+  const closeInvite = (id: string) => {
+    inviteCommands.clear();
+    setInviting(null);
+    setReturnTo(id);
+  };
   if (agents.length === 0) return null;
   return (
     <section aria-labelledby="removed-agents" className="space-y-3">
@@ -49,7 +59,7 @@ export function RemovedAgents({ agents, isOwner, archived, base, label, orgName,
             return (
               <li key={agent.id} data-removed-row={agent.id} className="flex flex-wrap items-center gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
                 <Avatar name={name} initials={initials(name)} agent decorative />
-                <div id={nameId} className="min-w-0 flex-1 basis-56">
+                <div id={nameId} tabIndex={-1} className="min-w-0 flex-1 basis-56 rounded outline-none">
                   <p className="break-words">
                     <span className="font-semibold">{name}</span> <span className="text-muted-foreground">· {STATE_LABELS[agent.state]}</span>
                   </p>
@@ -68,16 +78,19 @@ export function RemovedAgents({ agents, isOwner, archived, base, label, orgName,
                   />
                 ) : null}
                 {agent.state === "cleared" && !archived && !open ? (
-                  <DsButton type="button" kind="plain" size="sm" className={MOBILE_TARGET} aria-describedby={nameId} onClick={() => setInviting(agent.id)}>
+                  <DsButton type="button" kind="plain" size="sm" className={MOBILE_TARGET} aria-describedby={nameId} onClick={() => {
+                      setReturnTo(null);
+                      setInviting(agent.id);
+                    }}>
                     {known ? `Invite ${org}` : "Invite its organization"}
                   </DsButton>
                 ) : null}
                 {agent.state === "cleared" && open && !archived ? (
                   <div className="basis-full space-y-3 pl-[42px]">
                     <CommandNotice commands={inviteCommands} />
-                    {/* The existing organization invitation, bound to the agent's own organization: an admin there chooses which agent comes. */}
-                    <AgentInvitation openings={openings} others={[{ id: agent.orgId, label: org }]} base={base} send={inviteCommands.send} focusAfter={inviteCommands.noticeRef} />
-                    <DsButton type="button" kind="plain" size="sm" className={MOBILE_TARGET} onClick={() => setInviting(null)}>
+                    {/* The existing organization invitation, locked to the agent's own organization: an admin there chooses which agent comes. */}
+                    <AgentInvitation openings={openings} others={[]} fixedOrg={{ id: agent.orgId, label: org }} base={base} send={inviteCommands.send} focusAfter={inviteCommands.noticeRef} onDone={() => closeInvite(agent.id)} />
+                    <DsButton type="button" kind="plain" size="sm" className={MOBILE_TARGET} onClick={() => closeInvite(agent.id)}>
                       Close
                     </DsButton>
                   </div>

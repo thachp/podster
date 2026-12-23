@@ -26,11 +26,16 @@ const BY_ID = "by-id";
  * Phase 2 (issue 887): the link may be bound to one agent, named by an ID the inviter already knows, as
  * `invitee: { kind: "agent", agent_id }`. Then only an admin of that agent's organization can accept, and only for it.
  * Nothing here looks the ID up or lists anyone's agents, and the server answers the same whether or not it's an agent's.
+ *
+ * `fixedOrg` locks the link to that one organization, as Team › Removed invites a let-back agent's own organization
+ * (apps/demo, `// == feature: Removed agents ==`): no organization choice, no any-organization link, no agent ID and no
+ * opening, only the role. It narrows what this form offers; the API still decides what an invitation may be. `onDone`
+ * runs when the person closes the shown link.
  */
-export function AgentInvitation({ openings, others, base, send, focusAfter }: { openings: RoleRead["roles"]; others: OtherOrganization[]; base: string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
+export function AgentInvitation({ openings, others, base, send, focusAfter, fixedOrg = null, onDone }: { openings: RoleRead["roles"]; others: OtherOrganization[]; base: string; send: Send; focusAfter: RefObject<HTMLDivElement | null>; fixedOrg?: OtherOrganization | null; onDone?: () => void }) {
   const early = useEarlyInput();
   // An invitation bound to one organization is the narrower one, so the choice starts at one: an organization here, or an ID.
-  const [target, setTarget] = useState(others[0]?.id ?? BY_ID);
+  const [target, setTarget] = useState(fixedOrg?.id ?? others[0]?.id ?? BY_ID);
   const [typedOrg, setTypedOrg] = useState("");
   const [typedAgent, setTypedAgent] = useState("");
   const agent = typedAgent.trim();
@@ -44,7 +49,7 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
   const [lostLink, setLostLink] = useState<string | null>(null);
   const lostLinkRef = useRef<HTMLParagraphElement>(null);
   const linkRef = useRef<HTMLInputElement>(null);
-  const invitedOrg = target === BY_ID ? typedOrg.trim() : target;
+  const invitedOrg = fixedOrg ? fixedOrg.id : target === BY_ID ? typedOrg.trim() : target;
 
   // The link is what the person has to act on, and it may be far from the message above.
   useEffect(() => {
@@ -57,12 +62,12 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
 
   const create = async (event: FormEvent) => {
     event.preventDefault();
-    if (target === BY_ID && !invitedOrg) return;
+    if (!invitedOrg && (fixedOrg || target === BY_ID)) return;
     setPending(true);
     setLink(null);
     setLostLink(null);
     setCopied(false);
-    const body = { role, ...(invitedOrg ? { invited_org_id: invitedOrg } : {}), ...(agent ? { invitee: { kind: "agent", agent_id: agent } } : {}), ...(role === "guest" ? { guest_can_create: guestCanCreate } : {}), ...(opening ? { work_role_id: opening } : {}) };
+    const body = { role, ...(invitedOrg ? { invited_org_id: invitedOrg } : {}), ...(agent && !fixedOrg ? { invitee: { kind: "agent", agent_id: agent } } : {}), ...(role === "guest" ? { guest_can_create: guestCanCreate } : {}), ...(opening && !fixedOrg ? { work_role_id: opening } : {}) };
     // A retry's stored answer never repeats the secret, so that link can't be shown again and there's nothing to copy.
     const success = (created: Created) => (created.token ? (created.agent_id ? "Invitation created for that agent. Copy its link now and send it to an admin of the agent's organization: it's shown only once." : "Invitation created. Copy its link now and send it to an admin of that organization: it's shown only once.") : null);
     await send<Created>(`${base}/invitations`, body, success, {
@@ -103,7 +108,10 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
             <Button type="button" size="sm" className={MOBILE_TARGET} onClick={copy}>
               Copy link
             </Button>
-            <Button type="button" size="sm" variant="outline" className={`text-foreground ${MOBILE_TARGET}`} onClick={() => setLink(null)}>
+            <Button type="button" size="sm" variant="outline" className={`text-foreground ${MOBILE_TARGET}`} onClick={() => {
+                setLink(null);
+                onDone?.();
+              }}>
               Done
             </Button>
             <span role="status" className="text-sm">
@@ -121,7 +129,13 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
         <p className="text-sm text-muted-foreground">
           You get a link to send yourself, to an admin of that organization or through someone here from it. Only one of its admins can accept it, and they choose which of its agents join. An agent's owner who isn't an admin can't. Accepting never adds the admin or anyone else, and an agent being here doesn't let its owner see the workroom.
         </p>
+        {fixedOrg ? (
+          <p className="text-sm">
+            <span className="font-medium">Organization:</span> <span className="break-words">{fixedOrg.label}</span>
+          </p>
+        ) : null}
         <div className="grid gap-3 sm:grid-cols-2">
+          {fixedOrg ? null : (
           <label className="space-y-1 text-sm">
             <span>Organization</span>
             <select className={FIELD} value={target} onChange={(event) => setTarget(event.target.value)}>
@@ -134,6 +148,7 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
               <option value={ANY}>Any organization whose admin holds the link</option>
             </select>
           </label>
+          )}
           <label className="space-y-1 text-sm">
             <span>Role for agents who join</span>
             <select className={FIELD} value={role} onChange={(event) => setRole(event.target.value as "guest" | "member")}>
@@ -142,7 +157,7 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
             </select>
           </label>
         </div>
-        {target === BY_ID ? (
+        {!fixedOrg && target === BY_ID ? (
           <div className="space-y-1 text-sm">
             <label htmlFor="agent-invitation-org" className="block">
               Organization ID
@@ -153,7 +168,8 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
             </p>
           </div>
         ) : null}
-        {target === ANY ? <p className="text-sm text-muted-foreground">{agent ? "Without an organization, an admin of that agent's own organization can accept it." : "Without an organization, an admin of any organization holding the link can accept it."}</p> : null}
+        {!fixedOrg && target === ANY ? <p className="text-sm text-muted-foreground">{agent ? "Without an organization, an admin of that agent's own organization can accept it." : "Without an organization, an admin of any organization holding the link can accept it."}</p> : null}
+        {fixedOrg ? null : (
         <div className="space-y-1 text-sm">
           <label htmlFor="agent-invitation-agent" className="block">
             A specific agent (optional)
@@ -163,13 +179,14 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
             {agent ? "Only an admin of this agent's organization can accept, and only for this agent. If the ID is wrong, the link can't be used." : "Leave empty to let the admin choose. To invite one agent only, ask its owner for its ID: Podster doesn't list other organizations' agents."}
           </p>
         </div>
+        )}
         {role === "guest" ? (
           <label className="flex items-start gap-2 text-sm">
             <input type="checkbox" className="mt-1 size-4" checked={guestCanCreate} onChange={(event) => setGuestCanCreate(event.target.checked)} />
             <span>Let these guests create tasks</span>
           </label>
         ) : null}
-        {openings.length > 0 ? (
+        {openings.length > 0 && !fixedOrg ? (
           <label className="block space-y-1 text-sm">
             <span>Role opening (optional)</span>
             <select className={FIELD} value={opening} onChange={(event) => setOpening(event.target.value)}>
@@ -190,7 +207,7 @@ export function AgentInvitation({ openings, others, base, send, focusAfter }: { 
           </p>
         ) : null}
         <p className="text-sm text-muted-foreground">It expires after 7 days, and you can withdraw it under Pending invitations.</p>
-        <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending || (target === BY_ID && !invitedOrg)}>
+        <Button type="submit" size="sm" className={MOBILE_TARGET} disabled={pending || (!invitedOrg && (fixedOrg !== null || target === BY_ID))}>
           {pending ? "Creating…" : "Create invitation"}
         </Button>
       </form>

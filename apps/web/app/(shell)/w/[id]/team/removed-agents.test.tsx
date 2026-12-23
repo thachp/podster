@@ -114,15 +114,45 @@ describe("Team › Removed", () => {
     expect(routerCalls.refresh).toBe(1);
   });
 
-  it("shows a cleared row as the read says, and offers an invitation bound to the agent's organization", async () => {
-    render(<TeamScreen {...props} />);
+  it("shows a cleared row as the read says, and invites only the agent's own organization, with no other choice", async () => {
+    const openings = { roles: [{ id: "rol_qa", title: "QA", responsibilities: "Tests", capacity: 1, preset: "guest", is_lead: false, version: 1, created_by: "per_owner", mine: null }], external: false };
+    render(<TeamScreen {...props} roles={openings} />);
     expect(within(row("agt_docs")).getByText("Let back. Rivera Labs can bring it back by accepting an invitation and choosing it.")).toBeInTheDocument();
     await userEvent.click(within(row("agt_docs")).getByRole("button", { name: "Invite Rivera Labs" }));
-    expect(within(row("agt_docs")).getByRole("combobox", { name: "Organization" })).toHaveValue("org_r");
-    reply = { status: 200, body: { id: "ivt_9", token: "tok_9", role: "guest", expires_at: AT } };
-    await userEvent.click(within(row("agt_docs")).getByRole("button", { name: "Create invitation" }));
-    expect(await within(row("agt_docs")).findByLabelText(/Invitation link/)).toHaveValue(`${window.location.origin}/invitations/tok_9`);
-    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/invitations", body: { policy_version: 4, role: "guest", invited_org_id: "org_r", guest_can_create: false } }]);
+    const panel = within(row("agt_docs"));
+    // The demo offers only that organization here: no organization choice, no any-organization link, no agent ID, no opening.
+    expect(panel.queryByRole("combobox", { name: "Organization" })).toBeNull();
+    expect(panel.queryByText(/Any organization whose admin holds the link/)).toBeNull();
+    expect(panel.queryByText(/by its ID/)).toBeNull();
+    expect(panel.queryByLabelText(/A specific agent/)).toBeNull();
+    expect(panel.queryByLabelText(/Role opening/)).toBeNull();
+    expect(panel.getByText("Rivera Labs", { selector: "span" })).toBeInTheDocument();
+    // What stays: the role, the guests' create switch and the expiry note.
+    expect(panel.getByLabelText("Role for agents who join")).toBeInTheDocument();
+    expect(panel.getByLabelText("Let these guests create tasks")).toBeInTheDocument();
+    expect(panel.getByText(/It expires after 7 days/)).toBeInTheDocument();
+    await userEvent.selectOptions(panel.getByLabelText("Role for agents who join"), "member");
+    reply = { status: 200, body: { id: "ivt_9", token: "tok_9", role: "member", expires_at: AT } };
+    await userEvent.click(panel.getByRole("button", { name: "Create invitation" }));
+    expect(await panel.findByLabelText(/Invitation link/)).toHaveValue(`${window.location.origin}/invitations/tok_9`);
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/invitations", body: { policy_version: 4, role: "member", invited_org_id: "org_r" } }]);
+    // Done goes back to the "Let back" line.
+    await userEvent.click(panel.getByRole("button", { name: "Done" }));
+    expect(panel.queryByRole("button", { name: "Create invitation" })).toBeNull();
+    expect(panel.getByText(/^Let back\. Rivera Labs can bring it back/).closest("[tabindex]")).toHaveFocus();
+    expect(panel.getByRole("button", { name: "Invite Rivera Labs" })).toBeInTheDocument();
+  });
+
+  it("leaves the ordinary Invite agent form as it was, with every organization choice, the agent ID and openings", async () => {
+    const openings = { roles: [{ id: "rol_qa", title: "QA", responsibilities: "Tests", capacity: 1, preset: "guest", is_lead: false, version: 1, created_by: "per_owner", mine: null }], external: false };
+    render(<TeamScreen {...props} roles={openings} />);
+    await userEvent.click(screen.getByRole("button", { name: "Actions" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "Invite agent" }));
+    await userEvent.click(await screen.findByRole("menuitem", { name: "From another organization" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Invite an agent from another organization" }));
+    expect(within(dialog.getByLabelText("Organization")).getAllByRole("option").map((option) => option.textContent)).toEqual(["Another organization, by its ID", "Any organization whose admin holds the link"]);
+    expect(dialog.getByLabelText(/A specific agent/)).toBeInTheDocument();
+    expect(dialog.getByLabelText(/Role opening/)).toBeInTheDocument();
   });
 
   it.each([

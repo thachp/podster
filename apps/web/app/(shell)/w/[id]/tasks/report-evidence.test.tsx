@@ -1,0 +1,308 @@
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { SheetApi } from "@/components/sheet/target-sheet";
+
+const state = vi.hoisted(() => ({
+  sent: [] as { path: string; body: unknown }[],
+  answers: [] as (() => Promise<unknown>)[],
+  reads: {} as Record<string, unknown>,
+  uploads: [] as { name: string; options: { reportTaskId?: string; taskId?: string } }[],
+  uploadAnswers: [] as unknown[],
+  list: null as unknown,
+}));
+vi.mock("@/lib/gateway/client", () => ({
+  clientQuery: async (path: string) => {
+    if (path.endsWith("/testing/settings")) return { ok: true, data: { enabled: true, can: { change: false } } };
+    if (path.includes("/test-reports")) return state.list;
+    return state.reads[path] ?? { ok: false, status: 404, code: "file_not_found" };
+  },
+  clientCommand: async (path: string, body: unknown) => {
+    state.sent.push({ path, body });
+    const next = state.answers.shift();
+    return next ? next() : { ok: true, data: { id: "trp_new" } };
+  },
+}));
+vi.mock("@/lib/uploads/client", () => ({
+  uploadFile: async (_workspace: string, file: File, options: { reportTaskId?: string; taskId?: string }) => {
+    state.uploads.push({ name: file.name, options: { reportTaskId: options.reportTaskId, taskId: options.taskId } });
+    return state.uploadAnswers.shift() ?? { ok: true, data: { id: `obj_${state.uploads.length}`, state: "scanning", size: file.size, sha256: "0".repeat(64) } };
+  },
+}));
+
+const { TaskTesting } = await import("./task-testing");
+
+const SHA = "a1".repeat(20);
+const task = { id: "tsk_1", title: "Order list", instructions: "Build it", acceptance_criteria: "- Saves after a reload", requester: "per_owner", assignee: "agt_coder", reviewer: "per_owner", status: "submitted", version: 4, submission_no: 1 };
+const room = { id: "ws_1", name: "Room", owner: "per_owner", members: [{ principal_id: "per_member", kind: "person", org_id: "org_a", role: "member" }], access: { tasks: "all_create" } };
+const report = { id: "trp_1", task_id: "tsk_1", task_version: 3, criteria: task.acceptance_criteria, criteria_sha256: "0".repeat(64), results: [{ item_no: 1, item_sha256: "", result: "passed", note: null }], reporter_id: "per_member", by_assignee: false, method: "manual", overall: "pass", target: { kind: "commit", commit_sha: SHA }, links: [], linked_tasks: [], from: "per_member", external: false, created_at: 1_700_000_000_000, erased: false };
+const file = (over: Record<string, unknown> = {}) => ({ id: "obj_9", name: "trace.txt", size: 10, sha256: "0".repeat(64), media_type: "text/plain", state: "ready", download_path: null, linked_tasks: [], ...over });
+
+function api() {
+  const run = vi.fn(async (command: (binding: unknown) => Promise<unknown>, _explain?: (code: string, status: number) => string) => command({ target: "tsk_1", version: 4 }));
+  return {
+    data: { task, room, workspace: "ws_1", submissions: [{ submission_no: 1, task_version: 3, note: null, commit_sha: SHA, from: { id: "agt_coder", org: "org_b" }, external: true, created_at: 1 }], change: null, testing: { status: "passed", report_id: "trp_1", reports: 1, tester_ids: [] } },
+    run,
+    saving: false,
+  } as unknown as SheetApi<never> & { run: typeof run };
+}
+
+const show = async () => {
+  const a = api();
+  await act(async () => {
+    render(<TaskTesting api={a as never} me="per_member" names={{ per_member: "Marco" }} />);
+  });
+  return a;
+};
+
+/** Opens the form and fills its one item and a pass, ready to submit. */
+function openForm() {
+  fireEvent.click(screen.getByRole("button", { name: "Report a test" }));
+  const form = screen.getByRole("form", { name: "Report a test" });
+  fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 1" })).getByRole("button", { name: "Passed" }));
+  fireEvent.click(within(within(form).getByRole("group", { name: "Overall" })).getByRole("button", { name: "Pass" }));
+  return form;
+}
+
+const choose = async (...files: File[]) => {
+  await act(async () => {
+    fireEvent.change(screen.getByTestId("report-attach-input"), { target: { files } });
+  });
+};
+
+const submit = async (form: HTMLElement) => {
+  await act(async () => {
+    fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+  });
+};
+
+beforeEach(() => {
+  document.body.innerHTML = "";
+  state.sent.length = 0;
+  state.answers.length = 0;
+  state.reads = {};
+  state.uploads.length = 0;
+  state.uploadAnswers.length = 0;
+  state.list = { ok: true, data: { status: { status: "passed", report_id: "trp_1", reports: 1 }, reports: [report] } };
+});
+
+describe("a test report's evidence files (testing slice T5)", () => {
+  it("uploads a file for this task's next report, shows it checking, then names it in asset_ids", async () => {
+    await show();
+    const form = openForm();
+    expect(form).toHaveTextContent("Evidence · up to 5 files and 10 links");
+    await choose(new File(["abc"], "screen.png"));
+    expect(state.uploads).toEqual([{ name: "screen.png", options: { reportTaskId: "tsk_1", taskId: undefined } }]);
+    const attached = within(form).getByRole("list", { name: "Attached files" });
+    expect(attached).toHaveTextContent("screen.png · checking before anyone can open it");
+    await submit(form);
+    expect(state.sent).toHaveLength(1);
+    expect(state.sent[0]).toMatchObject({ path: "/api/v1/workspaces/ws_1/tasks/tsk_1/test-reports", body: { asset_ids: ["obj_1"] } });
+  });
+
+  it("says what the file read says once it's there, and names a file as text only", async () => {
+    state.reads["/api/v1/workspaces/ws_1/files/obj_1"] = { ok: true, data: file({ id: "obj_1", name: "<b>[approve](https://evil.example)</b>", state: "ready" }) };
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "x.png"));
+    const attached = within(form).getByRole("list", { name: "Attached files" });
+    expect(attached).toHaveTextContent("<b>[approve](https://evil.example)</b> · checked");
+    expect(within(attached).queryByRole("link")).toBeNull();
+    expect(attached.querySelector("b")).toBeNull();
+  });
+
+  it("shows a blocked file and leaves it out of the report, and sends no asset_ids without files", async () => {
+    state.reads["/api/v1/workspaces/ws_1/files/obj_1"] = { ok: true, data: file({ id: "obj_1", name: "bad.zip", state: "blocked" }) };
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "bad.zip"));
+    expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("bad.zip · blocked by its scan, so it won't be filed");
+    await submit(form);
+    expect(state.sent[0].body).not.toHaveProperty("asset_ids");
+  });
+
+  it("lets the uploader remove a file before filing, through removeFile", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"), new File(["abcd"], "two.png"));
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
+    });
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {} }]);
+    expect(within(form).getByRole("list", { name: "Attached files" })).not.toHaveTextContent("one.png");
+    await submit(form);
+    expect(state.sent[1].body).toMatchObject({ asset_ids: ["obj_2"] });
+  });
+
+  it("removes the attached files on Cancel, since no report will name them", async () => {
+    await show();
+    openForm();
+    await choose(new File(["abc"], "one.png"));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {} }]);
+  });
+
+  it("never removes files on Cancel after a report send with no definite answer, since a report may hold them", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }));
+    await submit(form);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([]);
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("The files you attached weren't removed, because the report may already have been filed with them. A file no report names clears itself within 7 days of its upload.");
+  });
+
+  it("removes them on Cancel after a definite refusal, since nothing was filed", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 422, code: "report_inconsistent" }));
+    await submit(form);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {} }]);
+  });
+
+  it("says plainly when Cancel couldn't remove a file, and that it clears itself", async () => {
+    await show();
+    openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("A file you attached couldn't be removed. A file no report names clears itself within 7 days of its upload.");
+  });
+
+  it("says plainly when Remove fails, and that the file clears itself", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 0, code: "network_error" }));
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
+    });
+    expect(within(form).getByRole("alert")).toHaveTextContent("clears itself within 7 days of its upload.");
+    expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("one.png");
+  });
+
+  it("turns Cancel off while a file uploads, and removes a file that arrives after the form is gone", async () => {
+    let arrive: (value: unknown) => void = () => undefined;
+    state.uploadAnswers.push(new Promise((resolve) => (arrive = resolve)));
+    const view = await act(async () => render(<TaskTesting api={api() as never} me="per_member" names={{ per_member: "Marco" }} />));
+    const form = openForm();
+    await choose(new File(["abc"], "late.png"));
+    expect(within(form).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    view.unmount();
+    await act(async () => arrive({ ok: true, data: { id: "obj_late", state: "scanning", size: 3, sha256: "0".repeat(64) } }));
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_late/remove", body: {} }]);
+  });
+
+  it("doesn't count a blocked file toward the 5, as the server doesn't", async () => {
+    state.reads["/api/v1/workspaces/ws_1/files/obj_1"] = { ok: true, data: file({ id: "obj_1", name: "bad.zip", state: "blocked" }) };
+    await show();
+    const form = openForm();
+    await choose(...[1, 2, 3, 4, 5, 6].map((n) => new File(["a"], `f${n}.png`)));
+    expect(state.uploads).toHaveLength(6);
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeDisabled();
+  });
+
+  it("stops at 5 files and 100 MB together without uploading, and turns Attach a file off when full", async () => {
+    await show();
+    const form = openForm();
+    await choose(...[1, 2, 3, 4, 5, 6].map((n) => new File(["a"], `f${n}.png`)));
+    expect(state.uploads).toHaveLength(5);
+    expect(form).toHaveTextContent("f6.png: a report holds at most 5 files. Nothing was uploaded.");
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeDisabled();
+  });
+
+  it("says when a file would take the report past 100 MB, and uploads nothing for it", async () => {
+    await show();
+    const form = openForm();
+    const big = new File(["a"], "big.mp4");
+    Object.defineProperty(big, "size", { value: 100_000_001 });
+    await choose(big);
+    expect(state.uploads).toHaveLength(0);
+    expect(form).toHaveTextContent("big.mp4: a report's files can be at most 100 MB together. Nothing was uploaded.");
+  });
+
+  it.each([
+    ["limit_exceeded", 409, "a file no report names clears itself within 7 days of its upload."],
+    ["testing_off", 409, "Testing is off, so nothing was uploaded."],
+    ["room_quota_exceeded", 409, "This workroom doesn't have space for this file."],
+  ])("shows the upload's refusal %s plainly", async (code, status, words) => {
+    state.uploadAnswers.push({ ok: false, status, code });
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "x.png"));
+    expect(within(form).getByRole("alert")).toHaveTextContent(words);
+    expect(within(form).queryByRole("list", { name: "Attached files" })).toBeNull();
+  });
+
+  it.each([
+    ["file_not_available", 409, "A file hasn't finished uploading, was blocked or failed its scan, or was removed. Nothing was filed."],
+    ["file_not_found", 404, "A file isn't one you uploaded for this report any more, or another report holds it. Nothing was filed."],
+    ["limit_exceeded", 409, "Together the files are over 100 MB, or there are more than 5. Nothing was filed."],
+    ["testing_off", 409, "Testing is off, so nothing was filed."],
+  ])("says what a filing refused with %s means", async (code, status, words) => {
+    const a = await show();
+    const form = openForm();
+    await choose(new File(["abc"], "x.png"));
+    state.answers.push(async () => ({ ok: false, status, code }));
+    await submit(form);
+    const explain = a.run.mock.calls[0][1];
+    expect(explain?.(code, status)).toContain(words);
+  });
+
+  it("re-reads the files after a refusal about them, so the one to remove says why", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "x.png"));
+    state.reads["/api/v1/workspaces/ws_1/files/obj_1"] = { ok: true, data: file({ id: "obj_1", name: "x.png", state: "failed" }) };
+    state.answers.push(async () => ({ ok: false, status: 409, code: "file_not_available" }));
+    await submit(form);
+    await act(async () => undefined);
+    expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("x.png · couldn't be checked, so it won't be filed");
+  });
+});
+
+describe("a filed report's files", () => {
+  const open = async () => {
+    await show();
+    const section = screen.getByRole("region", { name: /Testing/ });
+    fireEvent.click(within(section).getByRole("button", { name: /You · person/ }));
+    return section;
+  };
+
+  it("lists each file with a download only where the read gives a download_path", async () => {
+    state.list = { ok: true, data: { status: { status: "passed", report_id: "trp_1", reports: 1 }, reports: [{ ...report, files: [file({ id: "obj_a", name: "ready.png", download_path: "/v1/files/ws_1/obj_a" }), file({ id: "obj_b", name: "scanning.png", state: "scanning" })] }] } };
+    const section = await open();
+    const list = within(section).getByRole("list", { name: "Evidence files" });
+    expect(list).toHaveTextContent("ready.png · checked");
+    expect(list).toHaveTextContent("scanning.png · checking before anyone can open it");
+    expect(within(list).getAllByRole("button", { name: /Download/ })).toHaveLength(1);
+    expect(within(list).getByRole("button", { name: "Download ready.png" })).toBeInTheDocument();
+  });
+
+  it("offers no download for a ready file the read gives no download_path", async () => {
+    state.list = { ok: true, data: { status: { status: "passed", report_id: "trp_1", reports: 1 }, reports: [{ ...report, files: [file({ id: "obj_a", name: "ready.png", download_path: null })] }] } };
+    const section = await open();
+    const list = within(section).getByRole("list", { name: "Evidence files" });
+    expect(list).toHaveTextContent("ready.png · checked");
+    expect(within(list).queryByRole("button", { name: /Download/ })).toBeNull();
+    expect(within(list).queryByRole("link")).toBeNull();
+  });
+
+  it("shows no Evidence for a report without files or links", async () => {
+    const section = await open();
+    expect(within(section).queryByRole("list", { name: "Evidence files" })).toBeNull();
+    expect(section).not.toHaveTextContent("Evidence");
+  });
+});

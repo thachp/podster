@@ -62,6 +62,21 @@ describe("Team's page", () => {
     expect(screen.queryByText("per_far")).toBeNull();
   });
 
+  it("lists removed agents from the room read for someone who manages access", async () => {
+    state.room = { ...(state.room as object), removed: [{ principal_id: "agt_gone", kind: "agent", org_id: "org_a", revoked_at: 0, revocation_reason: "room_removed" }] };
+    await show();
+    expect(screen.getByRole("heading", { name: "Removed · only you and human admins see this" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Let it back" })).toBeInTheDocument();
+  });
+
+  it("shows no Removed section to a viewer the read doesn't say manages the room, whatever else it carries", async () => {
+    // A member, lead or agent gets no policy_version. A stray `removed` list still isn't passed on.
+    state.room = { ...(state.room as object), owner: "per_far", policy_version: null, removed: [{ principal_id: "agt_gone", kind: "agent", org_id: "org_a", revoked_at: 0, revocation_reason: "room_removed" }] };
+    await show();
+    expect(screen.queryByRole("heading", { name: /^Removed/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Let it back" })).toBeNull();
+  });
+
   it("spends the room, agents, invitations and roles for someone who manages access", async () => {
     await show();
     expect(state.asked.toSorted()).toEqual(["/api/agents", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/invitations", "/api/v1/workspaces/ws_1/roles"]);

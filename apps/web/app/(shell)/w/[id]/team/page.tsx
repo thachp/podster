@@ -4,6 +4,7 @@ import { getIdentity, getOrganizations, gatewayQuery } from "@/lib/gateway/serve
 import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
 import { loadPeopleNames } from "../tasks/load-tasks";
 import { addableAgents, membersOf, roomPeopleNamesOf, toPending, type InvitationRow, type RoleRead } from "./model";
+import { removedAgentsOf } from "./removed-model";
 import { TeamScreen, type AgentOption } from "./team-screen";
 
 type AgentRow = AgentOption & { revoked_at: number | null };
@@ -59,6 +60,8 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
       agents={agents.ok && roomOrg ? addableAgents(agentRows, roomOrg) : null}
       agentsPartial={agents.ok && agents.data.truncated === true}
       roles={roles.ok ? roles.data : null}
+      // Only those who manage access get the room read's `removed`; anyone else's read has none, so nothing shows.
+      removed={canManage ? removedAgentsOf(room) : null}
       invitations={invitations?.ok ? { pending: invitations.data.invitations.map(toPending), complete: !invitations.data.truncated } : null}
     />
   );

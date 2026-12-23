@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { AgentContent } from "@/components/agent-content/agent-content";
 import { plainLine, plainName } from "@/components/agent-content/text";
@@ -8,10 +8,13 @@ import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { Status } from "@/components/design-system/status";
 import type { SheetApi } from "@/components/sheet/target-sheet";
+import type { RoomFile } from "@/components/files/model";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { explainRefusal } from "../team/model";
 import {
   draftProblem,
+  CLEARS_ITSELF,
+  explainReportFiles,
   explainTesting,
   followUpTemplate,
   isLink,
@@ -29,6 +32,7 @@ import {
   targetLabel,
   type ItemResult,
   type Overall,
+  type EvidenceFile,
   type ReportDraft,
   type TestingSettings,
   type TestingSummary,
@@ -37,10 +41,13 @@ import {
 } from "../testing/model";
 import { isArchivedRoom, kindOf, nameOf, roleOf, type Names, type Room, type Submission, type Task } from "./task-model";
 import type { PullRequestChange } from "./task-change";
+import { EvidenceFiles, removeUnfiled, ReportFiles } from "./report-evidence";
 
 type Loaded = { task: Task; submissions: Submission[]; change?: PullRequestChange | null; testing?: TestingSummary; workspace: string; room: Room };
 
 const explain = (code: string, status: number) => explainTesting(code) ?? explainRefusal(code, status);
+/** Filing a report: what's wrong with its evidence files first, since those codes mean something else elsewhere. */
+const explainReport = (code: string, status: number) => explainReportFiles(code) ?? explain(code, status);
 
 /** One send, frozen: its path, body, method and idempotency key. Sending it again is the same request under the same key. */
 type Attempt = { path: string; body: Record<string, unknown>; method?: "POST" | "PUT"; key: string };
@@ -66,6 +73,11 @@ export type Sender = {
   busy: boolean;
   /** The intent whose outcome is unknown, for its Try again. */
   unknown: string | null;
+  /**
+   * Whether an attempt of this intent is out or was sent without a definite answer (an unknown outcome, a 409 or a 429), so
+   * it may have committed. Until it settles, nothing may act as though it didn't.
+   */
+  held: (intent: string) => boolean;
   send: <R>(intent: string, path: string, body: Record<string, unknown>, method?: "POST" | "PUT") => Promise<GatewayResult<R> | null>;
   retry: (intent: string) => Promise<GatewayResult<unknown> | null>;
 };
@@ -81,7 +93,7 @@ export function useSender(api: SheetApi<Loaded>): Sender {
     setBusy(true);
     held.current.set(intent, attempt);
     try {
-      const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), explain);
+      const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), intent === "report" ? explainReport : explain);
       if (isUnknown(result)) setUnknown(intent);
       else setUnknown((current) => (current === intent ? null : current));
       if (settles(result)) held.current.delete(intent);
@@ -94,6 +106,7 @@ export function useSender(api: SheetApi<Loaded>): Sender {
   return {
     busy,
     unknown,
+    held: (intent) => flying.current || held.current.has(intent),
     send: (intent, path, body, method) => fire(intent, { path, body, method, key: held.current.get(intent)?.key ?? crypto.randomUUID() }),
     retry: (intent) => {
       const prior = held.current.get(intent);
@@ -183,7 +196,10 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const [open, setOpen] = useState<string | null>(null);
   const [form, setForm] = useState<ReportDraft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [leftNote, setLeftNote] = useState<string | null>(null);
   const reports = testing?.reports ?? 0;
+  const updateFiles = useCallback((change: (files: EvidenceFile[]) => EvidenceFile[]) => setForm((now) => (now ? { ...now, files: change(now.files) } : now)), []);
   const sender = useSender(api);
   useEffect(() => {
     if (!testing) return;
@@ -215,7 +231,33 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       if (result?.ok) {
         setForm(null);
         setOpen(result.data.id);
+      } else if (result && (result.code === "file_not_available" || result.code === "file_not_found")) {
+        // Say what each file is now, so the one to remove shows which it is.
+        for (const file of form.files) {
+          void clientQuery<RoomFile>(`${base}/files/${encodeURIComponent(file.id)}`).then((read) => {
+            if (read.ok) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: read.data.state } : f)));
+            else if (read.status === 404) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: "removed" } : f)));
+          });
+        }
       }
+    });
+  };
+  /**
+   * Cancel removes the form's files only when no report can hold them. A report sent without a definite answer may have been
+   * filed with them, and an owner or admin may remove a filed file, so then nothing is removed: `getFile` doesn't say
+   * whether a report holds a file, so this can't be checked file by file. The API's sweep clears unfiled ones.
+   */
+  const cancel = () => {
+    if (!form) return;
+    const files = form.files;
+    setForm(null);
+    if (files.length === 0) return;
+    if (sender.held("report")) {
+      setLeftNote(`The files you attached weren't removed, because the report may already have been filed with them. ${CLEARS_ITSELF}`);
+      return;
+    }
+    void removeUnfiled(workspace, files).then((failed) => {
+      if (failed > 0) setLeftNote(`${failed === 1 ? "A file you attached couldn't be removed." : `${failed} files you attached couldn't be removed.`} ${CLEARS_ITSELF}`);
     });
   };
 
@@ -228,7 +270,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   ) : versions.length === 0 ? (
     <p className="text-sm text-muted-foreground">Nothing to test yet. Podster knows no commit or submission for this task until it&apos;s submitted.</p>
   ) : form ? null : (
-    <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setForm(newDraft(items.length, versions)); }}>
+    <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setLeftNote(null); setForm(newDraft(items.length, versions)); }}>
       Report a test
     </Button>
   );
@@ -245,8 +287,13 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
         </span>
       </h3>
       {button}
-      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={setForm} problem={problem} saving={api.saving || sender.busy} onSend={send} onCancel={() => setForm(null)} me={me} /> : null}
+      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy} />} /> : null}
       {form ? <TryAgain sender={sender} intent="report" /> : null}
+      {leftNote ? (
+        <p role="status" className="text-sm">
+          {leftNote}
+        </p>
+      ) : null}
       {failed ? <p className="text-sm">Couldn&apos;t load the reports.</p> : null}
       {list && list.reports.length > 0 ? (
         <ul aria-label="Test reports" className="flex flex-col rounded-[11px] border">
@@ -272,9 +319,10 @@ function Segments<V extends string>({ label, value, items, onChange }: { label: 
 }
 
 /** Report a test (the demo's `tstForm`): a result for every item, how, the overall result, the version tested, notes and links. */
-function ReportForm({ task, items, versions, draft, setDraft, problem, saving, onSend, onCancel, me }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (draft: ReportDraft) => void; problem: string | null; saving: boolean; onSend: () => void; onCancel: () => void; me: string }) {
+function ReportForm({ task, items, versions, draft, setDraft, problem, saving, uploading, onSend, onCancel, me, evidence }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (change: (draft: ReportDraft) => ReportDraft) => void; problem: string | null; saving: boolean; uploading: boolean; onSend: () => void; onCancel: () => void; me: string; evidence: React.ReactNode }) {
   const [link, setLink] = useState("");
-  const set = (patch: Partial<ReportDraft>) => setDraft({ ...draft, ...patch });
+  // From the draft as it is when the change lands, so an upload or a scan answering meanwhile isn't undone by typing.
+  const set = (patch: Partial<ReportDraft>) => setDraft((now) => ({ ...now, ...patch }));
   const anyFail = draft.results.includes("failed");
   return (
     // early-input: not needed, it opens only from Report a test, a click on a component that loads its reports after hydration.
@@ -356,8 +404,9 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, o
       </label>
       <div className="flex flex-col gap-1.5">
         <span className="text-[13.5px] font-semibold">
-          Evidence <span className="font-normal text-faint">· up to 10 links, shown as text</span>
+          Evidence <span className="font-normal text-faint">· up to 5 files and 10 links</span>
         </span>
+        {evidence}
         {draft.links.length ? (
           <ul className="flex flex-col gap-0.5">
             {draft.links.map((l) => (
@@ -387,10 +436,11 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, o
       </div>
       {problem ? <Notice tone="warning">{problem}</Notice> : null}
       <div className="flex gap-2">
-        <Button type="submit" disabled={saving}>
-          {saving ? "Submitting…" : "Submit report"}
+        <Button type="submit" disabled={saving || uploading}>
+          {saving ? "Submitting…" : uploading ? "Uploading…" : "Submit report"}
         </Button>
-        <Button type="button" kind="ghost" onClick={onCancel}>
+        {/* Not while a file is uploading: its ID isn't known yet, so Cancel couldn't remove it. */}
+        <Button type="button" kind="ghost" disabled={uploading} onClick={onCancel}>
           Cancel
         </Button>
       </div>
@@ -446,9 +496,10 @@ function ReportRow({ api, sender, report, me, names, open, onToggle, on, criteri
             <>
               {report.notes ? <AgentContent author={author} external={report.external} body={report.notes} /> : null}
               {report.run_link ? <span className="font-mono text-xs break-all text-faint">Run: {report.run_link}</span> : null}
-              {report.links.length ? (
+              {report.links.length || report.files?.length ? (
                 <div className="flex flex-col gap-1">
                   <span className="text-xs font-medium text-muted-foreground">Evidence</span>
+                  <ReportFiles workspace={workspace} files={report.files ?? []} />
                   {report.links.map((l) => (
                     <span key={l} className="font-mono text-[12.5px] break-all text-faint">
                       {l}

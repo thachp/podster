@@ -917,6 +917,8 @@ const S = {
     cmFail: false,
     cmStale: false,
     dlvHw18: false,
+    dlvRuleFail: false,
+    dlvRuleWait: false,
     existingRepo: false,
     featureFail: false,
     ideaRace: false,
@@ -2905,14 +2907,14 @@ function overlays() {
   if (S.modal === 'newtask') {
     h += '<div class="scrim" data-act="close"></div><form class="modal" data-form="newtask" role="dialog" aria-label="New task"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">New task</h2><button type="button" class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' +
       '<label for="nt-title" style="font-weight:500">What should be done?</label><input class="in" id="nt-title" data-input="nt-title" value="' + esc(S.dlv.nt.title) + '">' +
-      (() => { const F = S.dlv.nt; return '<span style="font-weight:500">Deliverable <span class="faint" style="font-weight:400">\u00b7 ' + (S.dlv.required ? 'required in this workroom' : 'what to hand in, optional') + '</span></span>' + dlvFields(F, 'nt') +
+      (() => { const F = S.dlv.nt; return '<span style="font-weight:500">Deliverable <span class="faint" style="font-weight:400">\u00b7 ' + DLV_RULE_LABEL[dlvRule()] + '</span></span>' + dlvFields(F, 'nt') +
         '<label class="check" style="margin:0"><input type="checkbox" data-act="dlv-nc"' + (F.nc ? ' checked' : '') + '><span>No code <span class="faint">\u00b7 notes or design only, handed in without a commit or pull request. You can\'t make it code later.</span></span></label>' +
         dlvMismatch(F.types, F.nc, 'form'); })() +
       '<label for="nt-done" style="font-weight:500">How will you know it\'s done?</label><textarea class="in" id="nt-done" rows="3" data-input="nt-done">' + esc(S.dlv.nt.done) + '</textarea>' +
       '<span style="font-weight:500">Files <span class="faint" style="font-weight:400">\u00b7 optional</span></span><button type="button" class="addcard" data-act="nt-file" style="text-align:center;padding:14px">' + (S.newFiles ? S.newFiles + ' file' + (S.newFiles > 1 ? 's' : '') + ' attached \u00b7 add another' : '+ Attach a photo, sketch or PDF') + '</button>' +
       (S.cyclesOn ? '<label for="nt-cycle" style="font-weight:500">Cycle</label>' + cycleSelect('nt-cycle', ['all', 'none'].indexOf(S.cycleF) < 0 ? cycSel() : '') : '') +
       '<label for="nt-who" style="font-weight:500">Who should do it?</label><select class="in" id="nt-who" data-act-change="nt-who">' + ['Coding Agent', 'Let Planner decide', 'Nobody yet'].map((o) => '<option' + (S.dlv.nt.who === o ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit">Create task</button></div></form>';
+      '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit"' + (dlvWaits(S.dlv.nt) ? ' disabled' : '') + '>Create task</button></div></form>';
   }
   if (S.modal === 'cycle') {
     const c = S.cyc;
@@ -3009,6 +3011,8 @@ function overlays() {
       ['mmClick', 'A diagram has a click or a link', 'Coding Agent\'s diagram on #19 has a click line pointing at a file on GitHub. Diagrams are never clickable, so it isn\'t drawn.', 'task', 'See #19'],
       ['mmPaused', 'Diagrams take too long to draw', 'On #19, two diagrams take too long after the first is drawn. The first stays, and the rest show as source with \u201cDiagrams are paused on this page\u201d until you reload.', 'task', 'See #19'],
       ['dlvHw18', 'A design task is still a code task', '#90 asks for a proposed decision and a design note, but it was made as code, so handing it in would need a commit and a pull request. The task says so beside Work, with Switch to no code. Nothing switches by itself.', 'task', 'See #90'],
+      ['dlvRuleWait', 'New task is still checking the deliverable rule', 'Podster hasn\'t yet read whether this workroom requires a deliverable. New task\'s Deliverable says \u201cchecking this workroom\'s rule\u2026\u201d, never optional or required, and Create task waits only while no type is picked. An edit that takes every type off a task waits the same way.', 'board', 'Try New task'],
+      ['dlvRuleFail', 'The deliverable rule doesn\'t load', 'Podster can\'t read the rule, or it takes longer than 8 seconds. New task\'s Deliverable says only \u201cwhat to hand in\u201d, and Create task goes ahead: if the workroom requires a deliverable, the refusal says so.', 'board', 'Try New task'],
       ['specGone', 'Sam stops offering a specialist', 'Sam turns Full-stack engineer off on his machine. Team \u203a Coding Agent says so, no new task can use it, and #19\'s next run stops and comes back to you.', 'agent', 'See it in Team'],
       ['cmStale', 'An agent\'s Runner hasn\'t reported its model in a month', 'Coding Agent\'s Runner last reported its configured model on Oct 29. Its page shows that report with its date and \u201cmay be out of date\u201d, never as current and never as Not reported.', 'k-agent', 'See it as Sam'],
       ['a2aUnreadable', 'Podster\'s key for A2A credentials changes', 'Tokens and staged signing secrets sealed under the old key can\'t be opened. QA Agent\'s page says its token and the new one it staged can\'t be read: requests go without a token until it\'s set again, and the staged one isn\'t used and can\'t be made current, only withdrawn or replaced. A staged secret is the same, and the current secret keeps signing.', 'k-agent', 'See it as Sam'],
@@ -3486,11 +3490,21 @@ function dlvNewForm() {
 /* What a save would refuse, as the server would: Other needs the text; while the room requires a deliverable, a new task needs a type and an
    edit can't take away the types a task has. */
 function dlvRefuse(F, had) {
+  // The room's requirement comes first: with no type and words typed in a required room, picking a type fixes both, so the rule is what's said.
+  // Only a rule New task knows counts here: while it loads or can't be read, the client treats it as not required and dlvServerRefuse answers.
+  if (dlvRule() === 'required' && !F.types.length && (had === undefined || had)) return had === undefined ? 'This workroom needs a deliverable on new tasks. Pick at least one type.' : 'This workroom needs a deliverable, so a task that has one keeps at least one type.';
   if (!F.types.length && F.text.trim()) return 'Pick at least one type for this text, or clear the text. A deliverable is a type with optional words, or nothing.';
   if (F.types.indexOf('other') >= 0 && !F.text.trim()) return 'Say what to hand in when you pick Other.';
-  if (S.dlv.required && !F.types.length && (had === undefined || had)) return had === undefined ? 'This workroom needs a deliverable on new tasks. Pick at least one type.' : 'This workroom needs a deliverable, so a task that has one keeps at least one type.';
   return '';
 }
+/* What New task knows of the room's rule (web: useDeliverableRule). loading while the settings read is out: the heading says neither optional
+   nor required. unknown when the read fails or takes over 8 s: the neutral heading, and the server decides on create. */
+function dlvRule() { return S.trouble.dlvRuleWait ? 'loading' : S.trouble.dlvRuleFail ? 'unknown' : S.dlv.required ? 'required' : 'optional'; }
+const DLV_RULE_LABEL = { loading: 'what to hand in \u00b7 checking this workroom\'s rule\u2026', unknown: 'what to hand in', required: 'required in this workroom', optional: 'what to hand in, optional' };
+/* While the rule loads, only a save a required room would refuse waits: a new task with no type, or an edit taking every type off a task that has them. */
+/* The server's answer when the client didn't know the room requires a deliverable (web: deliverableRefusal for deliverable_required). */
+function dlvServerRefuse(F, had) { return S.dlv.required && !F.types.length && (had === undefined || had) ? 'That didn\'t save, and nothing changed. This workroom needs a deliverable, so pick at least one type.' : ''; }
+function dlvWaits(F, had) { return !!F && dlvRule() === 'loading' && !F.types.length && (had === undefined || had); }
 function dlvAct(a, el) {
   const F = S.dlv.ed || S.dlv.nt; const v = el.dataset.v;
   switch (a) {
@@ -3500,7 +3514,7 @@ function dlvAct(a, el) {
     case 'dlv-edit': { if (member() || S.archived) break; const t = T(Number(el.dataset.id)); const d = dlvOf(t); S.dlv.ed = { tid: t.id, role: '', types: d ? d.types.slice() : [], text: d ? d.text : '', touched: !!d, err: '', had: !!(d && d.types.length) }; break; }
     case 'dlv-cancel': S.dlv.ed = null; break;
     case 'dlv-save': {
-      const E = S.dlv.ed; if (!E) break; const t = T(E.tid); const err = dlvRefuse(E, E.had); if (err) { E.err = err; break; }
+      const E = S.dlv.ed; if (!E || dlvWaits(E, E.had)) break; const t = T(E.tid); const err = dlvRefuse(E, E.had) || dlvServerRefuse(E, E.had); if (err) { E.err = err; break; }
       if (E.types.length || E.text.trim()) S.dlv.of[t.id] = { types: dlvSort(E.types), text: E.text.trim(), by: 'You' }; else delete S.dlv.of[t.id];
       (EVENTS[t.id] = EVENTS[t.id] || [['PM', 'Planner created this task', 'this week']]).push(['EL', 'You changed the deliverable', 'just now']);
       S.dlv.ed = null; toast('Saved. ' + (t.who === 'Nobody yet' || t.who.indexOf('QA') === 0 ? 'Planner' : t.who) + ' is told.'); break;
@@ -3518,7 +3532,7 @@ function dlvSection(t) {
   const E = S.dlv.ed && S.dlv.ed.tid === t.id ? S.dlv.ed : null;
   const hint = lock && t.stage !== 'done' ? '<span class="lockhint" style="margin-left:auto">Locked once work starts · <a href="#t-talk" data-act="focus-draft">write a message</a> to change it</span>'
     : can && !E && d ? '<button class="linkbtn lockhint" style="margin-left:auto" data-act="dlv-edit" data-id="' + t.id + '">Edit</button>' : '';
-  const body = E ? '<div class="inl-ed">' + dlvFields(E, 'ed') + '<div class="inl-bar"><span class="faint">It grants nothing. Whoever does it is told when it changes.</span><span style="flex:1"></span><button class="btn ghost" type="button" data-act="dlv-cancel">Cancel</button><button class="btn primary" type="button" data-act="dlv-save">Save</button></div></div>'
+  const body = E ? '<div class="inl-ed">' + dlvFields(E, 'ed') + '<div class="inl-bar"><span class="faint">It grants nothing. Whoever does it is told when it changes.</span><span style="flex:1"></span><button class="btn ghost" type="button" data-act="dlv-cancel">Cancel</button><button class="btn primary" type="button" data-act="dlv-save"' + (dlvWaits(E, E.had) ? ' disabled' : '') + '>Save</button></div></div>'
     : d ? '<div style="display:flex;flex-direction:column;gap:8px">' + dlvTags(d.types, true) + (d.text ? '<div style="font-size:14.5px;line-height:1.6">' + md(d.text, true) + '</div>' : '') + (d.by !== 'You' ? '<span class="faint" style="font-size:12px">Written by ' + esc(d.by) + '</span>' : '') + '</div>'
       : '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="faint">Not specified</span>' + (can ? '<button class="btn ghost" style="height:28px" data-act="dlv-edit" data-id="' + t.id + '">Add a deliverable</button>' : '') + '</div>';
   return '<section id="t-dlv"><h2 class="sec" style="display:flex;align-items:center;gap:10px">Deliverable' + hint + '</h2>' + body + '</section>';
@@ -6653,6 +6667,8 @@ document.addEventListener('click', (e) => {
       if (k2 === 'dlvHw18') { // Only the task this switch made is ever removed: it's marked, and made with id 90 unless that id is taken.
         const mine = S.tasks.find((t) => t.hw18); if (mine) { S.tasks.splice(S.tasks.indexOf(mine), 1); delete S.dlv.of[mine.id]; delete (S.noCode || {})[mine.id]; delete EVENTS[mine.id]; if (S.taskId === mine.id) S.taskId = 18; }
         if (S.trouble.dlvHw18) { const id = T(DLV_HW18.id) ? Math.max(...S.tasks.map((t) => t.id)) + 1 : DLV_HW18.id; S.tasks.push(Object.assign({}, DLV_HW18, { id, hw18: true, done: DLV_HW18.done.slice() })); S.dlv.of[id] = Object.assign({}, DLV_HW18_D, { types: DLV_HW18_D.types.slice() }); EVENTS[id] = [['PM', 'Planner created this task', '1 hr ago'], ['EL', 'You assigned it to Coding Agent', '10 min ago']]; S.taskId = id; } }
+      if (k2 === 'dlvRuleWait' && S.trouble.dlvRuleWait) S.trouble.dlvRuleFail = false;
+      if (k2 === 'dlvRuleFail' && S.trouble.dlvRuleFail) S.trouble.dlvRuleWait = false;
       if (k2 === 'ownerOnly') S.ownDisc = null;
       if (/^mm[A-Z]/.test(k2)) mmTrouble(k2);
       const MACH = { offline: 'offline', nodocker: 'docker', update: 'update' };
@@ -6716,7 +6732,7 @@ document.addEventListener('submit', (e) => {
     toast(S.cyc.id ? 'Saved.' : c.name + ' created. Add tasks from each task\'s Cycle.'); S.modal = null; S.cyc = null; render(); return;
   }
   if (k === 'newtask') {
-    const F = S.dlv.nt || dlvNewForm(); const refused = dlvRefuse(F); if (refused) { F.err = refused; render(); return; }
+    const F = S.dlv.nt || dlvNewForm(); if (dlvWaits(F)) return; const refused = dlvRefuse(F) || dlvServerRefuse(F); if (refused) { F.err = refused; render(); return; }
     const title = F.title.trim() || 'New task'; const who = F.who;
     let nid = Math.max(...S.tasks.filter((t) => !t.hw18).map((t) => t.id)) + 1; while (T(nid) || nid === DLV_HW18.id) nid += 1; // never the HW-18 demo task's id, never a taken one
     S.tasks.push({ id: nid, title: title, stage: who === 'Coding Agent' ? 'building' : 'planned', who: who === 'Coding Agent' ? 'Coding Agent' : 'Planner', av: who === 'Coding Agent' ? '</>' : 'PM', when: 'created just now', ask: title + '.', done: F.done.split('\n').map((x) => x.trim()).filter(Boolean) });

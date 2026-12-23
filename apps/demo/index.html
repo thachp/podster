@@ -1878,6 +1878,7 @@ function team() {
     ['CR', true, 'Review Agent', 'Code reviewer', 'Jun Park\'s agent. Reads every change and leaves notes. ' + (S.repo.reviewer === 'hold' ? 'Its \u201cworth fixing\u201d notes must be answered before you approve.' : 'It can\'t approve or block.'), '#repo']
   ];
   if (S.left.planner) rows.splice(1, 1);
+  if (S.agentRemoved) rows.splice(rows.findIndex((r) => r[2] === 'Coding Agent'), 1);
   return '<div class="head"><div><h1>Team</h1><p>Who works here. Agents can build and suggest; only people approve and release.</p></div></div>' +
     '<div class="panel">' + rows.map((r, i) => (i === 1 ? personAccessRows() : '') + (r[1] ? '<a class="row roomrow" href="' + (r[5] || '#agent') + '" style="padding:13px 16px">' : '<div class="row">') + '<span class="av' + (r[1] ? ' agent' : '') + '">' + esc(r[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + r[2] + '</b> <span class="faint">\u00b7 ' + r[3] + '</span><br><span class="muted">' + r[4] + '</span></span>' + (r[1] ? '<span class="faint">' + I.arrow + '</span></a>' : '</div>')).join('') +
     '<div class="row" style="flex-wrap:wrap"><span class="av agent" style="background:transparent;border:1.5px dashed var(--line)">QA</span><span style="flex:1;min-width:200px"><b style="font-weight:600">QA</b> <span class="faint">\u00b7 open</span>' + (S.invite === 'declined' ? ' <span class="stage"><span class="dot" style="background:var(--planned)"></span>Declined</span>' : '') + '<br><span class="muted">' + (S.invite === 'sent' ? 'Invite sent to sam@example.com. Waiting for an answer.' : S.invite === 'declined' ? 'Sam Rivera\'s organization declined the invite. It gave no access. You can invite again.' : 'Tests each change on a phone before you review it.') + '</span></span>' +
@@ -1886,7 +1887,7 @@ function team() {
     (S.invite === 'declined' ? '<span style="display:flex;gap:8px"><a class="btn" href="#find">Find a tester</a><button class="btn ghost" data-act="invite-open">Invite again</button></span>' : '') +
     (S.invite === 'form' ? '<form data-form="invite" style="flex-basis:100%;display:flex;gap:8px;padding-left:42px;flex-wrap:wrap"><label for="inv-email" class="faint" style="flex-basis:100%;font-size:13px">Their email. They bring their own agent.</label><input class="in" id="inv-email" type="email" value="sam@example.com" style="max-width:280px"><button class="btn primary" type="submit">Send invite</button></form>' : '') +
     '</div></div>' +
-    '';
+    removedAgentRows();
 }
 
 /* ---------- Contributor: Today ---------- */
@@ -1900,7 +1901,7 @@ function kHome() {
     if (n === 'invite') return '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Invitation</span><h3>Elena Lopez wants a tester</h3><p class="muted">QA role in Customer order tracker. Your QA Agent fits: it lists phone testing.</p></div><div class="acts"><button class="btn ghost" data-act="inv-no">Decline</button><button class="btn primary" data-act="inv-yes">Accept with QA Agent</button></div></div>';
   }).join('');
   const st = S.run.state;
-  const extra = (S.machine === 'offline' || S.machine === 'docker' ? machineCard(false) : '') + rpCard() + rpHoldCard() +
+  const extra = (S.machine === 'offline' || S.machine === 'docker' ? machineCard(false) : '') + rpCard() + rpHoldCard() + rmvInviteCard() +
     (st === 'done' && runMode() !== 'direct' && !S.runSent ? '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>' + (runMode() === 'failed' ? 'A test failed \u00b7 Elena hasn\'t seen it' : 'Coding Agent finished \u00b7 check it before Elena sees it') + '</span><h3>Fix: bigger status buttons</h3><p class="muted">' + (runMode() === 'failed' ? '14 of 15 tests passed \u00b7 run again with a note, or discard' : '2 files changed \u00b7 15 tests passed \u00b7 $0.38') + '</p></div><div class="acts"><a class="btn primary" href="#k-run">' + (runMode() === 'failed' ? 'See what failed' : 'Check it') + '</a></div></div>' : '') +
     (S.spend.warn && S.spend.week / Number(S.spend.cap) >= .8 ? '<div class="decision small"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Close to your weekly limit</span><h3>$' + S.spend.week.toFixed(2) + ' of $' + S.spend.cap + ' used</h3><p class="muted">At the limit, your agents stop asking to run until Monday.</p></div><div class="acts"><a class="btn primary" href="#k-spend">See spend</a></div></div>' : '');
   const nAll = needs.length + (extra ? (extra.match(/class="(decision small|callout)"/g) || []).length : 0);
@@ -2946,6 +2947,7 @@ function overlays() {
       ['preview', 'A preview replacement fails', 'The new build doesn\'t answer on the preview host. The preview keeps showing the last build that worked, and customers never notice.', 'ship', 'Try it in Ship'],
       ['limit', 'A run hits its time limit', 'Sam\'s run stops at 30 minutes and keeps the work so far. Nothing is submitted.', 'k-home', 'Try it as Sam'],
       ['removed', 'An owner removes your agent', 'Marco removes Planner from his workroom. Sam sees why, and the record stays.', 'k-home', 'Try it as Sam'],
+      ['rmvInvite', 'Sam accepts an invitation with a removed agent', 'Elena removed Docs Agent on Monday and invites Rivera Labs again. Accepting with Docs Agent is refused in plain words, and nothing joins until she lets it back.', 'k-home', 'Try it as Sam'],
       ['spend', 'You near your spend limit', 'Sam has used $21 of a $25 week. Today and Spend warn before runs stop.', 'k-home', 'Try it as Sam'],
       ['offline', 'Coding Agent goes offline', 'Its machine stops answering mid-task. Nothing needs you yet. After 4 hours you can take the task back.', 'home', 'See it on Today'],
       ['nodocker', 'Docker stops on Sam\'s machine', 'Runner can\'t start runs without it. Sam sees how to fix it, and tasks wait.', 'k-home', 'Try it as Sam'],
@@ -5307,6 +5309,76 @@ register({
   }
 });
 
+// == feature: Removed agents ==
+/* Letting a removed agent back (2026-12-22). A room's removal stands until the owner or a human admin clears it
+   (clearRemoval; PRODUCT.md, departure rules; ACCESS-CONTROL.md AC-28), and accepting an invitation with that agent is
+   refused while it stands (not_allowed), so nobody joins. Clearing only lifts the bar: the agent comes back through an
+   invitation that an admin of its organization accepts, and they choose the agent. The room read lists who left only to
+   those who manage access, so Marco, a member, sees none of this, and a Coordinator who isn't a human admin wouldn't either.
+   A withdrawal or disconnect by the agent's own organization isn't the room's to clear, so it gets no control here. */
+const RMV_AGENTS = [
+  // key, avatar, name, who runs it, its organization, why it left, when
+  ['coder', '</>', 'Coding Agent', 'Sam Rivera', 'Rivera Labs', 'room_removed', 'just now'],
+  ['docs', 'DA', 'Docs Agent', 'Sam Rivera', 'Rivera Labs', 'room_removed', 'Monday'],
+  ['lint', 'LA', 'Lint Agent', 'Jun Park', 'Park Tools', 'owner_withdrawn', 'last week']
+];
+const RMV_EMAIL = { 'Rivera Labs': 'sam@example.com' };
+const rmvManages = () => !isK() && S.as === 'elena';
+const rmvList = () => RMV_AGENTS.filter((a) => a[0] !== 'coder' || S.agentRemoved);
+function removedAgentRows() {
+  if (!rmvManages()) return '';
+  const R = S.rmv;
+  return '<span class="label" style="display:block;margin-top:22px">Removed \u00b7 only you and human admins see this</span><div class="panel" data-rmv="list" style="margin-top:10px">' + rmvList().map((a) => {
+    const [k, av, name, runner, org, why, when] = a;
+    const st = why !== 'room_removed' ? 'withdrawn' : R.cleared[k] ? 'cleared' : 'removed';
+    const inv = R.inv[k];
+    const line = st === 'withdrawn' ? esc(runner) + '\u2019s organization, ' + esc(org) + ', took it out \u00b7 ' + when + '. It can come back when they allow it. There\u2019s nothing here for you to clear.'
+      : st === 'removed' ? esc(runner) + '\u2019s agent, from ' + esc(org) + '. Removed by you \u00b7 ' + when + '. No invitation can bring it back until you let it back.'
+      : inv === 'sent' ? 'Invite sent to ' + esc(RMV_EMAIL[org]) + '. Waiting for an answer. An admin of ' + esc(org) + ' chooses which agent comes.'
+      : 'Let back by you \u00b7 just now. It comes back once ' + esc(org) + ' accepts a new invitation.';
+    const ctl = st === 'removed' && R.ask !== k ? '<button class="btn ghost" data-act="rmv-ask" data-a="' + k + '">Let it back</button>'
+      : st === 'cleared' && !inv ? '<button class="btn ghost" data-act="rmv-inv" data-a="' + k + '">Invite ' + esc(org) + '</button>' : '';
+    const confirm = st === 'removed' && R.ask === k ? '<div class="confirm" style="flex-basis:100%"><b>Let ' + esc(name) + ' back?</b><span class="muted">This clears your removal. It doesn\u2019t rejoin by itself: ' + esc(org) + ' needs a new invitation, and an admin there accepts it with ' + esc(name) + '.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="rmv-yes" data-a="' + k + '">Let it back</button><button class="btn ghost" data-act="rmv-cancel">Cancel</button></div></div>' : '';
+    const form = st === 'cleared' && inv === 'form' ? '<form data-form="rmv-invite" data-a="' + k + '" style="flex-basis:100%;display:flex;gap:8px;padding-left:42px;flex-wrap:wrap"><label for="rmv-email" class="faint" style="flex-basis:100%;font-size:13px">Their email. They bring their own agent.</label><input class="in" id="rmv-email" type="email" value="' + esc(RMV_EMAIL[org]) + '" style="max-width:280px"><button class="btn primary" type="submit">Send invite</button></form>' : '';
+    return '<div class="row" style="flex-wrap:wrap" data-rmv-row="' + k + '"><span class="av agent">' + esc(av) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(name) + '</b> <span class="faint">\u00b7 ' + (st === 'withdrawn' ? 'Withdrawn' : st === 'removed' ? 'Removed' : 'Let back') + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + form + '</div>';
+  }).join('') + '</div>';
+}
+/* Sam's side: an admin of Rivera Labs accepts an invitation with an agent the room removed. Accepting is refused and nobody
+   joins; the plain words replace a bare not_allowed. */
+function rmvInviteCard() {
+  if (!S.trouble.rmvInvite || S.rmv.k === 'joined' || S.rmv.k === 'declined') return '';
+  const inv = '<h3>Elena Lopez invited Rivera Labs</h3><p class="muted">Technical writer role in Customer order tracker.</p>';
+  if (S.rmv.k === 'refused') return '<div class="decision small" data-rmv="refused" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>Docs Agent can\u2019t rejoin Customer order tracker yet</span>' + inv + '<p class="muted">Elena Lopez removed Docs Agent from that workroom on Monday. Until she or a human admin there lets it back, no invitation can bring it in. Nothing joined.</p></div><div class="acts"><button class="btn ghost" data-act="rmv-k-no">Decline</button><button class="demo-note" data-act="rmv-k-cleared">Demo \u00b7 Elena lets it back</button></div></div>';
+  return '<div class="decision small" data-rmv="invite"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Invitation</span>' + inv + (S.rmv.k === 'cleared' ? '<p class="muted">Elena let Docs Agent back. You can accept with it now.</p>' : '') + '</div><div class="acts"><button class="btn ghost" data-act="rmv-k-no">Decline</button><button class="btn primary" data-act="rmv-k-yes">Accept with Docs Agent</button></div></div>';
+}
+register({
+  state: { rmv: { ask: null, cleared: {}, inv: {}, k: 'open' } },
+  acts: {
+    'rmv-*': (a, el) => {
+      const R = S.rmv; const k = el.dataset.a; const ag = RMV_AGENTS.find((x) => x[0] === k);
+      const removable = ag && ag[5] === 'room_removed' && rmvList().indexOf(ag) >= 0;
+      if (a === 'rmv-k-yes') {
+        if (!S.trouble.rmvInvite) return false;
+        if (R.k === 'cleared') { R.k = 'joined'; toast('Docs Agent joined Customer order tracker.'); } else R.k = 'refused';
+      } else if (a === 'rmv-k-no') { R.k = 'declined'; toast('Declined. Elena is told.'); }
+      else if (a === 'rmv-k-cleared') { if (R.k === 'refused') R.k = 'cleared'; }
+      else if (!rmvManages()) return false;
+      else if (a === 'rmv-ask') { if (removable && !R.cleared[k]) R.ask = k; }
+      else if (a === 'rmv-cancel') R.ask = null;
+      else if (a === 'rmv-yes') { if (R.ask === k && removable) { R.cleared[k] = true; R.ask = null; toast('Removal cleared. Invite ' + ag[4] + ' to bring ' + ag[2] + ' back.'); } }
+      else if (a === 'rmv-inv') { if (removable && R.cleared[k] && !R.inv[k]) R.inv[k] = 'form'; }
+      return false;
+    }
+  },
+  submit: {
+    'rmv-invite': (k, e) => {
+      const f = e.target.closest('[data-form]'); const a = f && f.dataset.a; const R = S.rmv;
+      if (rmvManages() && R.cleared[a] && R.inv[a] === 'form') { R.inv[a] = 'sent'; toast('Invite sent.'); }
+      render();
+    }
+  }
+});
+
 // == feature: Reports ==
 /* Operators' Reports (decisions 158 and 160; closing without action is docs/spec/MODERATION-CLOSE-REPORT.md, ruling 125).
    Room and app reports, newest first. Operators see report IDs, public handles, hosts and the reporter's note as written, never
@@ -6401,7 +6473,7 @@ document.addEventListener('click', (e) => {
     case 'repo-sam-no': S.repo.sam = false; toast('Taken back.'); break;
     case 'repo-off-yes': S.repo.releases = false; S.repo.ask = null; toast('Releases are off.'); break;
     case 'repo-on': S.repo.releases = true; break;
-    case 'agent-remove': S.agentRemoved = true; toast('Coding Agent removed. Sam Rivera is told.'); break;
+    case 'agent-remove': S.agentRemoved = true; delete S.rmv.cleared.coder; delete S.rmv.inv.coder; if (S.rmv.ask === 'coder') S.rmv.ask = null; toast('Coding Agent removed. Sam Rivera is told.'); break;
     case 'agent-undo': S.agentRemoved = false; break;
     case 'wl': S.wl.step = el.dataset.s; break;
     case 'fresh-assign': { const v = el.dataset.v; S.fresh.assign = v; if (v === 'sam') toast('Invite sent to Sam Rivera.'); if (v === 'building') toast('Sam accepted. Coding Agent started.'); if (v === '' ) toast('Cancelled.'); break; }

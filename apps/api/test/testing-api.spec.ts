@@ -192,7 +192,8 @@ describe("filing a report", () => {
     expect((await report(r, t.id, passing(t.version, { criteria: "mine" }))).code).toBe("invalid_argument");
     expect((await report(r, t.id, passing(t.version, { reporter_id: r.owner.id }))).code).toBe("invalid_argument");
     expect((await report(r, t.id, passing(t.version, { overall: "blocked" }))).code).toBe("invalid_argument");
-    expect((await report(r, t.id, passing(t.version, { asset_ids: ["obj_x"] }))).code).toBe("invalid_argument");
+    // Slice T5: a file that isn't the reporter's evidence upload for this task (testing-evidence.spec.ts holds the rest).
+    expect((await report(r, t.id, passing(t.version, { asset_ids: ["obj_x"] }))).code).toBe("file_not_found");
     expect((await report(r, t.id, passing(t.version, { results: results("passed", "failed") }))).code).toBe("report_inconsistent");
     expect((await report(r, t.id, passing(t.version, { target: { kind: "commit", commit_sha: OTHER_SHA } }))).code).toBe("version_unknown");
     expect((await report(r, t.id, passing(t.version, { target: { kind: "commit", commit_sha: SHA, submission_no: 1 } }))).code).toBe("invalid_argument");

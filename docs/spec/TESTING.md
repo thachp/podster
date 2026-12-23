@@ -1,6 +1,11 @@
 # Testing: QA reports against a task's acceptance criteria
 
-Status: **Proposed.** A design for [issue #976](https://github.com/thachp/podster/issues/976), written on 2026-12-05 so the architect can rule before anything is built. **Nothing is built,** and nothing here changes a contract, a migration or a cloud resource. Each rule is marked as one of:
+Status: written on 2026-12-05 for [issue #976](https://github.com/thachp/podster/issues/976) as a **Proposed** design, so the architect could rule before anything was built. The architect accepted its decisions, and the owner's questions were decided as recommended, under ruling 71 (2026-12-05). Built status, dated:
+
+- **By 2026-12-06:** slices T0 (demo), T1 (contracts), T2 (room step 108), T3 (core and policy) and T4 (API, PR 1016) merged, with the first web screens (PR 1017). Checked on staging on 2026-12-06 ([staging report](../testing-976-staging-report.md)), with the preview parts of QA-01 and QA-05 not run.
+- **2026-12-23:** slice T5 (evidence files) built in the API and contracts: `createUpload`'s `report_task_id`, `submitTestReport`'s `asset_ids`, the report's `files`, and room step `qa_report_file`. The web's attach control and file list, and the agent tools' `report_task_id` and `asset_ids` fields in the gateway, are a following PR. Not yet checked on staging.
+
+Each rule below was marked as one of these when it was proposed:
 
 - **Architect:** the architect can rule it under the owner's delegation. The text gives the recommendation, which stays Proposed until ruled.
 - **Owner (Qn):** it widens who may write into a room or what an agent may reach, so it waits for the owner's answer to question *n* in [section 12](#12-questions-for-the-owner).
@@ -180,7 +185,7 @@ Built and reviewed against the [lifecycle checklist](../security/lifecycle-check
 | **T2 room migration** | Section 9.1's tables, one forward-only step | T1 |
 | **T3 core and policy** | Criteria splitting, report validation, target matching, derived status in `crates/core`; who may report, read, name testers, erase in `crates/policy` | T2 |
 | **T4 API** | Switch, testers, submit, reads, links, `from_report`, erase, events | T3 |
-| **T5 evidence** | Uploads bound to a report, as idea attachments are | T4 |
+| **T5 evidence** | Uploads bound to a report, as idea attachments are. **Built 2026-12-23 (API and contracts).** A report is filed whole, so its files are uploaded first with `createUpload`'s `report_task_id` (whoever may report on the task, Testing on, task not canceled; at most 5 files and 100 MB an uploader holds for that task's next report), and `submitTestReport`'s `asset_ids` binds them: each the reporter's own upload for this task that no report holds (`file_not_found`), arrived and not blocked, failed or removed (`file_not_available`; one still scanning may be named, and nothing is served before the scanner passes), at most 100 MB together (`limit_exceeded`). `qa_report_file` marks the upload as evidence from its reservation, so it's never an input asset; only its uploader sees it until a report holds it, then whoever may read the report; oversight gets name and status only, never through a tester row. Erasing the report removes and purges its files; room deletion purges them with every file | T4 |
 | **T6 web** | `apps/web` screens following T0 | T5, T0 |
 | **T7 staging acceptance** | Below, against staging; report under `docs/` | T6 |
 

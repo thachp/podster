@@ -88,7 +88,14 @@ pub(super) fn read_overseen(
         return Err(ApiError::not_allowed());
     };
     let row = file_row(sql, id)?;
-    match view_of(sql, &view.caller, &row)?.for_oversight() {
+    // A test report's evidence file, through oversight, is read without the agent's tester rows (TESTING.md 9.5).
+    let seen = match super::testing::evidence_of_file(sql, id)? {
+        Some((task_id, report)) => {
+            super::testing::file_view(sql, &view.caller, &row, &task_id, report.is_some(), true)?
+        }
+        None => view_of(sql, &view.caller, &row)?,
+    };
+    match seen.for_oversight() {
         FileView::Hidden => Err(file_not_found()),
         FileView::NameAndStatus | FileView::Full => {
             Ok(json!({ "id": row["id"], "name": row["name"], "state": row["state"] }))

@@ -15,28 +15,36 @@
 //! - **A named tester** reads that task, narrowly ([`tester_task_read`]): the task, its submissions' numbers and commits,
 //!   and its testing summary; never its thread, files, history or any other task.
 //! - **Leaving** the room deletes the leaver's tester rows in the departure's transaction ([`on_departure`]).
-//! - **Erasing** empties the report's text, its item notes and its evidence, and scrubs them from every kept answer, in
-//!   one transaction; its results, target, reporter and links stay.
+//! - **Erasing** empties the report's text, its item notes and its evidence, removes its files as the upload policy
+//!   removes and purges any, and scrubs them from every kept answer, in one transaction; its results, target, reporter and
+//!   links stay.
+//! - **Evidence files** (slice T5) are the room's ordinary uploads, through the same reservation, quota, scan and download
+//!   path as every other. A report is filed whole, so its files come first: `createUpload` with `report_task_id` marks the
+//!   upload as evidence for a report on that task from its reservation (`qa_report_file`), and `submitTestReport`'s
+//!   `asset_ids` binds them to the report. Until then only the uploader sees one; after, whoever may read the report.
+//!   Never an input asset, never linked to a task.
 use super::*;
 use podster_core::testing::{
-    check_report_limits, check_report_link, check_test_report, check_testers, criteria_sha256,
-    current_target, derived_status, is_report_id, match_target, ItemInput, KnownRelease,
-    MatchedTarget, Overall, RecordedReport, ReleaseKind, ReportCounts, ReportFacts, ReportInput,
-    TargetInput, TargetKind, TaskVersions, TestingError, TestingStatus, ID_PREFIX,
+    check_evidence_files, check_evidence_room, check_report_limits, check_report_link,
+    check_test_report, check_testers, criteria_sha256, current_target, derived_status,
+    is_report_id, match_target, EvidenceFile, ItemInput, KnownRelease, MatchedTarget, Overall,
+    RecordedReport, ReleaseKind, ReportCounts, ReportFacts, ReportInput, TargetInput, TargetKind,
+    TaskVersions, TestingError, TestingStatus, ID_PREFIX,
 };
 use podster_core::CoreError;
 use podster_policy::testing::{
-    authorize_report, authorize_set_testers, by_assignee, may_be_tester, may_erase, may_link,
-    may_name_preview, may_read_reports, may_see_report_notice, may_switch_testing,
-    TASK_TESTERS_CHANGED, TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED,
-    TEST_REPORT_SUBMITTED,
+    authorize_evidence_upload, authorize_report, authorize_set_testers, by_assignee,
+    evidence_file_view, may_be_tester, may_erase, may_link, may_name_preview, may_read_reports,
+    may_see_report_notice, may_switch_testing, EvidenceFacts, TASK_TESTERS_CHANGED,
+    TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED, TEST_REPORT_SUBMITTED,
 };
 
-/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence and link names a
+/// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence, evidence file and link names a
 /// report, and a report, a link and a tester name a task, so they go before the reports, and the reports before the
 /// tasks. The switch names who last changed it, by ID.
 pub(super) const ERASED: &[&str] = &[
     "qa_report_task",
+    "qa_report_file",
     "qa_report_evidence",
     "qa_report_item",
     "qa_report",
@@ -70,6 +78,9 @@ fn refused(error: TestingError) -> ApiError {
         TestingError::VersionNotViewable => ApiError::api(403, "version_not_viewable"),
         TestingError::Inconsistent => ApiError::api(422, "report_inconsistent"),
         TestingError::Limit => ApiError::api(429, "report_limit"),
+        TestingError::FileNotFound => super::downloads::file_not_found(),
+        TestingError::FileNotAvailable => ApiError::api(409, "file_not_available"),
+        TestingError::FilesFull => ApiError::limit_exceeded(),
     }
 }
 
@@ -506,7 +517,7 @@ pub(super) fn report_json(
             "kind": row["target_kind"], "release_id": row["release_id"], "build_id": row["build_id"],
             "commit_sha": row["commit_sha"], "commit_match": row["commit_match"], "submission_no": row["submission_no"],
         },
-        "notes": row["notes"], "links": links, "files": [], "linked_tasks": linked,
+        "notes": row["notes"], "links": links, "files": report_files(sql, &who.caller, id)?, "linked_tasks": linked,
         "from": reporter, "external": reporter_org.as_deref() != Some(who.org.as_str()),
         "created_at": row["created_at"], "erased": !row["erased_at"].is_null(),
     }))
@@ -911,7 +922,8 @@ const SUBMIT_KEYS: [&str; 10] = [
 ];
 
 /// `submitTestReport` (sections 3 to 5): who, then core's shape in the contract's order (`testing_off`, the version, a
-/// canceled task, each field, `report_inconsistent`), then the target, then `report_limit`, counted here in the transaction.
+/// canceled task, each field, `report_inconsistent`), then the target, then the evidence files (`file_not_found`,
+/// `file_not_available`, `limit_exceeded`), then `report_limit`, counted here in the transaction.
 /// It moves no task state. `test_report.submitted` reaches the task's requester, assignee and reviewer, the reporter aside.
 pub(super) fn handle_submit(
     sql: &SqlStorage,
@@ -948,6 +960,16 @@ pub(super) fn handle_submit(
         may_name_preview(caller, may_view_previews(sql, caller)?),
     )
     .map_err(refused)?;
+    let evidence_rows = checked
+        .asset_ids
+        .iter()
+        .map(|id| evidence_row(sql, id))
+        .collect::<R<Vec<_>>>()?;
+    let evidence: Vec<Option<EvidenceFile<'_>>> = evidence_rows
+        .iter()
+        .map(|row| row.as_ref().map(evidence_file))
+        .collect();
+    check_evidence_files(&caller.id, task_id, &evidence).map_err(refused)?;
     let count = |query: &str, values: Vec<V>| -> R<i64> {
         Ok(rows(sql, query, values)?
             .first()
@@ -997,6 +1019,24 @@ pub(super) fn handle_submit(
                 i64::try_from(at + 1).unwrap_or_default().into(),
                 link.as_str().into(),
             ],
+        )?;
+    }
+    for (at, object) in checked.asset_ids.iter().enumerate() {
+        exec(
+            sql,
+            "INSERT INTO qa_report_evidence (report_id, seq, asset_id, link) VALUES (?, ?, ?, NULL)",
+            vec![
+                id.as_str().into(),
+                i64::try_from(checked.links.len() + at + 1)
+                    .unwrap_or_default()
+                    .into(),
+                object.as_str().into(),
+            ],
+        )?;
+        exec(
+            sql,
+            "UPDATE qa_report_file SET report_id = ? WHERE asset_id = ? AND report_id IS NULL",
+            vec![id.as_str().into(), object.as_str().into()],
         )?;
     }
     let mut parties = vec![task.requester.clone(), task.reviewer.clone()];
@@ -1176,8 +1216,8 @@ pub(super) fn link_follow_up(
 }
 
 /// `eraseTestReport` (section 9.5): people only, the reporter, the room's owner or a human admin. Nulls the report's notes,
-/// tool label and run link and every item's note, deletes its evidence (slice T5 purges files with it; today a report
-/// holds only links), and scrubs all of that from every kept answer, in this transaction. Its results, target, reporter and
+/// tool label and run link and every item's note, deletes its evidence, removes each of its files as the upload policy
+/// removes one (bytes purged, name emptied), and scrubs all of that from every kept answer, in this transaction. Its results, target, reporter and
 /// links to tasks stay. Allowed while Testing is off; erasing an erased report changes nothing.
 pub(super) fn handle_erase(
     sql: &SqlStorage,
@@ -1202,6 +1242,7 @@ pub(super) fn handle_erase(
             "UPDATE qa_report_item SET note = NULL WHERE report_id = ?",
             vec![report_id.into()],
         )?;
+        take_off_files(sql, caller, report_id, now)?;
         exec(
             sql,
             "DELETE FROM qa_report_evidence WHERE report_id = ?",
@@ -1259,6 +1300,247 @@ fn scrub_kept_answers(sql: &SqlStorage, report_id: &str) -> R<()> {
                 row["key"].clone().as_str().unwrap_or_default().into(),
             ],
         )?;
+    }
+    Ok(())
+}
+
+// ---------- Evidence files (TESTING.md sections 4 and 9.5; slice T5) ----------
+//
+// A report's files are the room's ordinary uploads, through the same reservation, quota, scan and download path as every
+// other, started by `createUpload` with `report_task_id`. `qa_report_file` names each one as evidence for a report on
+// that task from the moment its reservation is made, and its row stays while the room lives, so the file is always
+// known as evidence: never listed as an input asset, never linked to a task, seen only by its uploader until a report
+// holds it, then by whoever may read that report. As an idea's files are (`ideas`, slice I5).
+
+/// `report_task_id` from a `createUpload` body, if the upload is evidence for a report. Anything but a string is refused.
+pub(super) fn upload_report_task(body: &Value) -> R<Option<String>> {
+    match body.get("report_task_id") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(id)) => Ok(Some(id.clone())),
+        Some(_) => Err(ApiError::invalid_argument()),
+    }
+}
+
+/// The task a file is evidence for a report on, and the report holding it, if it's a report's evidence file.
+pub(super) fn evidence_of_file(
+    sql: &SqlStorage,
+    object: &str,
+) -> R<Option<(String, Option<String>)>> {
+    Ok(rows(
+        sql,
+        "SELECT task_id, report_id FROM qa_report_file WHERE asset_id = ?",
+        vec![object.into()],
+    )?
+    .first()
+    .and_then(|row| text(&row["task_id"]).map(|task| (task, text(&row["report_id"])))))
+}
+
+/// Whether the caller may upload, or go on uploading, evidence for a report on this task: whoever may report on it now
+/// (`authorize_evidence_upload`). `starting` is `createUpload`, which also needs Testing on (`testing_off`, after who is
+/// asking) and the task not canceled, as a report does. Every attempt asks who again, so someone who may no longer report
+/// can't finish an upload.
+pub(super) fn may_upload_evidence(
+    sql: &SqlStorage,
+    caller: &Caller,
+    task_id: &str,
+    starting: bool,
+) -> R<()> {
+    let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
+    let named = is_named_tester(sql, caller, task_id)?;
+    ApiError::from_verdict(authorize_evidence_upload(caller, &task, named))?;
+    if starting {
+        if !enabled(sql)? {
+            return Err(refused(TestingError::Off));
+        }
+        if task.status == TaskStatus::Canceled {
+            return Err(refused(TestingError::InvalidTransition));
+        }
+    }
+    Ok(())
+}
+
+/// Refuses an evidence upload that would take what the uploader holds for a report on this task, and no report holds
+/// yet, past 5 files or 100 MB. Files still arriving count until their grant ends; removed, blocked and failed ones don't.
+pub(super) fn require_room_for_evidence(
+    sql: &SqlStorage,
+    uploader: &str,
+    task_id: &str,
+    size: u64,
+    now: i64,
+) -> R<()> {
+    let held = rows(
+        sql,
+        "SELECT count(*) AS n, COALESCE(SUM(o.size), 0) AS bytes FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
+           WHERE f.task_id = ? AND f.report_id IS NULL AND o.uploaded_by = ?
+             AND o.state NOT IN ('removed', 'blocked', 'failed') AND (o.state <> 'uploading' OR o.upload_expires_at > ?)",
+        vec![task_id.into(), uploader.into(), now.into()],
+    )?;
+    let row = held.first();
+    let count = row.map_or(0, |r| int(&r["n"])).max(0) as usize;
+    let bytes = row.map_or(0, |r| int(&r["bytes"])).max(0) as u64;
+    check_evidence_room(count, bytes, size).map_err(refused)
+}
+
+/// Records the new upload as evidence for a report on the task, in `createUpload`'s transaction.
+pub(super) fn record_evidence_upload(sql: &SqlStorage, task_id: &str, object: &str) -> R<()> {
+    exec(
+        sql,
+        "INSERT INTO qa_report_file (asset_id, task_id, report_id) VALUES (?, ?, NULL)",
+        vec![object.into(), task_id.into()],
+    )
+}
+
+/// One file a report names, as the room holds it: `None` for an unknown file or one never uploaded for a report.
+fn evidence_row(sql: &SqlStorage, object: &str) -> R<Option<Value>> {
+    Ok(rows(
+        sql,
+        "SELECT o.uploaded_by, o.state, o.size, f.task_id, f.report_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
+           WHERE f.asset_id = ?",
+        vec![object.into()],
+    )?
+    .into_iter()
+    .next())
+}
+
+/// A row from [`evidence_row`] as core reads it. An unknown state reads as `Failed`, which nothing accepts.
+fn evidence_file(row: &Value) -> EvidenceFile<'_> {
+    EvidenceFile {
+        uploaded_by: row["uploaded_by"].as_str().unwrap_or_default(),
+        task_id: row["task_id"].as_str().unwrap_or_default(),
+        bound: !row["report_id"].is_null(),
+        state: row["state"]
+            .as_str()
+            .and_then(podster_core::files::ObjectState::from_name)
+            .unwrap_or(podster_core::files::ObjectState::Failed),
+        size: int(&row["size"]).max(0) as u64,
+    }
+}
+
+/// How much of an evidence file the caller gets (`evidence_file_view`): once a report holds it, whoever may read that
+/// report now; before, its uploader alone. `oversight` is an organization admin's read-only oversight of its agent,
+/// which never reads through a tester row; its route narrows what this gives to name and status. `row` needs the file's
+/// `uploaded_by`.
+pub(super) fn file_view(
+    sql: &SqlStorage,
+    caller: &Caller,
+    row: &Value,
+    task_id: &str,
+    bound: bool,
+    oversight: bool,
+) -> R<podster_policy::files::FileView> {
+    let Some(task) = load_task(sql, task_id)? else {
+        return Ok(podster_policy::files::FileView::Hidden);
+    };
+    let named_tester = !oversight && is_named_tester(sql, caller, task_id)?;
+    Ok(evidence_file_view(
+        caller,
+        &task,
+        EvidenceFacts {
+            uploaded_by: row["uploaded_by"].as_str().unwrap_or_default(),
+            bound,
+            named_tester,
+            oversight,
+        },
+    ))
+}
+
+/// A report's files that weren't removed, in the order it named them, each as `getFile` shows it to this reader.
+fn report_files(sql: &SqlStorage, caller: &Caller, report_id: &str) -> R<Value> {
+    let found = rows(
+        sql,
+        "SELECT o.id, o.name, o.size, o.sha256, o.media_type, o.state, o.object_key, o.uploaded_by, o.for_task, o.removed_at, o.removed_by
+           FROM qa_report_evidence e JOIN stored_object o ON o.id = e.asset_id
+           WHERE e.report_id = ? AND e.asset_id IS NOT NULL AND o.state <> 'removed' ORDER BY e.seq",
+        vec![report_id.into()],
+    )?;
+    let mut shown = Vec::new();
+    for row in &found {
+        if let Some(file) = super::downloads::file_json(sql, caller, row)? {
+            shown.push(file);
+        }
+    }
+    Ok(json!(shown))
+}
+
+/// A report's files as an organization admin's oversight of its agent gets them (decision 58): name and status only, and
+/// no way to the bytes, each only where the agent sees the task, never through a tester row.
+pub(super) fn overseen_files(sql: &SqlStorage, caller: &Caller, report_id: &str) -> R<Value> {
+    let found = rows(
+        sql,
+        "SELECT o.id, o.name, o.state, o.uploaded_by, f.task_id, f.report_id
+           FROM qa_report_evidence e JOIN stored_object o ON o.id = e.asset_id JOIN qa_report_file f ON f.asset_id = o.id
+           WHERE e.report_id = ? AND e.asset_id IS NOT NULL AND o.state <> 'removed' ORDER BY e.seq",
+        vec![report_id.into()],
+    )?;
+    let mut shown = Vec::new();
+    for row in &found {
+        let task_id = row["task_id"].as_str().unwrap_or_default();
+        let view = file_view(sql, caller, row, task_id, !row["report_id"].is_null(), true)?;
+        if view.for_oversight() != podster_policy::files::FileView::Hidden {
+            shown.push(json!({ "id": row["id"], "name": row["name"], "state": row["state"] }));
+        }
+    }
+    Ok(json!(shown))
+}
+
+/// Empties a file's name from the `createUpload` answer kept for a replay, which names it at `$.id`.
+fn scrub_upload_answer(sql: &SqlStorage, object: &str) -> R<()> {
+    exec(
+        sql,
+        "UPDATE idempotency SET response_json = json_set(response_json, '$.name', '')
+           WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ?",
+        vec![object.into()],
+    )
+}
+
+/// Forgets the evidence files whose upload never finished and was dropped (`objects::drop_upload`,
+/// `objects::drop_uploads_of`, `removal::drop_abandoned`): no `stored_object` row is left, so there's no file to mark as
+/// evidence. Each such row goes, and the dropped upload's name is scrubbed from its kept answer, in the dropping
+/// transaction. A report only ever holds a file that arrived, so none of these is a report's.
+pub(super) fn forget_dropped_files(sql: &SqlStorage) -> R<()> {
+    let gone = rows(
+        sql,
+        "SELECT asset_id FROM qa_report_file f WHERE NOT EXISTS (SELECT 1 FROM stored_object o WHERE o.id = f.asset_id)",
+        vec![],
+    )?;
+    for row in &gone {
+        let object = row["asset_id"].as_str().unwrap_or_default();
+        scrub_upload_answer(sql, object)?;
+        exec(
+            sql,
+            "DELETE FROM qa_report_file WHERE asset_id = ?",
+            vec![object.into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// Removes every file an erased report holds, in the erasure's transaction: each one's bytes removed and purged as the
+/// upload policy purges, its name emptied, and its name scrubbed from the `createUpload` answer kept for a replay. The
+/// row naming it as the report's stays, so it's never read as an input asset.
+fn take_off_files(sql: &SqlStorage, caller: &Caller, report_id: &str, now: i64) -> R<()> {
+    let found = rows(
+        sql,
+        "SELECT f.asset_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id WHERE f.report_id = ?",
+        vec![report_id.into()],
+    )?;
+    for row in &found {
+        let object = row["asset_id"].as_str().unwrap_or_default();
+        super::removal::remove(
+            sql,
+            &super::removal::Remover {
+                id: &caller.id,
+                kind: kind_name(caller),
+            },
+            object,
+            now,
+        )?;
+        exec(
+            sql,
+            "UPDATE stored_object SET name = '' WHERE id = ?",
+            vec![object.into()],
+        )?;
+        scrub_upload_answer(sql, object)?;
     }
     Ok(())
 }

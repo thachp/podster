@@ -15,8 +15,8 @@
 //!
 //! Nothing here writes or logs.
 use super::testing::{
-    page_limit, person_only, readable_task, report_json, report_not_found, report_row, summary,
-    summary_json,
+    overseen_files, page_limit, person_only, readable_task, report_json, report_not_found,
+    report_row, summary, summary_json,
 };
 use super::*;
 use podster_core::testing::{current_target, CurrentTarget, ReleaseKind, TestingStatus};
@@ -56,7 +56,7 @@ pub(super) fn overseen_task_reports(
     let reports = found
         .iter()
         .take(shown)
-        .map(|row| report_json(sql, view, &task, row))
+        .map(|row| overseen_report_json(sql, view, &task, row))
         .collect::<R<Vec<_>>>()?;
     let mut answer = json!({ "status": summary(sql, &task)?, "reports": reports });
     if found.len() > shown {
@@ -76,7 +76,20 @@ pub(super) fn overseen_report(
     report_id: &str,
 ) -> R<Value> {
     let task = overseen_task(sql, view, task_id).map_err(|_| report_not_found())?;
-    report_json(sql, view, &task, &report_row(sql, task_id, report_id)?)
+    overseen_report_json(sql, view, &task, &report_row(sql, task_id, report_id)?)
+}
+
+/// A report as oversight reads it: as `report_json` shapes it, its evidence files narrowed to name and status with no way
+/// to the bytes (decision 58; slice T5).
+fn overseen_report_json(
+    sql: &SqlStorage,
+    view: &Participant,
+    task: &Task,
+    row: &Value,
+) -> R<Value> {
+    let mut answer = report_json(sql, view, task, row)?;
+    answer["files"] = overseen_files(sql, &view.caller, row["id"].as_str().unwrap_or_default())?;
+    Ok(answer)
 }
 
 /// `listNamedTesterTasks`: the tasks the caller is named tester on with no report yet, newest naming first, each with its

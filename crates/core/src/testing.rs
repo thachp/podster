@@ -28,8 +28,13 @@ pub const MAX_TOOL_CHARS: usize = 64;
 pub const MAX_LINK_BYTES: usize = 2_048;
 /// Evidence links a report may carry.
 pub const MAX_LINKS: usize = 10;
-/// Evidence files a report may carry (slice T5 binds them).
+/// Evidence files a report may carry (slice T5).
 pub const MAX_FILES: usize = 5;
+/// A report's evidence files together, in bytes (section 4: at most 100 MB together). The same figure bounds the files one
+/// reporter holds for a task's next report before filing it.
+pub const MAX_FILE_BYTES: u64 = 100_000_000;
+/// The longest file ID a report may name.
+const MAX_FILE_ID_BYTES: usize = 128;
 /// Tasks linked to one report, bugs and follow-ups together (section 7).
 pub const MAX_LINKED_TASKS: usize = 10;
 /// Reports one reporter files on one task in a UTC day.
@@ -61,6 +66,14 @@ pub enum TestingError {
     Inconsistent,
     /// `report_limit`: the reporter's day on this task, the task's or the room's reports are used.
     Limit,
+    /// `file_not_found`: a file named as evidence isn't one the reporter uploaded for a report on this task, or another
+    /// report already holds it (slice T5). An unknown file and someone else's answer alike.
+    FileNotFound,
+    /// `file_not_available`: an evidence file's bytes haven't all arrived, or its scan ended blocked or failed, or it was
+    /// removed, so nobody could ever have it.
+    FileNotAvailable,
+    /// `limit_exceeded`: another evidence file would take the reporter past [`MAX_FILES`] or [`MAX_FILE_BYTES`].
+    FilesFull,
 }
 
 macro_rules! named {
@@ -228,7 +241,8 @@ pub struct ReportInput {
     pub run_link: Option<String>,
     pub notes: Option<String>,
     pub links: Vec<String>,
-    /// Slice T5 binds evidence files; until then any is `invalid_argument`.
+    /// Evidence files (slice T5): uploads the reporter made for a report on this task, at most [`MAX_FILES`], each once.
+    /// Which files they are is [`check_evidence_files`]'s, against the room's rows.
     pub asset_ids: Vec<String>,
 }
 
@@ -252,6 +266,7 @@ pub struct CheckedReport {
     pub run_link: Option<String>,
     pub notes: Option<String>,
     pub links: Vec<String>,
+    pub asset_ids: Vec<String>,
 }
 
 /// An HTTPS link kept as text: `https://`, something after it, at most [`MAX_LINK_BYTES`], no whitespace or control
@@ -337,7 +352,18 @@ pub fn check_test_report(
     if input.links.len() > MAX_LINKS || !input.links.iter().all(|l| is_link(l)) {
         return Err(TestingError::InvalidArgument("links"));
     }
-    if !input.asset_ids.is_empty() {
+    let distinct = input
+        .asset_ids
+        .iter()
+        .enumerate()
+        .all(|(at, id)| !input.asset_ids.iter().take(at).any(|seen| seen == id));
+    if input.asset_ids.len() > MAX_FILES
+        || !distinct
+        || input
+            .asset_ids
+            .iter()
+            .any(|id| id.is_empty() || id.len() > MAX_FILE_ID_BYTES)
+    {
         return Err(TestingError::InvalidArgument("asset_ids"));
     }
     if overall == Overall::Blocked && notes.is_none() {
@@ -355,7 +381,59 @@ pub fn check_test_report(
         run_link,
         notes,
         links: input.links.clone(),
+        asset_ids: input.asset_ids.clone(),
     })
+}
+
+/// One file a report names as evidence, as the room holds it (slice T5). `None` in [`check_evidence_files`] is a file the
+/// room doesn't know, or one that was never uploaded for a report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EvidenceFile<'a> {
+    /// Who uploaded it.
+    pub uploaded_by: &'a str,
+    /// The task it was uploaded for a report on.
+    pub task_id: &'a str,
+    /// Whether a report already holds it. A file is evidence for one report only.
+    pub bound: bool,
+    pub state: crate::files::ObjectState,
+    pub size: u64,
+}
+
+/// Whether one more evidence file of `size` bytes fits beside the `held` files of `held_bytes` the reporter already holds
+/// for a report on this task (files still arriving count until their grant ends; removed, blocked and failed ones don't).
+pub fn check_evidence_room(held: usize, held_bytes: u64, size: u64) -> Result<(), TestingError> {
+    if held >= MAX_FILES || held_bytes.saturating_add(size) > MAX_FILE_BYTES {
+        return Err(TestingError::FilesFull);
+    }
+    Ok(())
+}
+
+/// Checks the files a report names, in order, as the room holds them: each one the reporter uploaded for a report on this
+/// task and no report holds yet (`file_not_found`), each arrived and still able to be served once its scan passes
+/// (`file_not_available`: a file still scanning may be named, and is never served before the scanner passes), and all of
+/// them at most [`MAX_FILE_BYTES`] together (`limit_exceeded`).
+pub fn check_evidence_files(
+    reporter: &str,
+    task_id: &str,
+    files: &[Option<EvidenceFile<'_>>],
+) -> Result<(), TestingError> {
+    let mut total: u64 = 0;
+    for file in files {
+        let Some(file) = file else {
+            return Err(TestingError::FileNotFound);
+        };
+        if file.uploaded_by != reporter || file.task_id != task_id || file.bound {
+            return Err(TestingError::FileNotFound);
+        }
+        if !crate::asset_links::linkable_state(file.state) {
+            return Err(TestingError::FileNotAvailable);
+        }
+        total = total.saturating_add(file.size);
+    }
+    if total > MAX_FILE_BYTES {
+        return Err(TestingError::FilesFull);
+    }
+    Ok(())
 }
 
 /// How many reports there are now, counted in the room's transaction.

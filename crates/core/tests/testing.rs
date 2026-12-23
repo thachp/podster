@@ -345,11 +345,23 @@ fn a_tool_and_a_run_link_belong_to_an_automated_report_and_links_are_https_text(
         MAX_LINKS
     );
     let mut files = input();
-    files.asset_ids = vec!["ast_1".into()];
+    files.asset_ids = vec!["obj_1".into(), "obj_2".into()];
     assert_eq!(
-        check_test_report(&facts(TWO), &files),
-        Err(TestingError::InvalidArgument("asset_ids"))
+        check_test_report(&facts(TWO), &files).unwrap().asset_ids,
+        vec!["obj_1".to_string(), "obj_2".to_string()]
     );
+    for bad in [
+        vec!["obj_1".to_string(), "obj_1".to_string()],
+        vec![String::new()],
+        vec!["x".repeat(129)],
+        (0..=MAX_FILES).map(|i| format!("obj_{i}")).collect(),
+    ] {
+        files.asset_ids = bad;
+        assert_eq!(
+            check_test_report(&facts(TWO), &files),
+            Err(TestingError::InvalidArgument("asset_ids"))
+        );
+    }
     let mut method = input();
     method.method = "exploratory".into();
     assert_eq!(
@@ -851,4 +863,88 @@ fn names_codes_and_ids_are_fixed() {
     ] {
         assert!(!is_report_id(&bad), "{bad}");
     }
+}
+
+#[test]
+fn evidence_files_are_the_reporters_own_for_this_task_unbound_arrived_and_within_the_limits() {
+    use podster_core::files::ObjectState;
+    let file = |state| EvidenceFile {
+        uploaded_by: "per_a",
+        task_id: "tsk_1",
+        bound: false,
+        state,
+        size: 10,
+    };
+    let ok = file(ObjectState::Ready);
+    assert_eq!(
+        check_evidence_files(
+            "per_a",
+            "tsk_1",
+            &[Some(ok), Some(file(ObjectState::Scanning))]
+        ),
+        Ok(())
+    );
+    assert_eq!(check_evidence_files("per_a", "tsk_1", &[]), Ok(()));
+    for not_found in [
+        None,
+        Some(EvidenceFile {
+            uploaded_by: "per_b",
+            ..ok
+        }),
+        Some(EvidenceFile {
+            task_id: "tsk_2",
+            ..ok
+        }),
+        Some(EvidenceFile { bound: true, ..ok }),
+    ] {
+        assert_eq!(
+            check_evidence_files("per_a", "tsk_1", &[Some(ok), not_found]),
+            Err(TestingError::FileNotFound)
+        );
+    }
+    for state in [
+        ObjectState::Uploading,
+        ObjectState::Blocked,
+        ObjectState::Failed,
+        ObjectState::Removed,
+    ] {
+        assert_eq!(
+            check_evidence_files("per_a", "tsk_1", &[Some(file(state))]),
+            Err(TestingError::FileNotAvailable)
+        );
+    }
+    let big = EvidenceFile {
+        size: MAX_FILE_BYTES / 2 + 1,
+        ..ok
+    };
+    assert_eq!(
+        check_evidence_files("per_a", "tsk_1", &[Some(big), Some(big)]),
+        Err(TestingError::FilesFull)
+    );
+    assert_eq!(
+        check_evidence_files(
+            "per_a",
+            "tsk_1",
+            &[Some(EvidenceFile {
+                size: MAX_FILE_BYTES,
+                ..ok
+            })]
+        ),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_reporter_holds_at_most_five_evidence_files_and_100_mb_for_a_task_before_filing() {
+    assert_eq!(check_evidence_room(0, 0, MAX_FILE_BYTES), Ok(()));
+    assert_eq!(check_evidence_room(MAX_FILES - 1, 0, 1), Ok(()));
+    assert_eq!(
+        check_evidence_room(MAX_FILES, 0, 1),
+        Err(TestingError::FilesFull)
+    );
+    assert_eq!(
+        check_evidence_room(1, MAX_FILE_BYTES - 1, 2),
+        Err(TestingError::FilesFull)
+    );
+    assert_eq!(check_evidence_room(1, MAX_FILE_BYTES - 2, 2), Ok(()));
 }

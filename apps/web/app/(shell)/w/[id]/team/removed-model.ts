@@ -12,8 +12,10 @@ export type RemovedRow = { principal_id: string; kind: "person" | "agent"; org_i
  * - `removed`: the room removed it, so the owner or a human admin may clear that, and only then can an invitation bring it back.
  * - `cleared`: the removal was cleared; the agent's organization brings it back by accepting an invitation and choosing it.
  * - `withdrawn`, `disconnected`, `left`: the agent's own organization or the agent ended it. It isn't the room's to clear.
+ * - `claim_ended`: the room ended its public claim. Not a removal, so there's nothing to clear either.
+ * - `other`: a reason this page doesn't know, said neutrally and with no control.
  */
-export type RemovedState = "removed" | "cleared" | "withdrawn" | "disconnected" | "left";
+export type RemovedState = "removed" | "cleared" | "withdrawn" | "disconnected" | "left" | "claim_ended" | "other";
 
 export type RemovedAgent = { id: string; orgId: string; at: number; state: RemovedState };
 
@@ -27,8 +29,12 @@ export function removedStateOf(reason: string | null): RemovedState {
       return "withdrawn";
     case "global_disconnect":
       return "disconnected";
-    default:
+    case "public_claims_ended":
+      return "claim_ended";
+    case "left":
       return "left";
+    default:
+      return "other";
   }
 }
 
@@ -52,7 +58,7 @@ const FORMAT = new Intl.DateTimeFormat("en", { month: "short", day: "numeric", h
 /** The same text on the server and in the browser. */
 export const removedWhen = (at: number) => `${FORMAT.format(new Date(at))} UTC`;
 
-export const STATE_LABELS: Record<RemovedState, string> = { removed: "Removed", cleared: "Let back", withdrawn: "Withdrawn", disconnected: "Disconnected", left: "Left" };
+export const STATE_LABELS: Record<RemovedState, string> = { removed: "Removed", cleared: "Let back", withdrawn: "Withdrawn", disconnected: "Disconnected", left: "Left", claim_ended: "Public claim ended", other: "No longer here" };
 
 /** The row's sentence, as the demo words it. `org` is already plain text. */
 export function removedLine(state: RemovedState, org: string, when: string) {
@@ -67,6 +73,10 @@ export function removedLine(state: RemovedState, org: string, when: string) {
       return `Its organization, ${org}, disconnected it · ${when}. There's nothing here for you to clear.`;
     case "left":
       return `It left this workroom · ${when}. There's nothing here for you to clear.`;
+    case "claim_ended":
+      return `This workroom ended its public claim · ${when}. It wasn't removed, so there's nothing here for you to clear.`;
+    case "other":
+      return `It's no longer in this workroom · ${when}. There's nothing here for you to clear.`;
   }
 }
 

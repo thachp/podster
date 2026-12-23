@@ -32,13 +32,14 @@ function explain(code: string, bound: boolean) {
 /**
  * An accept refused with `not_allowed`, as the demo's grey card says it (apps/demo, `// == feature: Removed agents ==`; the
  * architect's ruling of 2026-12-22). The code has several causes, one of them a room's removal that stands until its owner
- * or an admin clears it, so this says what may have happened, never that it did. Only names already on the page.
+ * or an admin clears it, and another an agent disconnected after the page loaded, so this says what may have happened,
+ * never that it did. Only names already on the page.
  */
 export function refusedJoin(agentNames: string[], roomName: string | null, inviterName: string | null) {
   const who = agentNames.length === 1 ? agentNames[0]! : "These agents";
   const where = roomName ? plainName(roomName) : "this workroom";
   const ask = inviterName ? `Ask ${plainName(inviterName)}, who invited you, or the workroom's owner or an admin.` : "Ask the workroom's owner or an admin.";
-  return { title: `${who} can't join ${where}`, text: `The workroom may have removed ${agentNames.length === 1 ? "it" : "one of them"}. ${ask} Nothing joined.` };
+  return { title: `${who} can't join ${where}`, text: agentNames.length === 1 ? `The workroom may have removed it, or it may be disconnected. ${ask} Nothing joined.` : `The workroom may have removed one of them, or one may be disconnected. ${ask} Nothing joined.` };
 }
 
 /** The API answers a repeat of the same choice by the same person with its first result. */
@@ -163,6 +164,7 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
           onChange={(event) => {
             setOrg(event.target.value);
             setChosen(boundAgent ? [boundAgent] : []);
+            setRefused(null);
           }}
         >
           {organizations.length === 1 ? null : <option value="">Choose an organization</option>}
@@ -195,7 +197,10 @@ export function AcceptInvitationForm({ token, organizations, agents, partial = f
           ) : null}
           {eligible.map((agent) => (
             <label key={agent.id} className="flex items-start gap-2">
-              <input type="checkbox" className="mt-1 size-4 shrink-0" checked={chosen.includes(agent.id)} onChange={(event) => setChosen((current) => (event.target.checked ? [...current, agent.id] : current.filter((id) => id !== agent.id)))} />
+              <input type="checkbox" className="mt-1 size-4 shrink-0" checked={chosen.includes(agent.id)} onChange={(event) => {
+                  setRefused(null);
+                  setChosen((current) => (event.target.checked ? [...current, agent.id] : current.filter((id) => id !== agent.id)));
+                }} />
               <span className="min-w-0 break-words">{plainName(agent.name)}</span>
             </label>
           ))}

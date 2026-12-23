@@ -8,7 +8,7 @@ import { AgentInvitation } from "./agent-invitation";
 import { CommandNotice, useCommands, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { MOBILE_TARGET } from "./field";
-import type { RoleRead } from "./model";
+import { ANOTHER_ORGANIZATION, type RoleRead } from "./model";
 import { explainClearRefusal, removedHeading, removedLine, removedWhen, STATE_LABELS, type RemovedAgent } from "./removed-model";
 
 /** Up to two initials, for a decorative avatar beside a name already made plain. */
@@ -42,6 +42,8 @@ export function RemovedAgents({ agents, isOwner, archived, base, label, orgName,
           {agents.map((agent) => {
             const name = label(agent.id);
             const org = orgName(agent.orgId);
+            // An organization the viewer's reads don't name is "Another organization", which a button can't say as a name.
+            const known = org !== ANOTHER_ORGANIZATION;
             const nameId = `removed-${agent.id}`;
             const open = inviting === agent.id;
             return (
@@ -62,15 +64,15 @@ export function RemovedAgents({ agents, isOwner, archived, base, label, orgName,
                     description={`This clears ${isOwner ? "your" : "the workroom's"} removal. It doesn't rejoin by itself: ${org} needs an invitation, and an admin there accepts it with ${name}.`}
                     confirm="Let it back"
                     focusAfter={focusAfter}
-                    action={() => send(`${base}/members/${encodeURIComponent(agent.id)}/clear-removal`, {}, `Removal cleared. Invite ${org} to bring ${name} back.`, { explain: explainClearRefusal })}
+                    action={() => send(`${base}/members/${encodeURIComponent(agent.id)}/clear-removal`, {}, `Removal cleared. Invite ${known ? org : "its organization"} to bring ${name} back.`, { explain: explainClearRefusal })}
                   />
                 ) : null}
                 {agent.state === "cleared" && !archived && !open ? (
                   <DsButton type="button" kind="plain" size="sm" className={MOBILE_TARGET} aria-describedby={nameId} onClick={() => setInviting(agent.id)}>
-                    Invite {org}
+                    {known ? `Invite ${org}` : "Invite its organization"}
                   </DsButton>
                 ) : null}
-                {agent.state === "cleared" && open ? (
+                {agent.state === "cleared" && open && !archived ? (
                   <div className="basis-full space-y-3 pl-[42px]">
                     <CommandNotice commands={inviteCommands} />
                     {/* The existing organization invitation, bound to the agent's own organization: an admin there chooses which agent comes. */}

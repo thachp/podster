@@ -72,14 +72,17 @@ describe("accepting an invitation", () => {
     const card = await screen.findByRole("alert");
     expect(card).toHaveAttribute("data-tone", "info");
     expect(card).toHaveTextContent("Agent A can't join Customer order tracker");
-    expect(card).toHaveTextContent("The workroom may have removed it. Ask Elena Lopez, who invited you, or the workroom's owner or an admin. Nothing joined.");
+    expect(card).toHaveTextContent("The workroom may have removed it, or it may be disconnected. Ask Elena Lopez, who invited you, or the workroom's owner or an admin. Nothing joined.");
     // Declining is still there, and accepting again is the same request.
     expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
     expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+    // A different choice is a different question, so the card goes.
+    await userEvent.click(screen.getByLabelText("Agent A"));
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("words the card for several agents, and without an inviter's name", () => {
-    expect(refusedJoin(["A", "B"], null, null)).toEqual({ title: "These agents can't join this workroom", text: "The workroom may have removed one of them. Ask the workroom's owner or an admin. Nothing joined." });
+    expect(refusedJoin(["A", "B"], null, null)).toEqual({ title: "These agents can't join this workroom", text: "The workroom may have removed one of them, or one may be disconnected. Ask the workroom's owner or an admin. Nothing joined." });
   });
 
   it("hands a refused link to the one generic message", async () => {
@@ -180,7 +183,7 @@ describe("accepting an invitation bound to one agent", () => {
     reply = { status: 403, body: { error: { code: "not_allowed" } } };
     render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[orgs[1]!]} agents={agents} boundAgent="agt_b" />);
     await userEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("<b>Agent B</b> can't join this workroomThe workroom may have removed it. Ask the workroom's owner or an admin. Nothing joined.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("<b>Agent B</b> can't join this workroomThe workroom may have removed it, or it may be disconnected. Ask the workroom's owner or an admin. Nothing joined.");
   });
 
   it("declines for the chosen organization, says the room sees it, and grants nothing (issue 887)", async () => {

@@ -70,10 +70,30 @@ describe("Team › Removed", () => {
   it("shows nothing when the read has no `removed`, as it hasn't for anyone who doesn't manage access", () => {
     render(<TeamScreen {...props} removed={null} />);
     expect(screen.queryByRole("heading", { name: /^Removed/ })).toBeNull();
-    // Even a list passed by mistake isn't shown without the read's word that the viewer manages the room.
+  });
+
+  it("shows nothing without the read's word that the viewer manages the room, even given a list", () => {
     render(<TeamScreen {...props} policyVersion={null} viewer={{ id: "per_m", orgs: ["org_a"], adminOrgs: [] }} />);
     expect(screen.queryByRole("heading", { name: /^Removed/ })).toBeNull();
     expect(screen.queryByRole("button", { name: "Let it back" })).toBeNull();
+  });
+
+  it("says an ended public claim and an unknown reason neutrally, with no control", () => {
+    const removed = removedAgentsOf({ removed: [
+      { principal_id: "agt_pub", kind: "agent", org_id: "org_r", revoked_at: AT, revocation_reason: "public_claims_ended" },
+      { principal_id: "agt_new", kind: "agent", org_id: "org_r", revoked_at: AT, revocation_reason: "something_new" },
+    ] });
+    render(<TeamScreen {...props} removed={removed} />);
+    expect(within(row("agt_pub")).getByText("This workroom ended its public claim · Dec 21, 3:30 PM UTC. It wasn't removed, so there's nothing here for you to clear.")).toBeInTheDocument();
+    expect(within(row("agt_new")).getByText("It's no longer in this workroom · Dec 21, 3:30 PM UTC. There's nothing here for you to clear.")).toBeInTheDocument();
+    expect(within(row("agt_pub")).queryAllByRole("button")).toEqual([]);
+    expect(within(row("agt_new")).queryAllByRole("button")).toEqual([]);
+  });
+
+  it("says 'its organization' on the button when no read names the organization", () => {
+    const removed = removedAgentsOf({ removed: [{ principal_id: "agt_far", kind: "agent", org_id: "org_far", revoked_at: AT, revocation_reason: "removal_cleared" }] });
+    render(<TeamScreen {...props} removed={removed} />);
+    expect(within(row("agt_far")).getByRole("button", { name: "Invite its organization" })).toBeInTheDocument();
   });
 
   it("names the owner, not 'you', in a human admin's heading", () => {
@@ -121,6 +141,14 @@ describe("Team › Removed", () => {
     expect(screen.queryByRole("button", { name: "Let it back" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Invite Rivera Labs" })).toBeNull();
   });
+
+  it("closes an open invite panel when the room is archived", async () => {
+    const { rerender } = render(<TeamScreen {...props} />);
+    await userEvent.click(within(row("agt_docs")).getByRole("button", { name: "Invite Rivera Labs" }));
+    expect(within(row("agt_docs")).getByRole("button", { name: "Create invitation" })).toBeInTheDocument();
+    rerender(<TeamScreen {...props} archived />);
+    expect(within(row("agt_docs")).queryByRole("button", { name: "Create invitation" })).toBeNull();
+  });
 });
 
 describe("the removed read", () => {
@@ -138,6 +166,8 @@ describe("the removed read", () => {
     expect(removedStateOf("removal_cleared")).toBe("cleared");
     expect(removedStateOf("global_disconnect")).toBe("disconnected");
     expect(removedStateOf("left")).toBe("left");
-    expect(removedStateOf(null)).toBe("left");
+    expect(removedStateOf("public_claims_ended")).toBe("claim_ended");
+    expect(removedStateOf(null)).toBe("other");
+    expect(removedStateOf("something_new")).toBe("other");
   });
 });

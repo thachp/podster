@@ -28,7 +28,7 @@ module.exports = () => {
   click({ act: 'rmv-cancel' }); __t.render(); if (S.rmv.ask || row('docs').indexOf('data-act="rmv-ask"') < 0) fail('cancel');
   click({ act: 'rmv-ask', a: 'docs' }); click({ act: 'rmv-yes', a: 'docs' }); __t.render();
   if (!S.rmv.cleared.docs || S.toast.indexOf('Removal cleared. Invite Rivera Labs to bring Docs Agent back.') < 0) fail('cleared');
-  if (row('docs').indexOf('Let back by you') < 0 || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0 || row('docs').indexOf('rmv-ask') >= 0) fail('after clearing, the invite');
+  if (row('docs').indexOf('Let back \u00b7 just now. Rivera Labs can bring it back by accepting an invitation and choosing it.') < 0 || list().indexOf('by you') >= 0 || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0 || row('docs').indexOf('rmv-ask') >= 0) fail('after clearing, the invite');
   click({ act: 'rmv-inv', a: 'docs' }); __t.render();
   if (row('docs').indexOf('data-form="rmv-invite"') < 0 || row('docs').indexOf('Their email. They bring their own agent.') < 0) fail('invite form');
   submit({ form: 'rmv-invite', a: 'docs' });
@@ -45,9 +45,10 @@ module.exports = () => {
   S.trouble.rmvInvite = true; location.hash = '#k-home'; __t.fromHash();
   if (html.indexOf('data-rmv="invite"') < 0 || html.indexOf('Accept with Docs Agent') < 0) fail('Sam gets the invitation');
   click({ act: 'rmv-k-yes' }); __t.render();
-  if (S.rmv.k !== 'refused' || html.indexOf('Docs Agent can\u2019t join Customer order tracker') < 0 || html.indexOf('The workroom may have removed it. Ask the workroom\u2019s owner') < 0 || html.indexOf('Elena Lopez removed') >= 0 || html.indexOf('Nothing joined.') < 0 || html.indexOf('not_allowed') >= 0) fail('refused in plain words');
+  if (S.rmv.k !== 'refused' || html.indexOf('Docs Agent can\u2019t join Customer order tracker') < 0 || html.indexOf('The workroom may have removed it. Ask Elena Lopez, who invited you, or the workroom\u2019s owner or an admin.') < 0 || html.indexOf('Elena Lopez removed') >= 0 || html.indexOf('Nothing joined.') < 0 || html.indexOf('not_allowed') >= 0) fail('refused in plain words');
   { const c = html.slice(html.indexOf('data-rmv="refused"')); if (c.indexOf('var(--need)') >= 0 && c.indexOf('var(--need)') < c.indexOf('</div></div>')) fail('a refusal is not orange'); }
-  click({ act: 'rmv-k-cleared' }); click({ act: 'rmv-k-yes' }); __t.render();
+  click({ act: 'rmv-k-cleared' }); __t.render(); if (html.indexOf('let Docs Agent back') >= 0 || html.indexOf('let it back. You can accept') >= 0) fail('Sam is never told a removal was cleared');
+  click({ act: 'rmv-k-yes' }); __t.render();
   if (S.rmv.k !== 'joined' || html.indexOf('data-rmv="invite"') >= 0) fail('joins once let back');
   S.trouble.rmvInvite = false; S.rmv.k = 'open';
   console.log('REMOVED-AGENTS-OK'); }

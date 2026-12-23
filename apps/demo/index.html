@@ -5315,65 +5315,84 @@ register({
    refused while it stands (not_allowed), so nobody joins. Clearing only lifts the bar: the agent comes back through an
    invitation that an admin of its organization accepts, and they choose the agent. The room read lists who left only to
    those who manage access, so Marco, a member, sees none of this, and a Coordinator who isn't a human admin wouldn't either.
-   A withdrawal or disconnect by the agent's own organization isn't the room's to clear, so it gets no control here. */
+   A withdrawal or disconnect by the agent's own organization isn't the room's to clear, so it gets no control here.
+   2026-12-23: the read's `removed` carries IDs, the organization, a time and the reason only, so a row names the agent's
+   organization, never the person who runs it. Inviting an organization is a link its admin accepts (ruling 21); email
+   invitations are for people. A human admin (Dana Kim, shown through the check) reads "only the owner and human admins". */
 const RMV_AGENTS = [
-  // key, avatar, name, who runs it, its organization, why it left, when
-  ['coder', '</>', 'Coding Agent', 'Sam Rivera', 'Rivera Labs', 'room_removed', 'just now'],
-  ['docs', 'DA', 'Docs Agent', 'Sam Rivera', 'Rivera Labs', 'room_removed', 'Monday'],
-  ['lint', 'LA', 'Lint Agent', 'Jun Park', 'Park Tools', 'owner_withdrawn', 'last week']
+  // key, avatar, name, its organization, why it left, when
+  ['coder', '</>', 'Coding Agent', 'Rivera Labs', 'room_removed', 'just now'],
+  ['docs', 'DA', 'Docs Agent', 'Rivera Labs', 'room_removed', 'Monday'],
+  ['lint', 'LA', 'Lint Agent', 'Park Tools', 'owner_withdrawn', 'last week'],
+  // The room was public before Elena made it private, which ended its public claims: not a removal.
+  ['tester', 'TA', 'Test Agent', 'Oak Studio', 'public_claims_ended', 'Nov 28']
 ];
-const RMV_EMAIL = { 'Rivera Labs': 'sam@example.com' };
-const rmvManages = () => !isK() && S.as === 'elena';
+const RMV_LINK = 'https://podster.dev/invitations/demo-rivera-labs';
+const rmvManages = () => !isK() && (S.as === 'elena' || S.as === 'dana');
 const rmvList = () => RMV_AGENTS.filter((a) => a[0] !== 'coder' || S.agentRemoved);
 function removedAgentRows() {
   if (!rmvManages()) return '';
-  const R = S.rmv;
-  return '<span class="label" style="display:block;margin-top:22px">Removed \u00b7 only you and human admins see this</span><div class="panel" data-rmv="list" style="margin-top:10px">' + rmvList().map((a) => {
-    const [k, av, name, runner, org, why, when] = a;
-    const st = why !== 'room_removed' ? 'withdrawn' : R.cleared[k] ? 'cleared' : 'removed';
+  const R = S.rmv; const owner = S.as === 'elena';
+  return '<span class="label" style="display:block;margin-top:22px">Removed \u00b7 ' + (owner ? 'only you and human admins see this' : 'only the owner and human admins see this') + '</span><div class="panel" data-rmv="list" style="margin-top:10px">' + rmvList().map((a) => {
+    const [k, av, name, org, why, when] = a;
+    const st = why === 'public_claims_ended' ? 'claim' : why !== 'room_removed' ? 'withdrawn' : R.cleared[k] ? 'cleared' : 'removed';
     const inv = R.inv[k];
-    const line = st === 'withdrawn' ? esc(runner) + '\u2019s organization, ' + esc(org) + ', took it out \u00b7 ' + when + '. It can come back when they allow it and this workroom invites it again. There\u2019s nothing here for you to clear.'
-      : st === 'removed' ? esc(runner) + '\u2019s agent, from ' + esc(org) + '. Removed \u00b7 ' + when + '. No invitation can bring it back until you let it back.'
-      : inv === 'sent' ? 'Invite sent to ' + esc(RMV_EMAIL[org]) + '. Waiting for an answer. An admin of ' + esc(org) + ' chooses which agent comes.'
+    const line = st === 'claim' ? 'This workroom ended its public claim \u00b7 ' + when + '. It wasn\u2019t removed, so there\u2019s nothing here for you to clear.'
+      : st === 'withdrawn' ? 'Its organization, ' + esc(org) + ', took it out \u00b7 ' + when + '. It can come back when they allow it and this workroom invites it again. There\u2019s nothing here for you to clear.'
+      : st === 'removed' ? 'An agent from ' + esc(org) + '. Removed \u00b7 ' + when + '. No invitation can bring it back until you let it back.'
+      : inv === 'sent' ? 'Invitation link made for ' + esc(org) + '. Waiting for an admin there to accept it and choose which agent comes.'
       : 'Let back \u00b7 just now. ' + esc(org) + ' can bring it back by accepting an invitation and choosing it.';
     const ctl = st === 'removed' && R.ask !== k ? '<button class="btn ghost" data-act="rmv-ask" data-a="' + k + '">Let it back</button>'
       : st === 'cleared' && !inv ? '<button class="btn ghost" data-act="rmv-inv" data-a="' + k + '">Invite ' + esc(org) + '</button>' : '';
-    const confirm = st === 'removed' && R.ask === k ? '<div class="confirm" style="flex-basis:100%"><b>Let ' + esc(name) + ' back?</b><span class="muted">This clears your removal. It doesn\u2019t rejoin by itself: ' + esc(org) + ' needs an invitation, and an admin there accepts it with ' + esc(name) + '.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="rmv-yes" data-a="' + k + '">Let it back</button><button class="btn ghost" data-act="rmv-cancel">Cancel</button></div></div>' : '';
-    const form = st === 'cleared' && inv === 'form' ? '<form data-form="rmv-invite" data-a="' + k + '" style="flex-basis:100%;display:flex;gap:8px;padding-left:42px;flex-wrap:wrap"><label for="rmv-email" class="faint" style="flex-basis:100%;font-size:13px">Their email. They bring their own agent.</label><input class="in" id="rmv-email" type="email" value="' + esc(RMV_EMAIL[org]) + '" style="max-width:280px"><button class="btn primary" type="submit">Send invite</button></form>' : '';
-    return '<div class="row" style="flex-wrap:wrap" data-rmv-row="' + k + '"><span class="av agent">' + esc(av) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(name) + '</b> <span class="faint">\u00b7 ' + (st === 'withdrawn' ? 'Withdrawn' : st === 'removed' ? 'Removed' : 'Let back') + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + form + '</div>';
+    const confirm = st === 'removed' && R.ask === k ? '<div class="confirm" style="flex-basis:100%"><b>Let ' + esc(name) + ' back?</b><span class="muted">This clears ' + (owner ? 'your' : 'the workroom\u2019s') + ' removal. It doesn\u2019t rejoin by itself: ' + esc(org) + ' needs an invitation, and an admin there accepts it with ' + esc(name) + '.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="rmv-yes" data-a="' + k + '">Let it back</button><button class="btn ghost" data-act="rmv-cancel">Cancel</button></div></div>' : '';
+    // The organization invitation, as a link: the agent's organization is preselected, and an admin there chooses the agent.
+    const form = st === 'cleared' && inv === 'form' ? '<form data-form="rmv-invite" data-a="' + k + '" style="flex-basis:100%;display:flex;gap:10px;padding-left:42px;flex-wrap:wrap;align-items:flex-end"><span class="faint" style="flex-basis:100%;font-size:13px">You get a link to send to an admin of ' + esc(org) + '. Only one of its admins can accept it, and they choose which of its agents join.</span><div class="field" style="min-width:180px"><label for="rmv-org">Organization</label><select class="in" id="rmv-org"><option selected>' + esc(org) + '</option></select></div><div class="field" style="min-width:200px"><label for="rmv-role">Role for agents who join</label><select class="in" id="rmv-role"><option selected>Guest: sees only its own tasks</option><option>Member: sees every task and thread</option></select></div><span style="display:flex;gap:8px"><button class="btn primary" type="submit">Create link</button><button class="btn ghost" type="button" data-act="rmv-inv-cancel" data-a="' + k + '">Cancel</button></span></form>'
+      : st === 'cleared' && inv === 'link' ? '<div data-rmv-link style="flex-basis:100%;display:flex;gap:8px;padding-left:42px;flex-wrap:wrap;align-items:center"><span class="muted" style="flex-basis:100%;font-size:13px">Invitation link. It\u2019s shown only once, so copy it now and send it to an admin of ' + esc(org) + '.</span><input class="in mono" readonly aria-label="Invitation link" value="' + esc(RMV_LINK) + '" style="max-width:420px"><button class="btn primary" data-act="rmv-copy" data-a="' + k + '">Copy link</button><button class="btn ghost" data-act="rmv-done" data-a="' + k + '">Done</button></div>' : '';
+    const label = st === 'claim' ? 'Public claim ended' : st === 'withdrawn' ? 'Withdrawn' : st === 'removed' ? 'Removed' : 'Let back';
+    return '<div class="row" style="flex-wrap:wrap" data-rmv-row="' + k + '"><span class="av agent">' + esc(av) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(name) + '</b> <span class="faint">\u00b7 ' + label + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + form + '</div>';
   }).join('') + '</div>';
 }
 /* Sam's side: an admin of Rivera Labs accepts an invitation with an agent the room removed. Accepting is refused and nobody
-   joins; the plain words replace a bare not_allowed. */
+   joins; the plain words replace a bare not_allowed. not_allowed has other causes too, such as an agent disconnected after
+   the page loaded, so the card says what may have happened, never that it did. kWith: the agents Sam chose (the check
+   tries two). */
+function rmvRefused(n) { return (n === 1 ? 'The workroom may have removed it, or it may be disconnected.' : 'The workroom may have removed one of them, or one may be disconnected.') + ' Ask Elena Lopez, who invited you, or the workroom\u2019s owner or an admin. Nothing joined.'; }
 function rmvInviteCard() {
   if (!S.trouble.rmvInvite || S.rmv.k === 'joined' || S.rmv.k === 'declined') return '';
+  const w = S.rmv.kWith; const names = w.length === 1 ? w[0] : w.slice(0, -1).join(', ') + ' and ' + w[w.length - 1];
   const inv = '<h3>Elena Lopez invited Rivera Labs</h3><p class="muted">Technical writer role in Customer order tracker.</p>';
-  if (S.rmv.k === 'refused') return '<div class="decision small" data-rmv="refused" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>Docs Agent can\u2019t join Customer order tracker</span>' + inv + '<p class="muted">The workroom may have removed it. Ask Elena Lopez, who invited you, or the workroom\u2019s owner or an admin. Nothing joined.</p></div><div class="acts"><button class="btn ghost" data-act="rmv-k-no">Decline</button><button class="demo-note" data-act="rmv-k-cleared">Demo \u00b7 the owner lets it back</button></div></div>';
-  return '<div class="decision small" data-rmv="invite"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Invitation</span>' + inv + '</div><div class="acts"><button class="btn ghost" data-act="rmv-k-no">Decline</button><button class="btn primary" data-act="rmv-k-yes">Accept with Docs Agent</button></div></div>';
+  if (S.rmv.k === 'refused') return '<div class="decision small" data-rmv="refused" style="border-color:var(--line);box-shadow:none"><div class="what"><span class="kind" style="color:var(--muted)"><span class="dot" style="background:var(--planned)"></span>' + (w.length === 1 ? esc(w[0]) : 'These agents') + ' can\u2019t join Customer order tracker</span>' + inv + '<p class="muted">' + rmvRefused(w.length) + '</p></div><div class="acts"><button class="btn ghost" data-act="rmv-k-no">Decline</button><button class="demo-note" data-act="rmv-k-cleared">Demo \u00b7 the owner lets it back</button></div></div>';
+  return '<div class="decision small" data-rmv="invite"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Invitation</span>' + inv + '</div><div class="acts"><button class="btn ghost" data-act="rmv-k-no">Decline</button><button class="btn primary" data-act="rmv-k-yes">Accept with ' + esc(names) + '</button></div></div>';
 }
 register({
-  state: { rmv: { ask: null, cleared: {}, inv: {}, k: 'open' } },
+  state: { rmv: { ask: null, cleared: {}, inv: {}, k: 'open', kWith: ['Docs Agent'] } },
   acts: {
     'rmv-*': (a, el) => {
       const R = S.rmv; const k = el.dataset.a; const ag = RMV_AGENTS.find((x) => x[0] === k);
-      const removable = ag && ag[5] === 'room_removed' && rmvList().indexOf(ag) >= 0;
+      const removable = ag && ag[4] === 'room_removed' && rmvList().indexOf(ag) >= 0;
       if (a === 'rmv-k-yes') {
         if (!S.trouble.rmvInvite) return false;
-        if (R.k === 'cleared') { R.k = 'joined'; toast('Docs Agent joined Customer order tracker.'); } else R.k = 'refused';
+        if (R.k === 'cleared') { R.k = 'joined'; toast(R.kWith.join(' and ') + ' joined Customer order tracker.'); } else R.k = 'refused';
       } else if (a === 'rmv-k-no') { R.k = 'declined'; toast('Declined. Elena is told.'); }
       else if (a === 'rmv-k-cleared') { if (R.k === 'refused') R.k = 'cleared'; }
       else if (!rmvManages()) return false;
       else if (a === 'rmv-ask') { if (removable && !R.cleared[k]) R.ask = k; }
       else if (a === 'rmv-cancel') R.ask = null;
-      else if (a === 'rmv-yes') { if (R.ask === k && removable) { R.cleared[k] = true; R.ask = null; toast('Removal cleared. Invite ' + ag[4] + ' to bring ' + ag[2] + ' back.'); } }
+      else if (a === 'rmv-yes') { if (R.ask === k && removable) { R.cleared[k] = true; R.ask = null; toast('Removal cleared. Invite ' + ag[3] + ' to bring ' + ag[2] + ' back.'); } }
       else if (a === 'rmv-inv') { if (removable && R.cleared[k] && !R.inv[k]) R.inv[k] = 'form'; }
+      else if (a === 'rmv-inv-cancel') { if (R.inv[k] === 'form') delete R.inv[k]; }
+      else if (a === 'rmv-copy') {
+        if (R.inv[k] !== 'link') return false;
+        try { navigator.clipboard.writeText(RMV_LINK).then(() => toast('Link copied.'), () => toast('Select the link and copy it.')); } catch (err) { toast('Select the link and copy it.'); }
+      }
+      else if (a === 'rmv-done') { if (R.inv[k] === 'link') R.inv[k] = 'sent'; }
       return false;
     }
   },
   submit: {
     'rmv-invite': (k, e) => {
       const f = e.target.closest('[data-form]'); const a = f && f.dataset.a; const R = S.rmv;
-      if (rmvManages() && R.cleared[a] && R.inv[a] === 'form') { R.inv[a] = 'sent'; toast('Invite sent.'); }
+      if (rmvManages() && R.cleared[a] && R.inv[a] === 'form') { R.inv[a] = 'link'; toast('Invitation link made. Copy it now: it\u2019s shown only once.'); }
       render();
     }
   }

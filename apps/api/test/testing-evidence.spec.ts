@@ -201,9 +201,12 @@ describe("uploading a report's evidence", () => {
     // An upload whose grant ended holds nothing; a blocked file doesn't count either.
     await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET upload_expires_at = 1 WHERE id = ?", big.body.id));
     expect((await startUpload(r, r.member, { report_task_id: other.id }, 1)).status).toBe(200);
-    const files = await all(r.id, "SELECT asset_id FROM qa_report_file WHERE task_id = ?", t.id);
+    // One of the member's own five: the task also holds the admin's upload, which counts only toward the admin's allowance.
+    const files = await all(r.id, "SELECT f.asset_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id WHERE f.task_id = ? AND o.uploaded_by = ?", t.id, r.member.id);
+    expect(files).toHaveLength(5);
     await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = 'blocked' WHERE id = ?", files[0].asset_id));
-    expect((await startUpload(r, r.member, { report_task_id: t.id })).status).toBe(200);
+    const freed = await startUpload(r, r.member, { report_task_id: t.id });
+    expect(freed.status, freed.text).toBe(200);
   });
 });
 

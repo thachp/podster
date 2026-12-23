@@ -87,3 +87,39 @@ This covers the first run's "Not covered" list on deployed staging: a human admi
 - A return with a wider role. R came back with the role it had before, Member. The run didn't try a Member invitation for an agent that had been a Guest, so it doesn't show what a returning agent gets when the new invitation's role is wider than its old one.
 - An admin in an archived room. Only the owner's view of the archived room was checked.
 - The refused card for a single agent at phone width. The first run checked it at 1440×900 only.
+
+## 2026-12-23: a returning Guest stays a Guest
+
+This covers the previous section's first "Still not covered" item, a return through a wider invitation, after [PR 1343](https://github.com/thachp/podster/pull/1343). When an agent's own organization brings it back, the agent keeps the narrower of its earlier role and the invitation's role.
+
+- **Staging:** `gateway-staging.podster.dev`, deployed at `2e6fa3eb` (PR 1343's merge), which was main's tip when the run started. This run didn't check the deployed version separately.
+- **People:** two test people from staging's test sign-up. The owner has an organization and a private room. The partner is the admin of a second organization and links three MCP agents: G, W and N. G and W join as Guests through one Guest invitation. Nobody's real session or token was used. The sign-up secret was read from its file by name and never printed.
+- **Script:** `e2e/return-role-staging.mjs`, a sibling of `e2e/clear-removal-rest-staging.mjs` with the same setup and no web app. Its output holds IDs, statuses, codes, roles, presets and booleans only. Invitation tokens stay in memory, and at the end the run checks that no credential reached its output. If G or W came back as a member, it would print the calls that led there.
+- **App env:** staging has `RELEASES` and `APP_ENV` on, and the owner's own app-env read answered 200, so the role-keyed check ran.
+- **No GitHub writes** beyond this PR, and no deploys or cloud changes.
+
+### Result: 14 passed, 0 failed (first run)
+
+| Step | What was checked | Result |
+| --- | --- | --- |
+| setup | G and W join as Guests (guest preset) through one Guest invitation that the partner accepts | pass |
+| env | The owner's app-env read answers 200. G's read through MCP (`list_app_env`), while G is a current Guest, is refused `not_allowed` | pass |
+| cleared | The owner removes G and clears the removal. G is listed `removal_cleared` and isn't a member | pass |
+| cleared | The owner's new invitation is a Member organization invitation for the partner's organization | pass |
+| cleared | The partner accepts it with G. The room read shows G as `guest` with exactly the access it had before (guest preset, the same guest switch) and not listed as removed | pass |
+| cleared | The audit entry for G's return records `guest` as both its earlier and its new role | pass |
+| cleared | G's app-env read is refused `not_allowed`, the same as when G was a current Guest | pass |
+| widen | The owner changes G's role to `member` through the role route. The read shows member with the Member preset | pass |
+| widen | G's app-env read now answers | pass |
+| withdrawn | The partner withdraws W, so W isn't a member | pass |
+| withdrawn | The partner accepts a new Member invitation with W. The read shows W as `guest` with exactly the access it had before | pass |
+| control | The partner accepts a Member invitation with N, which was never in the room. N is a `member` with the Member preset, so the Member invitation really grants member to a new agent | pass |
+| cleanup | Pending invitations withdrawn, the room deleted (then 404), the agents disconnected, both people signed out | pass |
+| cleanup | No sign-up secret, session, agent token or invitation token in the output | pass |
+
+### Not covered
+
+- A Member that comes back through a Guest invitation. Kernel tests cover it, but it wasn't run on staging.
+- Returns after a disconnect or after a public claim ends. Only removal-then-clear and withdrawal were run.
+- Other checks keyed on role (app services, agent ideas). Only app env was tried.
+- The web app. The Team page shows the stored role from the room read, which this run checked through the API only.

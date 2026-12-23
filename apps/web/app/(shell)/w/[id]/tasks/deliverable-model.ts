@@ -75,15 +75,16 @@ export function toggleType(draft: DeliverableDraft, code: DeliverableType): Deli
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
 /**
- * What a save would refuse, in the demo's words, as the server would: a text with no label, Other with no text, too long, and
- * while the room requires one, a new task with none or an edit taking away the labels a task has (`had`).
+ * What a save would refuse, in the demo's words, as the server would: while the room requires one, a new task with none or an
+ * edit taking away the labels a task has (`had`); a text with no label; Other with no text; too long. The room's requirement
+ * comes first: when it and "words with no type" both apply, it's the more useful one, and picking a type fixes both.
  */
 export function deliverableProblem(draft: Pick<DeliverableDraft, "types" | "text">, required: boolean, had?: boolean): string | null {
   const text = draft.text.trim();
+  if (required && !draft.types.length && (had === undefined || had)) return had === undefined ? "This workroom needs a deliverable on new tasks. Pick at least one type." : "This workroom needs a deliverable, so a task that has one keeps at least one type.";
   if (!draft.types.length && text) return "Pick at least one type for this text, or clear the text. A deliverable is a type with optional words, or nothing.";
   if (draft.types.includes("other") && !text) return "Say what to hand in when you pick Other.";
   if (bytes(text) > DELIVERABLE_TEXT_MAX) return "That's too long. What to hand in can be at most 4 KB.";
-  if (required && !draft.types.length && (had === undefined || had)) return had === undefined ? "This workroom needs a deliverable on new tasks. Pick at least one type." : "This workroom needs a deliverable, so a task that has one keeps at least one type.";
   return null;
 }
 
@@ -133,6 +134,20 @@ export function deliverableRefusal(details: Record<string, unknown> | undefined)
     default:
       return null;
   }
+}
+
+/**
+ * What the form knows of the room's rule: still reading it, required, optional, or unknown because the read failed or took too
+ * long. While it's being read the form says neither "optional" nor "required"; the server decides either way.
+ */
+export type DeliverableRule = "loading" | "required" | "optional" | "unknown";
+
+/** The Deliverable step's heading note, the demo's wording once the rule is known. */
+export function deliverableNote(rule: DeliverableRule): string {
+  if (rule === "required") return "required in this workroom";
+  if (rule === "optional") return "what to hand in, optional";
+  if (rule === "loading") return "what to hand in · checking this workroom's rule…";
+  return "what to hand in";
 }
 
 /** The room's "Require a deliverable on new tasks" switch, as its read answers. */

@@ -18,8 +18,8 @@ import { criteriaMarkdown } from "./criteria-rows";
 import { Notice } from "@/components/design-system/layout";
 import { optionLabel, type CyclesOn } from "./cycles-model";
 import { useLinkedRepository } from "./linked-repository";
-import { DeliverableFields, DeliverableHint, useDeliverableRequired } from "./deliverable-field";
-import { createFields, deliverableProblem, deliverableRefusal, draftFromRole, emptyDraft, mismatchHint, roleSuggestion, type DeliverableDraft } from "./deliverable-model";
+import { DeliverableFields, DeliverableHint, useDeliverableRule } from "./deliverable-field";
+import { createFields, deliverableNote, deliverableProblem, deliverableRefusal, draftFromRole, emptyDraft, mismatchHint, roleSuggestion, type DeliverableDraft } from "./deliverable-model";
 import { clientQuery } from "@/lib/gateway/client";
 import { specialistsPath } from "../team/specialists-panel";
 import { asSpecialists, usableSpecialists } from "../team/specialists-model";
@@ -111,7 +111,8 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const touched = useRef(false);
   touched.current = deliverable.touched;
   const [deliverableRefused, setDeliverableRefused] = useState<string | null>(null);
-  const required = useDeliverableRequired(room.id);
+  // Until the room's rule is read, the step says neither optional nor required, and a task with no type waits for it.
+  const rule = useDeliverableRule(room.id);
   const [saving, setSaving] = useState(false);
   const [failure, setFailure] = useState<string | null>(null);
   const titleRef = useRef<HTMLInputElement>(null);
@@ -153,13 +154,13 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
   const reviewers = reviewerChoices(room, assignee);
   const instructionsTooLong = tooLong(instructions, LIMITS.instructions);
   const criteriaTooLong = tooLong(criteriaText, LIMITS.criteria);
-  const ready = title.trim() !== "" && instructions.trim() !== "" && !instructionsTooLong && !criteriaTooLong;
+  const ready = title.trim() !== "" && instructions.trim() !== "" && !instructionsTooLong && !criteriaTooLong && !(rule === "loading" && !deliverable.types.length);
 
   const submit = async (event: React.FormEvent) => {
     event.preventDefault();
     if (!ready || saving) return;
     // What the server would refuse, said where it's fixed, before anything is sent.
-    const refused = deliverableProblem(deliverable, required);
+    const refused = deliverableProblem(deliverable, rule === "required");
     if (refused) {
       setDeliverableRefused(refused);
       return;
@@ -222,7 +223,7 @@ function NewTaskForm({ room, me, names, cycles, defaultCycle, onCancel, onTask, 
       {/* Issue 977, the demo's Deliverable step: above the acceptance criteria, with role suggestions the person edits. */}
       <div role="group" aria-labelledby="task-deliverable-label" className="space-y-1">
         <p id="task-deliverable-label" className="text-sm font-medium">
-          Deliverable <span className="font-normal text-muted-foreground">· {required ? "required in this workroom" : "what to hand in, optional"}</span>
+          Deliverable <span className="font-normal text-muted-foreground">· {deliverableNote(rule)}</span>
         </p>
         <DeliverableFields
           id="task-deliverable"

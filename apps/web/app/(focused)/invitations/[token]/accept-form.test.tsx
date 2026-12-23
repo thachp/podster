@@ -1,7 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AcceptInvitationForm } from "./accept-form";
+import { AcceptInvitationForm, refusedJoin } from "./accept-form";
 
 const orgs = [{ id: "org_a", name: "Org A" }, { id: "org_b", name: "Org B" }];
 const agents = [{ id: "agt_a", name: "Agent A", org_id: "org_a" }, { id: "agt_b", name: "<b>Agent B</b>", org_id: "org_b" }];
@@ -52,7 +52,6 @@ describe("accepting an invitation", () => {
   });
 
   it.each([
-    ["not_allowed", 403, /can't accept this invitation/],
     // An agent being here doesn't add its owner, so the answer says the invitation can't add the person (issue 521).
     ["already_member", 409, /already in this workroom.*can't add you/],
   ])("explains %s", async (code, status, text) => {
@@ -62,6 +61,25 @@ describe("accepting an invitation", () => {
     await userEvent.click(screen.getByLabelText("Agent A"));
     await userEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(text);
+  });
+
+  it("says a not_allowed accept in a plain grey card, as a possibility, naming who invited them", async () => {
+    reply = { status: 403, body: { error: { code: "not_allowed" } } };
+    render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={orgs} agents={agents} inviterName="Elena Lopez" roomName="Customer order tracker" />);
+    await userEvent.selectOptions(screen.getByLabelText(/organization/), "org_a");
+    await userEvent.click(screen.getByLabelText("Agent A"));
+    await userEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
+    const card = await screen.findByRole("alert");
+    expect(card).toHaveAttribute("data-tone", "info");
+    expect(card).toHaveTextContent("Agent A can't join Customer order tracker");
+    expect(card).toHaveTextContent("The workroom may have removed it. Ask Elena Lopez, who invited you, or the workroom's owner or an admin. Nothing joined.");
+    // Declining is still there, and accepting again is the same request.
+    expect(screen.getByRole("button", { name: "Decline" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Accept invitation" })).toBeEnabled();
+  });
+
+  it("words the card for several agents, and without an inviter's name", () => {
+    expect(refusedJoin(["A", "B"], null, null)).toEqual({ title: "These agents can't join this workroom", text: "The workroom may have removed one of them. Ask the workroom's owner or an admin. Nothing joined." });
   });
 
   it("hands a refused link to the one generic message", async () => {
@@ -158,11 +176,11 @@ describe("accepting an invitation bound to one agent", () => {
     expect(screen.getByText(/Only an admin of this agent's organization can accept this invitation, and only for this agent/)).toBeInTheDocument();
   });
 
-  it("explains a refusal without saying why the agent was refused", async () => {
+  it("explains a refusal without saying for certain why the agent was refused", async () => {
     reply = { status: 403, body: { error: { code: "not_allowed" } } };
     render(<AcceptInvitationForm onInvalid={onInvalid} token="inv_t" organizations={[orgs[1]!]} agents={agents} boundAgent="agt_b" />);
     await userEvent.click(screen.getByRole("button", { name: "Accept invitation" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("This agent can't be brought in with this invitation. It may be disconnected. Nothing changed.");
+    expect(await screen.findByRole("alert")).toHaveTextContent("<b>Agent B</b> can't join this workroomThe workroom may have removed it. Ask the workroom's owner or an admin. Nothing joined.");
   });
 
   it("declines for the chosen organization, says the room sees it, and grants nothing (issue 887)", async () => {

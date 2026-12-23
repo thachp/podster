@@ -24,6 +24,8 @@ import { LeaveWorkroom } from "./leave-workroom";
 import { AgentInvitation } from "./agent-invitation";
 import { accessLabel, isExternal, isOutsidePerson, nameOf, orgNameOf, otherOrganizations, PERSON_PRESET_SUMMARIES, personPreset, PRESET_LABELS, roleLabel, type Member, type PendingInvitation, type RoleRead, type Viewer } from "./model";
 import { PersonInvitation } from "./person-invitation";
+import { RemovedAgents } from "./removed-agents";
+import type { RemovedAgent } from "./removed-model";
 import { AddOpening, RoleOpenings, RoleSheet } from "./role-openings";
 
 /** Up to two initials from a name already made plain, for a decorative avatar beside it. */
@@ -61,10 +63,12 @@ export type TeamProps = {
   invitations: { pending: PendingInvitation[]; complete: boolean } | null;
   /** The room's role openings, or null if that read failed. */
   roles?: RoleRead | null;
+  /** The agents who left, from the room read's `removed`, which the API sends only to those who manage access. Null otherwise. */
+  removed?: RemovedAgent[] | null;
 };
 
 export function TeamScreen(props: TeamProps) {
-  const { roomId, roomName, archived = false, owner, roomOrg = null, policyVersion, members, viewer, names, orgNames, orgs, agents, agentsPartial = false, invitations, roles = { roles: [], external: false } } = props;
+  const { roomId, roomName, archived = false, owner, roomOrg = null, policyVersion, members, viewer, names, orgNames, orgs, agents, agentsPartial = false, invitations, roles = { roles: [], external: false }, removed = null } = props;
   const canManage = policyVersion !== null;
   const isOwner = viewer.id === owner;
   const commands = useCommands(policyVersion);
@@ -235,6 +239,8 @@ export function TeamScreen(props: TeamProps) {
       <RoleOpenings read={roles} canManage={canManage} archived={archived} label={label} />
 
       {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
+
+      {canManage && removed !== null ? <RemovedAgents agents={removed} isOwner={isOwner} archived={archived} base={base} label={label} orgName={(id) => orgNameOf(id, orgNames)} openings={roles?.roles ?? []} policyVersion={policyVersion} send={send} focusAfter={noticeRef} /> : null}
 
       <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} />
       <RoleSheet roomId={roomId} roomName={roomName} label={label} />

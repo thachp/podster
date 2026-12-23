@@ -143,6 +143,77 @@ describe("a test report's evidence files (testing slice T5)", () => {
     expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {} }]);
   });
 
+  it("never removes files on Cancel after a report send with no definite answer, since a report may hold them", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }));
+    await submit(form);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([]);
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("The files you attached weren't removed, because the report may already have been filed with them. A file no report names clears itself within 7 days of its upload.");
+  });
+
+  it("removes them on Cancel after a definite refusal, since nothing was filed", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 422, code: "report_inconsistent" }));
+    await submit(form);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {} }]);
+  });
+
+  it("says plainly when Cancel couldn't remove a file, and that it clears itself", async () => {
+    await show();
+    openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+    });
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("A file you attached couldn't be removed. A file no report names clears itself within 7 days of its upload.");
+  });
+
+  it("says plainly when Remove fails, and that the file clears itself", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 0, code: "network_error" }));
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
+    });
+    expect(within(form).getByRole("alert")).toHaveTextContent("clears itself within 7 days of its upload.");
+    expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("one.png");
+  });
+
+  it("turns Cancel off while a file uploads, and removes a file that arrives after the form is gone", async () => {
+    let arrive: (value: unknown) => void = () => undefined;
+    state.uploadAnswers.push(new Promise((resolve) => (arrive = resolve)));
+    const view = await act(async () => render(<TaskTesting api={api() as never} me="per_member" names={{ per_member: "Marco" }} />));
+    const form = openForm();
+    await choose(new File(["abc"], "late.png"));
+    expect(within(form).getByRole("button", { name: "Cancel" })).toBeDisabled();
+    view.unmount();
+    await act(async () => arrive({ ok: true, data: { id: "obj_late", state: "scanning", size: 3, sha256: "0".repeat(64) } }));
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_late/remove", body: {} }]);
+  });
+
+  it("doesn't count a blocked file toward the 5, as the server doesn't", async () => {
+    state.reads["/api/v1/workspaces/ws_1/files/obj_1"] = { ok: true, data: file({ id: "obj_1", name: "bad.zip", state: "blocked" }) };
+    await show();
+    const form = openForm();
+    await choose(...[1, 2, 3, 4, 5, 6].map((n) => new File(["a"], `f${n}.png`)));
+    expect(state.uploads).toHaveLength(6);
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeDisabled();
+  });
+
   it("stops at 5 files and 100 MB together without uploading, and turns Attach a file off when full", async () => {
     await show();
     const form = openForm();
@@ -163,7 +234,7 @@ describe("a test report's evidence files (testing slice T5)", () => {
   });
 
   it.each([
-    ["limit_exceeded", 409, "You already hold 5 files or 100 MB for your next report on this task"],
+    ["limit_exceeded", 409, "a file no report names clears itself within 7 days of its upload."],
     ["testing_off", 409, "Testing is off, so nothing was uploaded."],
     ["room_quota_exceeded", 409, "This workroom doesn't have space for this file."],
   ])("shows the upload's refusal %s plainly", async (code, status, words) => {

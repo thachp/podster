@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { plainName } from "@/components/agent-content/text";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
@@ -10,7 +10,7 @@ import { useScanWatch } from "@/components/files/use-files";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { fileSize } from "@/lib/files/files";
 import { uploadFile, type UploadProgress } from "@/lib/uploads/client";
-import { evidenceState, explainEvidenceUpload, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, type EvidenceFile } from "../testing/model";
+import { CLEARS_ITSELF, evidenceState, explainEvidenceUpload, filesWithReport, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, type EvidenceFile } from "../testing/model";
 
 const PHASES: Record<UploadProgress["phase"], string> = {
   hashing: "Checking the file…",
@@ -21,9 +21,16 @@ const PHASES: Record<UploadProgress["phase"], string> = {
 
 const filesPath = (workspace: string) => `/api/v1/workspaces/${encodeURIComponent(workspace)}/files`;
 
-/** Takes the reporter's own unfiled evidence files off the room (`removeFile`), as Cancel does. Nothing waits on the answers. */
-export function removeUnfiled(workspace: string, files: EvidenceFile[]) {
-  for (const file of files) if (file.state !== "removed") void clientCommand(`${filesPath(workspace)}/${encodeURIComponent(file.id)}/remove`, {}, { idempotencyKey: crypto.randomUUID() }).catch(() => null);
+/**
+ * Takes the reporter's own unfiled evidence files off the room (`removeFile`), as Cancel does, and answers how many removals
+ * failed. The caller must only call it when no report can hold these files: an owner or admin may remove a filed one too.
+ * A file already gone (404) counts as removed.
+ */
+export async function removeUnfiled(workspace: string, files: EvidenceFile[]): Promise<number> {
+  const answers = await Promise.all(
+    files.filter((file) => file.state !== "removed").map((file) => clientCommand(`${filesPath(workspace)}/${encodeURIComponent(file.id)}/remove`, {}, { idempotencyKey: crypto.randomUUID() }).catch(() => null)),
+  );
+  return answers.filter((answer) => !answer || (!answer.ok && answer.status !== 404)).length;
 }
 
 type Props = {
@@ -49,19 +56,32 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
   const [problems, setProblems] = useState<string[]>([]);
   const [removing, setRemoving] = useState<string | null>(null);
   const busy = current !== null;
+  // Unmounted mid-upload (the sheet closed): the upload is aborted, and a file that still arrives is removed, never orphaned.
+  const gone = useRef(false);
+  useEffect(() => {
+    gone.current = false;
+    return () => {
+      gone.current = true;
+      abort.current?.abort();
+    };
+  }, []);
 
   const replace = useCallback(
     (id: string, latest: RoomFile | null) => update((all) => (latest ? all.map((f) => (f.id === id ? { id, name: latest.name, size: latest.size, state: latest.state } : f)) : all.filter((f) => f.id !== id))),
     [update],
   );
-  useScanWatch(workspace, files as RoomFile[], replace);
+  // The scan watch reads only `id` and `state`; the rest is filled so it's a whole RoomFile, not a cast.
+  const watched = useMemo<RoomFile[]>(() => files.map((f) => ({ ...f, sha256: "", media_type: null, download_path: null, linked_tasks: [] })), [files]);
+  useScanWatch(workspace, watched, replace);
 
   const attach = async (chosen: File[]) => {
     if (busy || chosen.length === 0) return;
     setProblems([]);
     onBusy(true);
-    let held = files.length;
-    let bytes = files.reduce((sum, f) => sum + f.size, 0);
+    // Counted as the server counts its 5 files and 100 MB: blocked, failed and removed files don't count.
+    const counted = filesWithReport(files);
+    let held = counted.length;
+    let bytes = counted.reduce((sum, f) => sum + f.size, 0);
     for (const file of chosen) {
       const name = plainName(file.name);
       if (held >= MAX_EVIDENCE_FILES) {
@@ -76,17 +96,24 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
       abort.current = controller;
       setCurrent({ name, progress: { phase: "hashing" } });
       const result = await uploadFile(workspace, file, { reportTaskId: taskId, signal: controller.signal, onProgress: (progress) => setCurrent((now) => (now ? { ...now, progress } : now)) });
+      if (result.ok && gone.current) {
+        await removeUnfiled(workspace, [{ id: result.data.id, name: file.name, size: result.data.size, state: result.data.state }]);
+        break;
+      }
       if (result.ok) {
-        held += 1;
-        bytes += file.size;
         const read = await clientQuery<RoomFile>(`${filesPath(workspace)}/${encodeURIComponent(result.data.id)}`).catch(() => null);
         const added: EvidenceFile = read?.ok ? { id: read.data.id, name: read.data.name, size: read.data.size, state: read.data.state } : { id: result.data.id, name: file.name, size: result.data.size, state: result.data.state };
         update((all) => [...all.filter((f) => f.id !== added.id), added]);
+        if (filesWithReport([added]).length) {
+          held += 1;
+          bytes += added.size;
+        }
       } else {
         setProblems((all) => [...all, `${name}: ${explainEvidenceUpload(result.code) ?? explainUpload(result.code, result.status, result.retryAfter)}`]);
       }
-      if (controller.signal.aborted) break;
+      if (controller.signal.aborted || gone.current) break;
     }
+    if (gone.current) return;
     abort.current = null;
     setCurrent(null);
     onBusy(false);
@@ -102,10 +129,11 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
       update((all) => all.filter((f) => f.id !== file.id));
       return;
     }
-    setProblems([result ? explainRemove(result.code, result.status, result.retryAfter) : "Couldn't reach Podster, so nothing was removed. Try again."]);
+    setProblems([`${result ? explainRemove(result.code, result.status, result.retryAfter) : "Couldn't reach Podster, so nothing was removed. Try again."} ${CLEARS_ITSELF}`]);
   };
 
-  const full = files.length >= MAX_EVIDENCE_FILES || files.reduce((sum, f) => sum + f.size, 0) >= MAX_EVIDENCE_BYTES;
+  const counted = filesWithReport(files);
+  const full = counted.length >= MAX_EVIDENCE_FILES || counted.reduce((sum, f) => sum + f.size, 0) >= MAX_EVIDENCE_BYTES;
   return (
     <div className="flex flex-col gap-1.5">
       {files.length ? (
@@ -126,7 +154,7 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
           Attach a file
         </Button>
         <input ref={input} type="file" multiple hidden tabIndex={-1} aria-hidden data-testid="report-attach-input" onChange={(event) => void attach([...(event.target.files ?? [])])} />
-        <span className="text-xs text-faint">Only you see a file until the report is filed. Cancel removes the files you attached.</span>
+        <span className="text-xs text-faint">Only you see a file until the report is filed. Cancel removes the files you attached, unless the report may already have been filed.</span>
       </span>
       {current ? (
         <div className="flex flex-col gap-1">

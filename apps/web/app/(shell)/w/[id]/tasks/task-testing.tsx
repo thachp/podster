@@ -13,6 +13,7 @@ import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { explainRefusal } from "../team/model";
 import {
   draftProblem,
+  CLEARS_ITSELF,
   explainReportFiles,
   explainTesting,
   followUpTemplate,
@@ -72,6 +73,11 @@ export type Sender = {
   busy: boolean;
   /** The intent whose outcome is unknown, for its Try again. */
   unknown: string | null;
+  /**
+   * Whether an attempt of this intent is out or was sent without a definite answer (an unknown outcome, a 409 or a 429), so
+   * it may have committed. Until it settles, nothing may act as though it didn't.
+   */
+  held: (intent: string) => boolean;
   send: <R>(intent: string, path: string, body: Record<string, unknown>, method?: "POST" | "PUT") => Promise<GatewayResult<R> | null>;
   retry: (intent: string) => Promise<GatewayResult<unknown> | null>;
 };
@@ -100,6 +106,7 @@ export function useSender(api: SheetApi<Loaded>): Sender {
   return {
     busy,
     unknown,
+    held: (intent) => flying.current || held.current.has(intent),
     send: (intent, path, body, method) => fire(intent, { path, body, method, key: held.current.get(intent)?.key ?? crypto.randomUUID() }),
     retry: (intent) => {
       const prior = held.current.get(intent);
@@ -190,6 +197,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const [form, setForm] = useState<ReportDraft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [leftNote, setLeftNote] = useState<string | null>(null);
   const reports = testing?.reports ?? 0;
   const updateFiles = useCallback((change: (files: EvidenceFile[]) => EvidenceFile[]) => setForm((now) => (now ? { ...now, files: change(now.files) } : now)), []);
   const sender = useSender(api);
@@ -234,9 +242,23 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       }
     });
   };
+  /**
+   * Cancel removes the form's files only when no report can hold them. A report sent without a definite answer may have been
+   * filed with them, and an owner or admin may remove a filed file, so then nothing is removed: `getFile` doesn't say
+   * whether a report holds a file, so this can't be checked file by file. The API's sweep clears unfiled ones.
+   */
   const cancel = () => {
-    if (form) removeUnfiled(workspace, form.files);
+    if (!form) return;
+    const files = form.files;
     setForm(null);
+    if (files.length === 0) return;
+    if (sender.held("report")) {
+      setLeftNote(`The files you attached weren't removed, because the report may already have been filed with them. ${CLEARS_ITSELF}`);
+      return;
+    }
+    void removeUnfiled(workspace, files).then((failed) => {
+      if (failed > 0) setLeftNote(`${failed === 1 ? "A file you attached couldn't be removed." : `${failed} files you attached couldn't be removed.`} ${CLEARS_ITSELF}`);
+    });
   };
 
   const button = !on ? (
@@ -248,7 +270,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   ) : versions.length === 0 ? (
     <p className="text-sm text-muted-foreground">Nothing to test yet. Podster knows no commit or submission for this task until it&apos;s submitted.</p>
   ) : form ? null : (
-    <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setForm(newDraft(items.length, versions)); }}>
+    <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setLeftNote(null); setForm(newDraft(items.length, versions)); }}>
       Report a test
     </Button>
   );
@@ -267,6 +289,11 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       {button}
       {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy} />} /> : null}
       {form ? <TryAgain sender={sender} intent="report" /> : null}
+      {leftNote ? (
+        <p role="status" className="text-sm">
+          {leftNote}
+        </p>
+      ) : null}
       {failed ? <p className="text-sm">Couldn&apos;t load the reports.</p> : null}
       {list && list.reports.length > 0 ? (
         <ul aria-label="Test reports" className="flex flex-col rounded-[11px] border">
@@ -412,7 +439,8 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, u
         <Button type="submit" disabled={saving || uploading}>
           {saving ? "Submitting…" : uploading ? "Uploading…" : "Submit report"}
         </Button>
-        <Button type="button" kind="ghost" onClick={onCancel}>
+        {/* Not while a file is uploading: its ID isn't known yet, so Cancel couldn't remove it. */}
+        <Button type="button" kind="ghost" disabled={uploading} onClick={onCancel}>
           Cancel
         </Button>
       </div>

@@ -261,11 +261,14 @@ export function followUpTemplate(report: Pick<TestReport, "results" | "criteria"
   return { title: `Fix: ${(items[(failed[0]?.item_no ?? 1) - 1] ?? title).slice(0, 115)}`, body: `## Steps to reproduce\n1. \n\n## Expected\n${expected}\n\n## Actual\n${actual}` };
 }
 
+/** Said wherever an unfiled evidence file may be left behind, so nobody is stuck at the limit. The API's sweep is 7 days. */
+export const CLEARS_ITSELF = "A file no report names clears itself within 7 days of its upload.";
+
 /** A refusal of an evidence upload (`createUpload` with `report_task_id`), or null for the upload's own words. Nothing was uploaded. */
 export function explainEvidenceUpload(code: string): string | null {
   switch (code) {
     case "limit_exceeded":
-      return "You already hold 5 files or 100 MB for your next report on this task, the most you can. Nothing was uploaded. Remove one first. Files no report names are removed 7 days after upload.";
+      return `You already hold 5 files or 100 MB for your next report on this task, the most you can. Nothing was uploaded. Remove one first. Files from a form you closed don't show here, but a file no report names clears itself within 7 days of its upload.`;
     case "testing_off":
       return "Testing is off, so nothing was uploaded.";
     case "task_not_found":

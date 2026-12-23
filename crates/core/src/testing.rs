@@ -33,6 +33,9 @@ pub const MAX_FILES: usize = 5;
 /// A report's evidence files together, in bytes (section 4: at most 100 MB together). The same figure bounds the files one
 /// reporter holds for a task's next report before filing it.
 pub const MAX_FILE_BYTES: u64 = 100_000_000;
+/// How long an evidence file no report holds is kept before the system removes it (the security review of PR 1345): a
+/// week from its upload, long enough to finish a report, short enough that unfiled uploads can't hold a room's space.
+pub const UNBOUND_FILE_RETENTION_MS: i64 = 7 * 86_400_000;
 /// The longest file ID a report may name.
 const MAX_FILE_ID_BYTES: usize = 128;
 /// Tasks linked to one report, bugs and follow-ups together (section 7).
@@ -756,4 +759,26 @@ pub fn is_report_id(id: &str) -> bool {
             .bytes()
             .skip(ID_PREFIX.len())
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// When the system removes an evidence file no report holds yet (the security review of PR 1345): at once when its task is
+/// canceled or its uploader may no longer report on it (they left, lost their role or were un-named), otherwise
+/// [`UNBOUND_FILE_RETENTION_MS`] after its upload. Never a file a report holds, one already removed, or one still
+/// arriving, which the abandoned-upload sweep ends.
+pub fn unbound_evidence_due(
+    state: crate::files::ObjectState,
+    bound: bool,
+    uploaded_at: i64,
+    task_canceled: bool,
+    uploader_may_report: bool,
+    now: i64,
+) -> Option<i64> {
+    use crate::files::ObjectState;
+    if bound || matches!(state, ObjectState::Removed | ObjectState::Uploading) {
+        return None;
+    }
+    if task_canceled || !uploader_may_report {
+        return Some(now);
+    }
+    Some(uploaded_at.saturating_add(UNBOUND_FILE_RETENTION_MS))
 }

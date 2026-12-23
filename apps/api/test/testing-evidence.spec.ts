@@ -358,6 +358,122 @@ describe("erasing a report with evidence files", () => {
   });
 });
 
+const removeFile = (r: Room, who: Who, file: string) => api(who, "POST", path(r, `/files/${file}/remove`), {});
+const fileState = (r: Room, file: string) => all(r.id, "SELECT state, name, removed_by FROM stored_object WHERE id = ?", file);
+const removedBySystem = [{ state: "removed", name: "", removed_by: "podster" }];
+
+describe("removing evidence files (the security review of PR 1345)", () => {
+  it("lets the uploader remove their own unfiled file, never a filed one, and keeps an unfiled one hidden from the owner", async () => {
+    const { r, t } = await ready();
+    const unfiled = await evidenceFile(r, r.member, t.id);
+    // The owner can't see someone's unfiled upload, so can't remove it either.
+    expect(refused(await fileRead(r, r.owner, unfiled))).toEqual([404, "file_not_found"]);
+    expect(refused(await removeFile(r, r.owner, unfiled))).toEqual([404, "file_not_found"]);
+    expect(refused(await removeFile(r, r.admin, unfiled))).toEqual([404, "file_not_found"]);
+    const gone = await removeFile(r, r.member, unfiled);
+    expect(gone.status, gone.text).toBe(200);
+    expect(await fileState(r, unfiled)).toEqual([{ state: "removed", name: "", removed_by: r.member.id }]);
+    const kept = (await all(r.id, "SELECT response_json FROM idempotency")).map((a: any) => a.response_json).join("");
+    expect(kept).not.toContain(NAME);
+    // An agent uploader may too.
+    const agents_ = await evidenceFile(r, agents.member, t.id);
+    expect((await removeFile(r, agents.member, agents_)).status).toBe(200);
+    // Once a report holds it, it's the room's record: its uploader may not, the owner may.
+    const filedFile = await evidenceFile(r, r.member, t.id);
+    expect((await report(r, t.id, passing(t.version, { asset_ids: [filedFile] }))).status).toBe(200);
+    expect(refused(await removeFile(r, r.member, filedFile))).toEqual([403, "not_allowed"]);
+    expect((await removeFile(r, r.owner, filedFile)).status).toBe(200);
+  });
+
+  it("scrubs a file the owner removes from the reporter's kept answer, without erasing the report", async () => {
+    const { r, t } = await ready();
+    const first = await evidenceFile(r, r.member, t.id);
+    const second = await evidenceFile(r, r.member, t.id);
+    const filed = await report(r, t.id, passing(t.version, { asset_ids: [first, second] }), r.member, "tev-scrub-one");
+    expect(filed.status, filed.text).toBe(200);
+    expect((await removeFile(r, r.owner, first)).status).toBe(200);
+    const replay = await report(r, t.id, passing(t.version, { asset_ids: [first, second] }), r.member, "tev-scrub-one");
+    expect(replay.body.id).toBe(filed.body.id);
+    expect(replay.body.files.map((f: any) => f.id)).toEqual([second]);
+    expect(replay.body.erased).toBe(false);
+    const read = await api(r.owner, "GET", path(r, `/tasks/${t.id}/test-reports/${filed.body.id}`));
+    expect(read.body.files.map((f: any) => f.id)).toEqual([second]);
+    expect(await fileState(r, first)).toEqual([{ state: "removed", name: "", removed_by: r.owner.id }]);
+  });
+});
+
+describe("the sweep of unfiled evidence files (the security review of PR 1345)", () => {
+  it("removes a canceled task's unfiled files at once, and leaves filed ones", async () => {
+    const { r, t } = await ready();
+    const unfiled = await evidenceFile(r, r.member, t.id, "scanning");
+    const filedFile = await evidenceFile(r, r.member, t.id);
+    expect((await report(r, t.id, passing(t.version, { asset_ids: [filedFile] }))).status).toBe(200);
+    const read = await api(r.owner, "GET", path(r, `/tasks/${t.id}`));
+    const canceled = await api(r.owner, "POST", path(r, `/tasks/${t.id}/cancel`), { version: read.body.task.version, reason: "Not needed" });
+    expect(canceled.status, canceled.text).toBe(200);
+    expect(await fileState(r, unfiled)).toEqual(removedBySystem);
+    expect((await fileState(r, filedFile))[0].state).toBe("ready");
+    const events = await all(r.id, "SELECT actor_id, reason FROM event WHERE type = 'object.removed'");
+    expect(events).toEqual([{ actor_id: "podster", reason: null }]);
+    // A task canceled another way is found by the alarm.
+    const other = await task(r);
+    const late = await evidenceFile(r, r.member, other.id);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", other.id));
+    await alarmPass(stub(r.id));
+    expect(await fileState(r, late)).toEqual(removedBySystem);
+  });
+
+  it("removes the files of an uploader who leaves, or may no longer report on the task", async () => {
+    const { r, t } = await ready();
+    const admins = await evidenceFile(r, r.admin, t.id);
+    const members = await evidenceFile(r, r.member, t.id);
+    expect((await api(r.owner, "DELETE", path(r, `/members/${r.admin.id}`), { policy_version: await policyVersion(r) })).status).toBe(200);
+    expect(await fileState(r, admins)).toEqual(removedBySystem);
+    expect((await fileState(r, members))[0].state).toBe("ready");
+    // A named guest taken off the task's testers loses what they hadn't filed.
+    expect((await testers(r, t.id, [r.guest.id])).status).toBe(200);
+    const guests = await evidenceFile(r, r.guest, t.id);
+    expect((await testers(r, t.id, [])).status).toBe(200);
+    expect(await fileState(r, guests)).toEqual(removedBySystem);
+    // Lost access found only by the alarm (here, a grant narrowed behind the room's back) is swept there.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE access_grant SET tasks = 'own' WHERE principal_id = ?", r.member.id));
+    await alarmPass(stub(r.id));
+    expect(await fileState(r, members)).toEqual(removedBySystem);
+  });
+
+  it("removes an unfiled file 7 days after its upload, and not before", async () => {
+    const { r, t } = await ready();
+    const day = 24 * 60 * 60 * 1000;
+    const fresh = await evidenceFile(r, r.member, t.id);
+    const old = await evidenceFile(r, r.member, t.id);
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE stored_object SET created_at = ? WHERE id = ?", Date.now() - 8 * day, old);
+      sql.exec("UPDATE stored_object SET created_at = ? WHERE id = ?", Date.now() - 6 * day, fresh);
+    });
+    await alarmPass(stub(r.id));
+    expect(await fileState(r, old)).toEqual(removedBySystem);
+    expect((await fileState(r, fresh))[0].state).toBe("ready");
+  });
+});
+
+describe("sending an evidence file's bytes", () => {
+  it("is refused once the task is canceled or Testing is off mid-upload", async () => {
+    const { r, t } = await ready();
+    const put = async (made: any) => {
+      const res = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
+      const text = await res.text();
+      return [res.status, text ? JSON.parse(text)?.error?.code : undefined];
+    };
+    const offMid = await startUpload(r, r.member, { report_task_id: t.id });
+    expect((await switchTesting(r, false)).status).toBe(200);
+    expect(await put(offMid)).toEqual([409, "testing_off"]);
+    expect((await switchTesting(r, true)).status).toBe(200);
+    const cancelMid = await startUpload(r, r.member, { report_task_id: t.id });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", t.id));
+    expect(await put(cancelMid)).toEqual([409, "invalid_transition"]);
+  });
+});
+
 describe("room step qa_report_file", () => {
   it("runs on a populated room, adds the empty table and keeps the reports as they were", async () => {
     const { r, t } = await ready();

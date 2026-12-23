@@ -155,6 +155,10 @@ pub(super) fn remove(sql: &SqlStorage, remover: &Remover<'_>, id: &str, now: i64
 /// before replaying a stored answer too, so an answer can't reach someone who has since lost the right.
 pub(super) fn authorize_removal(sql: &SqlStorage, caller: &Caller, id: &str) -> R<()> {
     let row = downloads::file_row(sql, id)?;
+    // A test report's evidence file: its uploader may remove it too while no report holds it (slice T5).
+    if let Some((task_id, report)) = super::testing::evidence_of_file(sql, id)? {
+        return super::testing::authorize_removal(sql, caller, &row, &task_id, report.is_some());
+    }
     match authorize_file_removal(caller, downloads::view_of(sql, caller, &row)?) {
         Verdict::Allow => Ok(()),
         Verdict::Hidden => Err(downloads::file_not_found()),
@@ -166,7 +170,7 @@ pub(super) fn authorize_removal(sql: &SqlStorage, caller: &Caller, id: &str) -> 
 pub(super) fn handle_remove(sql: &SqlStorage, caller: &Caller, id: &str, now: i64) -> R<Value> {
     authorize_removal(sql, caller, id)?;
     let kind = kind_name(caller);
-    remove(
+    let answer = remove(
         sql,
         &Remover {
             id: &caller.id,
@@ -174,7 +178,12 @@ pub(super) fn handle_remove(sql: &SqlStorage, caller: &Caller, id: &str, now: i6
         },
         id,
         now,
-    )
+    )?;
+    // An evidence file's name goes from every kept answer that named it (slice T5).
+    if super::testing::evidence_of_file(sql, id)?.is_some() {
+        super::testing::after_removed(sql, id)?;
+    }
+    Ok(answer)
 }
 
 /// Makes the storage sweep due by `at`, never later than it already is.
@@ -214,10 +223,14 @@ pub(super) fn next_due(sql: &SqlStorage, now: i64, failures: u32) -> R<Option<i6
         .map(|first| first.saturating_add(UNUSABLE_FILE_RETENTION_MS));
     let unsubmitted = first(UNSUBMITTED_FIRST, vec![])?
         .map(|first| first.saturating_add(UNSUBMITTED_FILE_RETENTION_MS));
+    let unbound = first(
+        super::testing::UNBOUND_FIRST,
+        vec![podster_core::testing::UNBOUND_FILE_RETENTION_MS.into()],
+    )?;
     let floor = REARM_MS
         .saturating_mul(1i64 << failures.min(20))
         .min(MAX_BACKOFF_MS);
-    Ok([sweep, purge, abandoned, unusable, unsubmitted]
+    Ok([sweep, purge, abandoned, unusable, unsubmitted, unbound]
         .into_iter()
         .flatten()
         .min()
@@ -238,6 +251,8 @@ const UNSUBMITTED_FIRST: &str = "SELECT MIN(t.left_accepted_at) AS first FROM st
 enum Rule {
     Unusable,
     Unsubmitted,
+    /// A test report's evidence file no report holds (slice T5; the security review of PR 1345).
+    UnboundEvidence,
 }
 
 /// The files due for removal by the rules now, at most `SYSTEM_REMOVALS_PER_PASS` for each. Each is checked again, alone, before
@@ -261,6 +276,11 @@ fn due_by_rule(sql: &SqlStorage, now: i64) -> R<Vec<(String, Rule)>> {
             SYSTEM_REMOVALS_PER_PASS.into(),
         ],
     )?;
+    let unbound = rows(
+        sql,
+        super::testing::UNBOUND_CANDIDATES,
+        vec![SYSTEM_REMOVALS_PER_PASS.into()],
+    )?;
     Ok(unusable
         .iter()
         .map(|row| (text(&row["id"]).unwrap_or_default(), Rule::Unusable))
@@ -268,6 +288,11 @@ fn due_by_rule(sql: &SqlStorage, now: i64) -> R<Vec<(String, Rule)>> {
             unsubmitted
                 .iter()
                 .map(|row| (text(&row["id"]).unwrap_or_default(), Rule::Unsubmitted)),
+        )
+        .chain(
+            unbound
+                .iter()
+                .map(|row| (text(&row["id"]).unwrap_or_default(), Rule::UnboundEvidence)),
         )
         .collect())
 }
@@ -281,6 +306,14 @@ fn remove_if_due(sql: &SqlStorage, id: &str, rule: Rule, now: i64) -> R<()> {
     // A test build fails a file whose ID says so, to show one bad row can't stop the rest.
     if cfg!(feature = "failpoints") && id.contains("failrule") {
         return Err(ApiError::internal("injected rule failure"));
+    }
+    // An evidence file no report holds: at once on a canceled task or lost access, else a week on (slice T5).
+    if let Rule::UnboundEvidence = rule {
+        if super::testing::unbound_due(sql, id, now)?.is_some_and(|due| due <= now) {
+            remove(sql, &SYSTEM, id, now)?;
+            super::testing::after_removed(sql, id)?;
+        }
+        return Ok(());
     }
     let Some(row) = rows(
         sql,
@@ -298,6 +331,7 @@ fn remove_if_due(sql: &SqlStorage, id: &str, rule: Rule, now: i64) -> R<()> {
         Rule::Unusable => row["verdict_at"]
             .as_f64()
             .and_then(|verdict| unusable_file_due(state, verdict as i64)),
+        Rule::UnboundEvidence => None,
         Rule::Unsubmitted => {
             let named_at = row["named_at"].as_f64().map(|at| at as i64);
             if let Some(named_at) = named_at {

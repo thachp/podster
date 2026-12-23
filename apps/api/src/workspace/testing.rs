@@ -27,16 +27,17 @@ use super::*;
 use podster_core::testing::{
     check_evidence_files, check_evidence_room, check_report_limits, check_report_link,
     check_test_report, check_testers, criteria_sha256, current_target, derived_status,
-    is_report_id, match_target, EvidenceFile, ItemInput, KnownRelease, MatchedTarget, Overall,
-    RecordedReport, ReleaseKind, ReportCounts, ReportFacts, ReportInput, TargetInput, TargetKind,
-    TaskVersions, TestingError, TestingStatus, ID_PREFIX,
+    is_report_id, match_target, unbound_evidence_due, EvidenceFile, ItemInput, KnownRelease,
+    MatchedTarget, Overall, RecordedReport, ReleaseKind, ReportCounts, ReportFacts, ReportInput,
+    TargetInput, TargetKind, TaskVersions, TestingError, TestingStatus, ID_PREFIX,
 };
 use podster_core::CoreError;
 use podster_policy::testing::{
-    authorize_evidence_upload, authorize_report, authorize_set_testers, by_assignee,
-    evidence_file_view, may_be_tester, may_erase, may_link, may_name_preview, may_read_reports,
-    may_see_report_notice, may_switch_testing, EvidenceFacts, TASK_TESTERS_CHANGED,
-    TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED, TEST_REPORT_SUBMITTED,
+    authorize_evidence_removal, authorize_evidence_upload, authorize_report, authorize_set_testers,
+    by_assignee, evidence_file_view, may_be_tester, may_erase, may_link, may_name_preview,
+    may_read_reports, may_see_report_notice, may_switch_testing, EvidenceFacts,
+    TASK_TESTERS_CHANGED, TESTING_SETTINGS_CHANGED, TEST_REPORT_ERASED, TEST_REPORT_LINKED,
+    TEST_REPORT_SUBMITTED,
 };
 
 /// Erased with a deleted room's content (`room_delete::erase_if_due`), in this order, before the core tables. The room's Testing (TESTING.md, section 9.5; issue 976, step 108): each item, piece of evidence, evidence file and link names a
@@ -172,12 +173,24 @@ pub(super) fn readable_task(sql: &SqlStorage, caller: &Caller, task_id: &str) ->
 
 /// Deletes a leaver's tester rows, in the departure's transaction (TESTING.md section 9.5, "T4 must"): a named tester who
 /// comes back isn't named again, and nobody reads a task through a row left behind.
-pub(super) fn on_departure(sql: &SqlStorage, principal: &str) -> R<()> {
+pub(super) fn on_departure(sql: &SqlStorage, principal: &str, now: i64) -> R<()> {
     exec(
         sql,
         "DELETE FROM task_tester WHERE principal_id = ?",
         vec![principal.into()],
-    )
+    )?;
+    // The evidence files they uploaded that no report holds go with them, removed and purged by the system (the
+    // security review of PR 1345), so nothing they left holds the room's space.
+    let theirs = rows(
+        sql,
+        "SELECT f.asset_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
+           WHERE f.report_id IS NULL AND o.uploaded_by = ? AND o.state NOT IN ('removed', 'uploading')",
+        vec![principal.into()],
+    )?;
+    for row in &theirs {
+        remove_by_system(sql, row["asset_id"].as_str().unwrap_or_default(), now)?;
+    }
+    Ok(())
 }
 
 // ---- What the room knows of a task's versions ----
@@ -468,11 +481,14 @@ pub(super) fn tester_task_read(sql: &SqlStorage, who: &Participant, task_id: &st
 }
 
 /// One stored report as the contract's `TestReport`, for this reader. Linked tasks show only when they may read them.
+/// `oversight` is an organization admin's read-only oversight of its agent, which gets the report's files narrowed to name
+/// and status (decision 58).
 pub(super) fn report_json(
     sql: &SqlStorage,
     who: &Participant,
     task: &Task,
     row: &Value,
+    oversight: bool,
 ) -> R<Value> {
     let id = row["id"].as_str().unwrap_or_default();
     let results: Vec<Value> = rows(
@@ -517,7 +533,7 @@ pub(super) fn report_json(
             "kind": row["target_kind"], "release_id": row["release_id"], "build_id": row["build_id"],
             "commit_sha": row["commit_sha"], "commit_match": row["commit_match"], "submission_no": row["submission_no"],
         },
-        "notes": row["notes"], "links": links, "files": report_files(sql, &who.caller, id)?, "linked_tasks": linked,
+        "notes": row["notes"], "links": links, "files": if oversight { overseen_files(sql, &who.caller, id)? } else { report_files(sql, &who.caller, id)? }, "linked_tasks": linked,
         "from": reporter, "external": reporter_org.as_deref() != Some(who.org.as_str()),
         "created_at": row["created_at"], "erased": !row["erased_at"].is_null(),
     }))
@@ -583,7 +599,7 @@ pub(super) fn read_task_reports(
         .collect();
     let reports = shown
         .iter()
-        .map(|row| report_json(sql, who, &task, row))
+        .map(|row| report_json(sql, who, &task, row, false))
         .collect::<R<Vec<_>>>()?;
     let mut answer = json!({ "status": summary(sql, &task)?, "reports": reports });
     if more {
@@ -603,7 +619,13 @@ pub(super) fn read_report(
     report_id: &str,
 ) -> R<Value> {
     let (task, _) = readable_task(sql, &who.caller, task_id).map_err(|_| report_not_found())?;
-    report_json(sql, who, &task, &report_row(sql, task_id, report_id)?)
+    report_json(
+        sql,
+        who,
+        &task,
+        &report_row(sql, task_id, report_id)?,
+        false,
+    )
 }
 
 /// `listTestReports`: the room's Testing page, people only. One row a task with reports the caller may read now, newest
@@ -804,6 +826,8 @@ pub(super) fn handle_set_testers(
             Vec::<String>::new(),
             now,
         )?;
+        // A tester taken off who may no longer report loses the evidence files they hadn't filed yet (slice T5).
+        sweep_unbound(sql, None, Some(task_id), now)?;
     }
     let read = queries::get_task(sql, who, task_id, false)?;
     with_task(sql, caller, false, read)
@@ -1033,11 +1057,15 @@ pub(super) fn handle_submit(
                 object.as_str().into(),
             ],
         )?;
-        exec(
+        // Core checked each file unbound in this transaction; a bind that changes no row would be a file held twice.
+        let bound = rows(
             sql,
-            "UPDATE qa_report_file SET report_id = ? WHERE asset_id = ? AND report_id IS NULL",
+            "UPDATE qa_report_file SET report_id = ? WHERE asset_id = ? AND report_id IS NULL RETURNING asset_id",
             vec![id.as_str().into(), object.as_str().into()],
         )?;
+        if bound.len() != 1 {
+            return Err(ApiError::internal("evidence file bound twice"));
+        }
     }
     let mut parties = vec![task.requester.clone(), task.reviewer.clone()];
     parties.extend(task.assignee.clone());
@@ -1061,7 +1089,7 @@ pub(super) fn handle_submit(
         recipients,
         now,
     )?;
-    report_json(sql, who, &task, &report_row(sql, task_id, &id)?)
+    report_json(sql, who, &task, &report_row(sql, task_id, &id)?, false)
 }
 
 /// The notification a delivery of this event is, if any: a `test_report.submitted` delivered to a person who is its task's
@@ -1166,7 +1194,13 @@ pub(super) fn handle_link(
             now,
         )?;
     }
-    report_json(sql, who, &task, &report_row(sql, task_id, report_id)?)
+    report_json(
+        sql,
+        who,
+        &task,
+        &report_row(sql, task_id, report_id)?,
+        false,
+    )
 }
 
 /// `createTask`'s `from_report`, checked before the task is made: the caller may read the named report now, under its
@@ -1260,7 +1294,13 @@ pub(super) fn handle_erase(
             now,
         )?;
     }
-    report_json(sql, who, &task, &report_row(sql, task_id, report_id)?)
+    report_json(
+        sql,
+        who,
+        &task,
+        &report_row(sql, task_id, report_id)?,
+        false,
+    )
 }
 
 /// Scrubs a report's text from every answer the room keeps for a replay (`idempotency`, 7 days), whoever's key it's kept
@@ -1336,25 +1376,18 @@ pub(super) fn evidence_of_file(
 }
 
 /// Whether the caller may upload, or go on uploading, evidence for a report on this task: whoever may report on it now
-/// (`authorize_evidence_upload`). `starting` is `createUpload`, which also needs Testing on (`testing_off`, after who is
-/// asking) and the task not canceled, as a report does. Every attempt asks who again, so someone who may no longer report
-/// can't finish an upload.
-pub(super) fn may_upload_evidence(
-    sql: &SqlStorage,
-    caller: &Caller,
-    task_id: &str,
-    starting: bool,
-) -> R<()> {
+/// (`authorize_evidence_upload`), while the room has Testing on (`testing_off`, after who is asking) and the task isn't
+/// canceled (`invalid_transition`), as a report needs. Asked at `createUpload` and again at the start and end of every
+/// attempt to send the bytes, so an upload stops when any of that changes.
+pub(super) fn may_upload_evidence(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<()> {
     let task = load_task(sql, task_id)?.ok_or_else(ApiError::task_not_found)?;
     let named = is_named_tester(sql, caller, task_id)?;
     ApiError::from_verdict(authorize_evidence_upload(caller, &task, named))?;
-    if starting {
-        if !enabled(sql)? {
-            return Err(refused(TestingError::Off));
-        }
-        if task.status == TaskStatus::Canceled {
-            return Err(refused(TestingError::InvalidTransition));
-        }
+    if !enabled(sql)? {
+        return Err(refused(TestingError::Off));
+    }
+    if task.status == TaskStatus::Canceled {
+        return Err(refused(TestingError::InvalidTransition));
     }
     Ok(())
 }
@@ -1535,12 +1568,138 @@ fn take_off_files(sql: &SqlStorage, caller: &Caller, report_id: &str, now: i64) 
             object,
             now,
         )?;
-        exec(
-            sql,
-            "UPDATE stored_object SET name = '' WHERE id = ?",
-            vec![object.into()],
-        )?;
-        scrub_upload_answer(sql, object)?;
+        after_removed(sql, object)?;
     }
     Ok(())
 }
+
+/// What follows removing an evidence file, by whoever removed it: its name is emptied, and scrubbed from the
+/// `createUpload` answer kept for a replay and from every kept answer about the report that holds it, which loses that
+/// entry of its `files` (the security review of PR 1345). The `qa_report_file` row stays, so it's never an input asset.
+pub(super) fn after_removed(sql: &SqlStorage, object: &str) -> R<()> {
+    exec(
+        sql,
+        "UPDATE stored_object SET name = '' WHERE id = ?",
+        vec![object.into()],
+    )?;
+    scrub_upload_answer(sql, object)?;
+    if let Some((_, Some(report))) = evidence_of_file(sql, object)? {
+        exec(
+            sql,
+            "UPDATE idempotency SET response_json = json_set(response_json, '$.files',
+                 (SELECT json_group_array(json(value)) FROM json_each(response_json, '$.files') WHERE json_extract(value, '$.id') IS NOT ?))
+               WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ? AND json_type(response_json, '$.files') = 'array'",
+            vec![object.into(), report.as_str().into()],
+        )?;
+    }
+    Ok(())
+}
+
+/// `removeFile` on an evidence file: `authorize_evidence_removal` on the caller's current view, so its uploader may
+/// remove it while no report holds it, and only the owner or a human admin once one does.
+pub(super) fn authorize_removal(
+    sql: &SqlStorage,
+    caller: &Caller,
+    row: &Value,
+    task_id: &str,
+    bound: bool,
+) -> R<()> {
+    let view = file_view(sql, caller, row, task_id, bound, false)?;
+    match authorize_evidence_removal(
+        caller,
+        view,
+        row["uploaded_by"].as_str().unwrap_or_default(),
+        bound,
+    ) {
+        Verdict::Allow => Ok(()),
+        Verdict::Hidden => Err(super::downloads::file_not_found()),
+        other => ApiError::from_verdict(other),
+    }
+}
+
+/// Removes an evidence file as the system and scrubs it, through the ordinary removal and purge path (an ID-only
+/// `object.removed` event and audit entry, actor `podster`).
+fn remove_by_system(sql: &SqlStorage, object: &str, now: i64) -> R<()> {
+    super::removal::remove(sql, &super::removal::SYSTEM, object, now)?;
+    after_removed(sql, object)
+}
+
+/// When the system removes this evidence file, read afresh (`unbound_evidence_due`): at once if its task is canceled or
+/// gone, or its uploader may no longer report on it, else a week after its upload. `None` once a report holds it.
+pub(super) fn unbound_due(sql: &SqlStorage, object: &str, now: i64) -> R<Option<i64>> {
+    let Some(row) = rows(
+        sql,
+        "SELECT o.state, o.uploaded_by, o.created_at, f.task_id, f.report_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
+           WHERE f.asset_id = ?",
+        vec![object.into()],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(None);
+    };
+    let Some(state) = row["state"]
+        .as_str()
+        .and_then(podster_core::files::ObjectState::from_name)
+    else {
+        return Ok(None);
+    };
+    let task_id = row["task_id"].as_str().unwrap_or_default();
+    let task = load_task(sql, task_id)?;
+    let canceled = task
+        .as_ref()
+        .is_none_or(|task| task.status == TaskStatus::Canceled);
+    let may_report = match &task {
+        Some(task) => {
+            let uploader = caller_now(sql, row["uploaded_by"].as_str().unwrap_or_default())?;
+            let named = is_named_tester(sql, &uploader, task_id)?;
+            authorize_evidence_upload(&uploader, task, named) == Verdict::Allow
+        }
+        None => false,
+    };
+    Ok(unbound_evidence_due(
+        state,
+        !row["report_id"].is_null(),
+        int(&row["created_at"]),
+        canceled,
+        may_report,
+        now,
+    ))
+}
+
+/// Removes, at once, the evidence files no report holds that are due now: one uploader's (after their role or access
+/// changed) or one task's (after it was canceled or its testers changed). The alarm's sweep is the backstop, for the
+/// week's window and anything these don't reach.
+pub(super) fn sweep_unbound(
+    sql: &SqlStorage,
+    uploader: Option<&str>,
+    task_id: Option<&str>,
+    now: i64,
+) -> R<()> {
+    let found = rows(
+        sql,
+        "SELECT f.asset_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
+           WHERE f.report_id IS NULL AND o.state NOT IN ('removed', 'uploading')
+             AND (?1 IS NULL OR o.uploaded_by = ?1) AND (?2 IS NULL OR f.task_id = ?2)",
+        vec![
+            opt(&uploader.map(str::to_string)),
+            opt(&task_id.map(str::to_string)),
+        ],
+    )?;
+    for row in &found {
+        let object = row["asset_id"].as_str().unwrap_or_default();
+        if unbound_due(sql, object, now)?.is_some_and(|due| due <= now) {
+            remove_by_system(sql, object, now)?;
+        }
+    }
+    Ok(())
+}
+
+/// The alarm's candidates (`removal::due_by_rule`): evidence files no report holds, canceled tasks' first, then oldest
+/// first. Each is judged afresh by [`unbound_due`] before it's removed.
+pub(super) const UNBOUND_CANDIDATES: &str = "SELECT o.id AS id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id LEFT JOIN task t ON t.id = f.task_id
+   WHERE f.report_id IS NULL AND o.state NOT IN ('removed', 'uploading')
+   ORDER BY (t.status IS NULL OR t.status = 'canceled') DESC, o.created_at LIMIT ?";
+/// When the alarm next needs to look: at once for a canceled task's file, else a week after the oldest upload.
+pub(super) const UNBOUND_FIRST: &str = "SELECT MIN(CASE WHEN t.status IS NULL OR t.status = 'canceled' THEN o.created_at ELSE o.created_at + ? END) AS first
+   FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id LEFT JOIN task t ON t.id = f.task_id
+   WHERE f.report_id IS NULL AND o.state NOT IN ('removed', 'uploading')";

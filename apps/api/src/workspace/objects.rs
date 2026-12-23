@@ -91,7 +91,7 @@ pub(super) fn handle_create(
     }
     match (&for_idea, &for_report) {
         (Some(idea), _) => super::ideas::may_attach(sql, caller, idea)?,
-        (_, Some(task_id)) => super::testing::may_upload_evidence(sql, caller, task_id, true)?,
+        (_, Some(task_id)) => super::testing::may_upload_evidence(sql, caller, task_id)?,
         _ => super::submission_files::may_upload(sql, caller, for_task.as_deref())?,
     }
     if let Some(task_id) = &for_task {
@@ -193,7 +193,8 @@ pub(super) fn drop_uploads_no_longer_allowed(
             )?;
         }
     }
-    Ok(())
+    // Evidence files they uploaded that no report holds go too once they may no longer report on that task (slice T5).
+    super::testing::sweep_unbound(sql, Some(principal), None, now)
 }
 
 /// Drops every unfinished upload for a task, when it stops being accepted, so its space comes back at once and its token dies.
@@ -297,7 +298,7 @@ fn uploader(sql: &SqlStorage, row: &Value) -> R<(Identity, Participant)> {
     if let Some(idea) = super::ideas::idea_of_file(sql, id)? {
         super::ideas::may_attach(sql, &who.caller, &idea)?;
     } else if let Some((task_id, _)) = super::testing::evidence_of_file(sql, id)? {
-        super::testing::may_upload_evidence(sql, &who.caller, &task_id, false)?;
+        super::testing::may_upload_evidence(sql, &who.caller, &task_id)?;
     } else {
         super::submission_files::may_upload(sql, &who.caller, row["for_task"].as_str())?;
     }

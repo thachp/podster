@@ -14,9 +14,10 @@
 //! | Erase what a report says ([`may_erase`]) | The reporter, the owner or a human admin, as people |
 //! | Upload an evidence file for a report on a task ([`authorize_evidence_upload`]) | Whoever may report on it now |
 //! | See an evidence file ([`evidence_file_view`]) | Once a report holds it, whoever may read that report; before, its uploader alone |
+//! | Remove an evidence file ([`authorize_evidence_removal`]) | Before a report holds it, its uploader too; once one does, the owner or a human admin, as any file |
 //!
 //! A named tester reads that task and reports on it, and nothing else: no other task, thread or file.
-use crate::files::FileView;
+use crate::files::{authorize_file_removal, FileView};
 use crate::{
     authorize_task, authorize_workroom, can_see_task, is_human_admin, Caller, PrincipalKind, Role,
     Task, TaskAction, Verdict, WorkroomAction,
@@ -164,4 +165,20 @@ pub fn evidence_file_view(caller: &Caller, task: &Task, facts: EvidenceFacts<'_>
     } else {
         FileView::Hidden
     }
+}
+
+/// Who may remove an evidence file (the security review of PR 1345). Before a report holds it, its uploader may, as well as
+/// anyone `authorize_file_removal` allows who can see it, so an unfiled upload never holds the room's space for want of
+/// someone able to remove it. Once a report holds it, it's the room's record: only the owner or a human admin, as for any
+/// file. `view` is the caller's current [`evidence_file_view`]; a file they can't see answers as if it didn't exist.
+pub fn authorize_evidence_removal(
+    caller: &Caller,
+    view: FileView,
+    uploaded_by: &str,
+    bound: bool,
+) -> Verdict {
+    if caller.role != Role::None && view != FileView::Hidden && !bound && caller.id == uploaded_by {
+        return Verdict::Allow;
+    }
+    authorize_file_removal(caller, view)
 }

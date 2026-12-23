@@ -431,3 +431,42 @@ fn facts(uploaded_by: &str, bound: bool, named_tester: bool, oversight: bool) ->
         oversight,
     }
 }
+
+#[test]
+fn the_uploader_removes_their_own_unbound_evidence_and_a_bound_file_stays_the_owners_and_admins() {
+    use podster_policy::files::FileView;
+    let guest = with("p_guest", Person, Role::Guest, Scopes::GUEST);
+    let agent = with("a_member", Agent, Role::Member, Scopes::MEMBER);
+    for who in [&guest, &agent] {
+        assert_eq!(
+            authorize_evidence_removal(who, FileView::Full, &who.id, false),
+            Verdict::Allow,
+            "{who:?}"
+        );
+        assert_eq!(
+            authorize_evidence_removal(who, FileView::Full, &who.id, true),
+            Verdict::Forbidden,
+            "{who:?}"
+        );
+        assert_eq!(
+            authorize_evidence_removal(who, FileView::Hidden, &who.id, false),
+            Verdict::Hidden,
+            "{who:?}"
+        );
+    }
+    let admin = plain("p_admin", Person, Role::Admin);
+    assert_eq!(
+        authorize_evidence_removal(&admin, FileView::Full, "p_guest", true),
+        Verdict::Allow
+    );
+    // An unbound file is hidden from an owner or admin who didn't upload it.
+    assert_eq!(
+        authorize_evidence_removal(&admin, FileView::Hidden, "p_guest", false),
+        Verdict::Hidden
+    );
+    let outsider = plain("p_out", Person, Role::None);
+    assert_eq!(
+        authorize_evidence_removal(&outsider, FileView::Full, "p_out", false),
+        Verdict::NotParticipant
+    );
+}

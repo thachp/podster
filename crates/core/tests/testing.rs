@@ -948,3 +948,34 @@ fn a_reporter_holds_at_most_five_evidence_files_and_100_mb_for_a_task_before_fil
     );
     assert_eq!(check_evidence_room(1, MAX_FILE_BYTES - 2, 2), Ok(()));
 }
+
+#[test]
+fn an_unbound_evidence_file_goes_at_once_on_a_canceled_task_or_lost_access_and_otherwise_after_a_week(
+) {
+    use podster_core::files::ObjectState;
+    let now = 1_000_000;
+    assert_eq!(
+        unbound_evidence_due(ObjectState::Ready, false, 10, false, true, now),
+        Some(10 + UNBOUND_FILE_RETENTION_MS)
+    );
+    assert_eq!(
+        unbound_evidence_due(ObjectState::Scanning, false, 10, true, true, now),
+        Some(now)
+    );
+    assert_eq!(
+        unbound_evidence_due(ObjectState::Blocked, false, 10, false, false, now),
+        Some(now)
+    );
+    assert_eq!(
+        unbound_evidence_due(ObjectState::Ready, true, 10, true, false, now),
+        None
+    );
+    assert_eq!(
+        unbound_evidence_due(ObjectState::Removed, false, 10, true, false, now),
+        None
+    );
+    assert_eq!(
+        unbound_evidence_due(ObjectState::Uploading, false, 10, true, false, now),
+        None
+    );
+}

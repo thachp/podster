@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { allowedPassthrough } from "../src/index";
 import { handleUpload } from "../src/uploads";
-import { CAPABILITIES, jsonSchema, toApiCall } from "../src/capabilities";
+import { CAPABILITIES, inputSchema, jsonSchema, toApiCall } from "../src/capabilities";
 
 const PATH = "/v1/uploads/ws_1/obj_1";
 const ask = async (init: RequestInit, { path = PATH, allowed = true, api = (async () => new Response('{"ok":true}', { status: 200 })) as (r: Request) => Promise<Response> } = {}) => {
@@ -182,6 +182,22 @@ describe("files on a submission, as capabilities", () => {
   it("create_upload passes task_id on, and only the fields it defines", () => {
     const call = toApiCall(capability("create_upload"), { workspace_id: "w", name: "a.txt", size: 3, sha256: "0".repeat(64), task_id: "tsk_1", uploaded_by: "evil", idempotency_key: "k" });
     expect(JSON.parse(call.body!)).toEqual({ name: "a.txt", size: 3, sha256: "0".repeat(64), task_id: "tsk_1" });
+  });
+
+  it("create_upload passes report_task_id on for a test report's evidence, and submit_test_report passes asset_ids on", () => {
+    const upload = toApiCall(capability("create_upload"), { workspace_id: "w", name: "shot.png", size: 3, sha256: "0".repeat(64), report_task_id: "tsk_1", uploaded_by: "evil", idempotency_key: "k" });
+    expect(JSON.parse(upload.body!)).toEqual({ name: "shot.png", size: 3, sha256: "0".repeat(64), report_task_id: "tsk_1" });
+    expect((jsonSchema(capability("create_upload")) as any).properties.report_task_id).toMatchObject({ type: "string" });
+    const report = capability("submit_test_report");
+    const schema = jsonSchema(report) as any;
+    expect(schema.properties.asset_ids).toMatchObject({ type: "array", items: { type: "string" } });
+    expect(schema.required).not.toContain("asset_ids");
+    const target = { kind: "commit", commit_sha: "a".repeat(40) };
+    const call = toApiCall(report, { workspace_id: "w", task_id: "t", task_version: 2, results: [], overall: "pass", method: "manual", target, asset_ids: ["obj_1", "obj_2"], reporter_id: "per_x", idempotency_key: "k" });
+    expect(call.path).toBe("/v1/workspaces/w/tasks/t/test-reports");
+    expect(JSON.parse(call.body!)).toEqual({ task_version: 2, results: [], overall: "pass", method: "manual", target, asset_ids: ["obj_1", "obj_2"] });
+    // The gateway decides nothing about them: the API checks who may upload or name each file.
+    expect(inputSchema(report).safeParse({ workspace_id: "w", task_id: "t", task_version: 2, results: [], overall: "pass", method: "manual", target, asset_ids: "obj_1", idempotency_key: "k" }).success).toBe(false);
   });
 
   it("submit_task takes files as { id, label? } and passes them on", () => {

@@ -164,13 +164,16 @@ impl Lookup for RoomLookup<'_> {
     }
 }
 
-/// An input asset's row: a stored object with no task it was uploaded for, and not an idea's file, whose readers are the
-/// idea's (ideas follow their own rules and aren't references).
+/// An input asset's row: a stored object with no task it was uploaded for, and not an idea's file or a test report's
+/// evidence, whose readers are the idea's or the report's (they follow their own rules and aren't references).
 fn input_asset_row(sql: &SqlStorage, object_id: &str) -> R<Option<Value>> {
     let Some(row) = stored_row(sql, object_id)? else {
         return Ok(None);
     };
-    if !row["for_task"].is_null() || ideas::idea_of_file(sql, object_id)?.is_some() {
+    if !row["for_task"].is_null()
+        || ideas::idea_of_file(sql, object_id)?.is_some()
+        || super::testing::evidence_of_file(sql, object_id)?.is_some()
+    {
         return Ok(None);
     }
     Ok(Some(row))

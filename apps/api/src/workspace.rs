@@ -941,6 +941,10 @@ fn handle_task_command_with(
     if task.status == TaskStatus::Accepted && decision.task.status != TaskStatus::Accepted {
         objects::drop_uploads_for_task(sql, &caller.id, kind_name(caller), task_id, now)?;
     }
+    // A canceled task's unfiled evidence files go now (slice T5).
+    if decision.task.status == TaskStatus::Canceled && task.status != TaskStatus::Canceled {
+        testing::sweep_unbound(sql, None, Some(task_id), now)?;
+    }
     // Each specialist that ran, before the submission or release it led to (slice 5).
     specialists::record_runs(sql, &caller.id, task_id, decision.task.version, &ran, now)?;
     record_decision(sql, &decision, task.status, &caller.id, now)?;
@@ -2161,7 +2165,7 @@ fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now:
     // A paid task whose payee or payer leaves goes to operator review, before the tasks move (issue 846, slice P7).
     payment_refunds::on_departure(sql, principal, &actor.id, now)?;
     // A named tester who leaves is no longer one (TESTING.md section 9.5).
-    testing::on_departure(sql, principal)?;
+    testing::on_departure(sql, principal, now)?;
     // A Demo grant ends with its holder's place, in this transaction (issue 979; the security review of PR 1024).
     design::end_grant_for(sql, principal)?;
     // And an agent's Runner rules status (issue 1046): it comes back as Pending if it rejoins.

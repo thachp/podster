@@ -181,6 +181,7 @@ const SEEDS = [
   `INSERT INTO qa_report_item (report_id, item_no, item_sha256, result, note) VALUES ('${QA}', 1, '${hex("f", 64)}', 'failed', 'SECRET note')`,
   `INSERT INTO qa_report_evidence (report_id, seq, link) VALUES ('${QA}', 1, 'https://SECRET.example/run')`,
   `INSERT INTO qa_report_task (report_id, task_id, relation, linked_by, linked_at) VALUES ('${QA}', '${T}', 'bug', '${A}', 2)`,
+  `INSERT INTO qa_report_file (asset_id, task_id, report_id) VALUES ('ast_er_qa', '${T}', '${QA}')`,
   `INSERT INTO repo_request (id, state, name, visibility, attempt, provider_name, requested_by, requested_at, updated_at) VALUES ('rr_er_1', 'failed', 'app', 'public', 1, 'app', '${P}', 1, 1)`,
   `INSERT INTO repo_request_source (request_id, upstream_repo_id, upstream_installation_id, upstream_full_name) VALUES ('rr_er_1', 5, 6, 'someone/SECRET-repo')`,
   `INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, updated_at) VALUES ('rl_er_1', 'rr_er_1', 'github', 77, 8, 'podsterdev/SECRET-app', 'public', 'main', 'failed', '${P}', 1, 1)`,

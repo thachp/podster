@@ -243,6 +243,10 @@ pub(super) fn file_view(sql: &SqlStorage, caller: &Caller, row: &Value) -> R<Fil
     if let Some(idea) = super::ideas::idea_of_file(sql, id)? {
         return super::ideas::file_view(sql, caller, id, &idea);
     }
+    // A test report's evidence is seen by its uploader until a report holds it, then by the report's readers (slice T5).
+    if let Some((task_id, report)) = super::testing::evidence_of_file(sql, id)? {
+        return super::testing::file_view(sql, caller, row, &task_id, report.is_some(), false);
+    }
     let Some(task_id) = row["for_task"].as_str() else {
         // An input asset is seen through the tasks it's linked to now (decision 103), read from current state on every use.
         let linked = super::asset_links::linked_tasks(sql, row["id"].as_str().unwrap_or_default())?;

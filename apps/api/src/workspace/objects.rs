@@ -83,10 +83,16 @@ pub(super) fn handle_create(
     let for_task = super::submission_files::upload_target(body)?;
     // An idea's file (IDEAS.md section 3, slice I5): its sender's, a person's, while the idea is new.
     let for_idea = super::ideas::upload_idea(body)?;
-    match &for_idea {
-        Some(_) if for_task.is_some() => return Err(ApiError::invalid_argument()),
-        Some(idea) => super::ideas::may_attach(sql, caller, idea)?,
-        None => super::submission_files::may_upload(sql, caller, for_task.as_deref())?,
+    // A test report's evidence (TESTING.md section 4, slice T5): whoever may report on that task now, before filing.
+    let for_report = super::testing::upload_report_task(body)?;
+    let targets = [for_task.is_some(), for_idea.is_some(), for_report.is_some()];
+    if targets.iter().filter(|named| **named).count() > 1 {
+        return Err(ApiError::invalid_argument());
+    }
+    match (&for_idea, &for_report) {
+        (Some(idea), _) => super::ideas::may_attach(sql, caller, idea)?,
+        (_, Some(task_id)) => super::testing::may_upload_evidence(sql, caller, task_id)?,
+        _ => super::submission_files::may_upload(sql, caller, for_task.as_deref())?,
     }
     if let Some(task_id) = &for_task {
         super::submission_files::require_room_for_another(sql, &caller.id, task_id, now)?;
@@ -110,6 +116,9 @@ pub(super) fn handle_create(
     if let Some(idea) = &for_idea {
         super::ideas::require_room_for_file(sql, idea, accepted.size, now)?;
     }
+    if let Some(task_id) = &for_report {
+        super::testing::require_room_for_evidence(sql, &caller.id, task_id, accepted.size, now)?;
+    }
     let id = format!("obj_{}", uuid::Uuid::new_v4().simple());
     let token = format!(
         "upl_{}{}",
@@ -128,6 +137,9 @@ pub(super) fn handle_create(
     )?;
     if let Some(idea) = &for_idea {
         super::ideas::attach(sql, idea, &id)?;
+    }
+    if let Some(task_id) = &for_report {
+        super::testing::record_evidence_upload(sql, task_id, &id)?;
     }
     audit_file(
         sql,
@@ -181,7 +193,8 @@ pub(super) fn drop_uploads_no_longer_allowed(
             )?;
         }
     }
-    Ok(())
+    // Evidence files they uploaded that no report holds go too once they may no longer report on that task (slice T5).
+    super::testing::sweep_unbound(sql, Some(principal), None, now)
 }
 
 /// Drops every unfinished upload for a task, when it stops being accepted, so its space comes back at once and its token dies.
@@ -227,8 +240,9 @@ fn drop_upload(sql: &SqlStorage, actor: &str, actor_kind: &str, id: &str, now: i
         "DELETE FROM stored_object WHERE id = ? AND state = 'uploading'",
         vec![id.into()],
     )?;
-    // An idea's upload leaves no file for the idea to name (slice I5).
+    // An idea's upload leaves no file for the idea to name (slice I5), nor a report's evidence one (slice T5).
     super::ideas::forget_dropped(sql)?;
+    super::testing::forget_dropped_files(sql)?;
     // An attempt may still be writing, and its row is gone, so the sweep looks again once that attempt can't be.
     removal::row_dropped(sql, now)
 }
@@ -266,6 +280,7 @@ pub(super) fn drop_uploads_of(
         vec![principal.into()],
     )?;
     super::ideas::forget_dropped(sql)?;
+    super::testing::forget_dropped_files(sql)?;
     // An attempt of theirs may still be writing, and its row is gone now, so the sweep looks again once that attempt has ended.
     if !found.is_empty() {
         removal::row_dropped(sql, now)?;
@@ -279,9 +294,13 @@ fn uploader(sql: &SqlStorage, row: &Value) -> R<(Identity, Participant)> {
     let identity: Identity = serde_json::from_str(row["uploader_json"].as_str().unwrap_or(""))
         .map_err(|_| upload_not_found())?;
     let who = resolve_caller(sql, &identity)?;
-    match super::ideas::idea_of_file(sql, row["id"].as_str().unwrap_or_default())? {
-        Some(idea) => super::ideas::may_attach(sql, &who.caller, &idea)?,
-        None => super::submission_files::may_upload(sql, &who.caller, row["for_task"].as_str())?,
+    let id = row["id"].as_str().unwrap_or_default();
+    if let Some(idea) = super::ideas::idea_of_file(sql, id)? {
+        super::ideas::may_attach(sql, &who.caller, &idea)?;
+    } else if let Some((task_id, _)) = super::testing::evidence_of_file(sql, id)? {
+        super::testing::may_upload_evidence(sql, &who.caller, &task_id)?;
+    } else {
+        super::submission_files::may_upload(sql, &who.caller, row["for_task"].as_str())?;
     }
     Ok((identity, who))
 }

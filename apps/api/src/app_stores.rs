@@ -4,9 +4,10 @@
 //!
 //! **Its own credential** (the architect's ruling on the store, 2026-11-16, item 2): `CONTENT_STORE_TOKEN`, meant to
 //! hold D1 Edit alone, on the account that holds the dispatch namespace, `CONTENT_ACCOUNT_ID`, since a script can be
-//! bound only to a database in its own account. It is never the scripts token or the routing token: a store token
-//! equal to either is no store token, so the credential that uploads scripts and the one that writes serve entries
-//! are never the one that makes and deletes stores. **Whether a token with D1 Edit alone can do all four calls is owed
+//! bound only to a database in its own account. It is never the scripts token, the routing token or, *since
+//! 2026-12-22* (ruling 117, F-6), the custom hostnames' token: a store token equal to any of them is no store token, so
+//! the credential that uploads scripts, the one that writes serve entries and the one that makes custom hostnames are
+//! never the one that makes and deletes stores. **Whether a token with D1 Edit alone can do all four calls is owed
 //! to the second account's repeat of the spike** (item 7).
 //!
 //! **Staging alone is configured:** the owner set `CONTENT_STORE_TOKEN` as a staging secret, and `wrangler.jsonc` binds
@@ -55,8 +56,13 @@ const MAX_ANSWER_BYTES: usize = 256 * 1024;
 /// (M6)"). The account is the content provider's; the token is this module's alone.
 const ACCOUNT: &str = "CONTENT_ACCOUNT_ID";
 const TOKEN: &str = "CONTENT_STORE_TOKEN";
-/// The content provider's two tokens, read only to refuse a store token equal to either.
-const OTHER_TOKENS: [&str; 2] = ["CONTENT_SCRIPTS_TOKEN", "CONTENT_ROUTING_TOKEN"];
+/// The other Cloudflare tokens the API holds, read only to refuse a store token equal to any of them: the content
+/// provider's two, and the custom hostnames' (ruling 117, F-6).
+const OTHER_TOKENS: [&str; 3] = [
+    "CONTENT_SCRIPTS_TOKEN",
+    "CONTENT_ROUTING_TOKEN",
+    "CUSTOM_HOSTNAME_TOKEN",
+];
 
 /// A configured store provider. Its fields never leave this module.
 pub(crate) struct StoreProvider {
@@ -160,7 +166,7 @@ async fn call(
 
 impl StoreProvider {
     /// The store provider this deployment is configured with, or `None`. Both settings must be bound as text and
-    /// well-formed, and the token must be neither of the content provider's tokens, nor either of them unreadable.
+    /// well-formed, and the token must be none of [`OTHER_TOKENS`], nor any of them unreadable.
     pub(crate) fn from_env(env: &Env) -> Option<StoreProvider> {
         StoreProvider::from_reads(
             secret(env, ACCOUNT),
@@ -193,7 +199,7 @@ impl StoreProvider {
         env: &Env,
         account: &str,
         token_name: &str,
-        others: [&str; 2],
+        others: [&str; 3],
     ) -> Option<StoreProvider> {
         StoreProvider::from_reads(
             secret(env, account),
@@ -202,9 +208,9 @@ impl StoreProvider {
         )
     }
 
-    /// The provider from what was read: the account and the token well-formed, and the token neither of the content
-    /// provider's tokens, nor either of them unreadable.
-    fn from_reads(account: Setting, token: Setting, others: [Setting; 2]) -> Option<StoreProvider> {
+    /// The provider from what was read: the account and the token well-formed, and the token none of the other tokens,
+    /// nor any of them unreadable.
+    fn from_reads(account: Setting, token: Setting, others: [Setting; 3]) -> Option<StoreProvider> {
         let account = well_formed(account, hex32)?;
         let token = well_formed(token, self::token)?;
         for other in others {
@@ -423,6 +429,7 @@ pub(crate) async fn test_route(env: &Env, body: Value) -> Result<Response> {
         TOKEN,
         "CONTENT_SCRIPTS_TOKEN",
         "CONTENT_ROUTING_TOKEN",
+        "CUSTOM_HOSTNAME_TOKEN",
         "CONTENT_KV_NAMESPACE_ID",
         "TEST_SETTING_NUMBER",
         "TEST_SETTING_NULL",
@@ -435,15 +442,17 @@ pub(crate) async fn test_route(env: &Env, body: Value) -> Result<Response> {
             Some(name) => NAMES.iter().copied().find(|known| *known == name),
         }
     };
-    let (Some(account), Some(token), Some(first), Some(second)) = (
+    let (Some(account), Some(token), Some(first), Some(second), Some(third)) = (
         named("account_from", ACCOUNT),
         named("token_from", TOKEN),
         named("scripts_from", OTHER_TOKENS[0]),
         named("routing_from", OTHER_TOKENS[1]),
+        named("hostnames_from", OTHER_TOKENS[2]),
     ) else {
         return Response::error("unknown setting", 400);
     };
-    let Some(provider) = StoreProvider::from_settings(env, account, token, [first, second]) else {
+    let Some(provider) = StoreProvider::from_settings(env, account, token, [first, second, third])
+    else {
         return Response::from_json(&json!({ "configured": false }));
     };
     let name = body["name"].as_str().unwrap_or_default();

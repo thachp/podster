@@ -149,11 +149,15 @@ describe("the store client", () => {
     expect(await client({ op: "list", token_from: "CONTENT_ROUTING_TOKEN" })).toEqual({ configured: false });
     expect(await client({ op: "list", scripts_from: "CONTENT_STORE_TOKEN" })).toEqual({ configured: false });
     expect(await client({ op: "list", routing_from: "CONTENT_STORE_TOKEN" })).toEqual({ configured: false });
+    // Nor the custom hostnames' token (ruling 117, F-6): a reused one turns the store provider off.
+    expect(await client({ op: "list", token_from: "CUSTOM_HOSTNAME_TOKEN" })).toEqual({ configured: false });
+    expect(await client({ op: "list", hostnames_from: "CONTENT_STORE_TOKEN" })).toEqual({ configured: false });
+    expect(await client({ op: "list", hostnames_from: "TEST_SETTING_NUMBER" })).toEqual({ configured: false });
     // Another token that can't be read can't be told apart from this one.
     expect(await client({ op: "list", scripts_from: "TEST_SETTING_NUMBER" })).toEqual({ configured: false });
     expect(await client({ op: "list", routing_from: "TEST_SETTING_NULL" })).toEqual({ configured: false });
     // Another token not bound at all is no conflict.
-    expect(await client({ op: "list", scripts_from: "TEST_STORE_UNBOUND", routing_from: "TEST_STORE_UNBOUND" })).toEqual({ list: [] });
+    expect(await client({ op: "list", scripts_from: "TEST_STORE_UNBOUND", routing_from: "TEST_STORE_UNBOUND", hostnames_from: "TEST_STORE_UNBOUND" })).toEqual({ list: [] });
     // The token: bound, as text, of its form.
     for (const name of ["TEST_STORE_UNBOUND", "TEST_SETTING_NUMBER", "TEST_SETTING_NULL", "TEST_SETTING_TEXT_TRUE"]) {
       expect(await client({ op: "list", token_from: name }), name).toEqual({ configured: false });
@@ -165,7 +169,24 @@ describe("the store client", () => {
     // Every call that went out was the two configured ones, each with the store token, and the test values differ.
     expect((await state()).calls.map((c) => c.token)).toEqual(["store", "store"]);
     expect(BINDINGS.CONTENT_STORE_TOKEN).toMatch(/^test-/);
-    expect([FAKE.scriptsToken, FAKE.routingToken]).not.toContain(BINDINGS.CONTENT_STORE_TOKEN);
+    expect([FAKE.scriptsToken, FAKE.routingToken, BINDINGS.CUSTOM_HOSTNAME_TOKEN]).not.toContain(BINDINGS.CONTENT_STORE_TOKEN);
+  });
+
+  it("compares its token with every other Cloudflare token the API holds, and never reaches a D1 query path (ruling 117, F-6)", () => {
+    const sources = JSON.parse(BINDINGS.TEST_API_SOURCES) as Record<string, string>;
+    const source = sources["app_stores.rs"];
+    const others = source.match(/const OTHER_TOKENS: \[&str; \d+\] = \[([^\]]*)\]/);
+    expect(others).not.toBeNull();
+    expect([...others![1].matchAll(/"([A-Z_]+)"/g)].map((m) => m[1]).sort()).toEqual(["CONTENT_ROUTING_TOKEN", "CONTENT_SCRIPTS_TOKEN", "CUSTOM_HOSTNAME_TOKEN"]);
+    // Ruling 88: the D1 token could query any database, so app data stays unread only while this module has no query
+    // call. Nothing in it names D1's `/query` or `/raw` path, and every URL it builds is the database collection or one
+    // database under it.
+    expect(source).not.toMatch(/\/query|\/raw|"query"|"raw"/);
+    const urls = [...source.matchAll(/format!\(\s*"([^"]*)"/g)].map((m) => m[1]);
+    expect(urls.length).toBeGreaterThan(0);
+    for (const url of urls) {
+      expect(["{API}/accounts/{}/d1/database", "{}/{id}", "{}?page={page}&per_page={LIST_PAGE}", "Bearer {bearer}"], url).toContain(url);
+    }
   });
 
   it("binds its token in no environment, and logs nothing from what it reads", () => {

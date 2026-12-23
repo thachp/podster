@@ -199,7 +199,7 @@ describe("a no-code task (the owner's ruling of 2026-12-03)", () => {
 describe("the new task's Deliverable step (issue 977)", () => {
   const ready = { id: "rl_1", provider: "github", provider_repo_id: 1, full_name: "acme/app", visibility: "private", default_branch: "main", status: "ready", status_reason: null, created_at: 1, verified_at: 1, updated_at: 1 };
   let refuse: Record<string, unknown> | null;
-  const stub = (opts: { required?: boolean; linked?: boolean } = {}) => {
+  const stub = (opts: { required?: boolean; linked?: boolean; settings?: () => Promise<Response> } = {}) => {
     forgetRoomRepositories();
     refuse = null;
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -208,7 +208,7 @@ describe("the new task's Deliverable step (issue 977)", () => {
         if (refuse) return new Response(JSON.stringify({ error: { code: "invalid_argument", message: "invalid_argument", details: refuse } }), { status: 400 });
         return new Response(JSON.stringify(created), { status: 200 });
       }
-      if (String(url).endsWith("/deliverables/settings")) return new Response(JSON.stringify({ enabled: opts.required === true, can: { change: false } }), { status: 200 });
+      if (String(url).endsWith("/deliverables/settings")) return opts.settings ? opts.settings() : new Response(JSON.stringify({ enabled: opts.required === true, can: { change: false } }), { status: 200 });
       if (String(url).endsWith("/repository")) return new Response(JSON.stringify({ request: null, repository: opts.linked ? ready : null }), { status: 200 });
       if (String(url).endsWith("/members/agt_a/specialists")) return new Response(JSON.stringify({ agent_id: "agt_a", advertised: ["frontend_engineer"], granted: ["frontend_engineer"], tasks: [] }), { status: 200 });
       return new Response("{}", { status: 404 });
@@ -224,7 +224,7 @@ describe("the new task's Deliverable step (issue 977)", () => {
     stub();
     const user = await open();
     const step = screen.getByRole("group", { name: /^Deliverable/ });
-    expect(step).toHaveTextContent("what to hand in, optional");
+    await waitFor(() => expect(step).toHaveTextContent("what to hand in, optional"));
     expect(step.compareDocumentPosition(screen.getByRole("group", { name: "Acceptance criteria (optional)" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(screen.getByRole("textbox", { name: "Instructions" }).compareDocumentPosition(step) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(within(screen.getByRole("group", { name: "What to hand in" })).getAllByRole("button")).toHaveLength(9);
@@ -289,10 +289,58 @@ describe("the new task's Deliverable step (issue 977)", () => {
     await user.click(screen.getByRole("button", { name: "Create task" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Say what to hand in when you pick Other.");
     await user.click(chip("Other"));
+    // Words with no type in a room that requires one: the room's rule is the message, since picking a type fixes both.
+    await user.type(screen.getByRole("textbox", { name: "What to hand in, and where" }), "A write-up");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This workroom needs a deliverable on new tasks. Pick at least one type.");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("refuses words with no type, before sending, in a room that doesn't require one", async () => {
+    stub();
+    const user = await open();
+    await waitFor(() => expect(screen.getByRole("group", { name: /^Deliverable/ })).toHaveTextContent("what to hand in, optional"));
+    await fill(user);
     await user.type(screen.getByRole("textbox", { name: "What to hand in, and where" }), "A write-up");
     await user.click(screen.getByRole("button", { name: "Create task" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Pick at least one type for this text, or clear the text.");
     expect(sent).toHaveLength(0);
+  });
+
+  it("says neither optional nor required while the room's rule is read, and holds a Create with no type until it's known", async () => {
+    let answer: (response: Response) => void = () => undefined;
+    stub({ settings: () => new Promise<Response>((resolve) => (answer = resolve)) });
+    const user = await open();
+    const step = screen.getByRole("group", { name: /^Deliverable/ });
+    expect(step).toHaveTextContent("checking this workroom's rule");
+    expect(step).not.toHaveTextContent("optional");
+    expect(step).not.toHaveTextContent("required");
+    await fill(user);
+    expect(screen.getByRole("button", { name: "Create task" })).toBeDisabled();
+    // A task with a type can't be refused for having none, so it needn't wait.
+    await user.click(chip("Written answer"));
+    expect(screen.getByRole("button", { name: "Create task" })).toBeEnabled();
+    await user.click(chip("Written answer"));
+    expect(screen.getByRole("button", { name: "Create task" })).toBeDisabled();
+    await act(async () => answer(new Response(JSON.stringify({ enabled: true, can: { change: false } }), { status: 200 })));
+    await waitFor(() => expect(step).toHaveTextContent("required in this workroom"));
+    expect(step).not.toHaveTextContent("checking");
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("This workroom needs a deliverable on new tasks. Pick at least one type.");
+    expect(sent).toHaveLength(0);
+  });
+
+  it("says neither when the rule can't be read, and leaves the decision to the server", async () => {
+    stub({ settings: async () => new Response(JSON.stringify({ error: { code: "unavailable", message: "unavailable" } }), { status: 503 }) });
+    const user = await open();
+    const step = screen.getByRole("group", { name: /^Deliverable/ });
+    await waitFor(() => expect(step).not.toHaveTextContent("checking"));
+    expect(step).toHaveTextContent("Deliverable · what to hand in");
+    expect(step).not.toHaveTextContent("optional");
+    expect(step).not.toHaveTextContent("required");
+    await fill(user);
+    await user.click(screen.getByRole("button", { name: "Create task" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
   });
 
   it("says the server's deliverable rule when it refuses", async () => {

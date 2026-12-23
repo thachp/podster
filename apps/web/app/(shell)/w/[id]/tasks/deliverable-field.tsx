@@ -28,29 +28,42 @@ import {
   toggleType,
   updateFields,
   type DeliverableDraft,
+  type DeliverableRule,
   type DeliverableSettings,
 } from "./deliverable-model";
 
 /** A task's saved labels and words. A read from before deliverables has neither, and reads as Not specified. */
 export const savedDeliverable = (task: Pick<Task, "deliverable_types" | "deliverable_text">) => ({ types: sortTypes(task.deliverable_types ?? []), text: task.deliverable_text ?? null });
 
+/** How long the rule's read may take before the form stops waiting for it and lets the server decide. */
+export const DELIVERABLE_RULE_WAIT_MS = 8000;
+
 /**
- * Whether the room requires a deliverable on new tasks, from its switch's read. False until it answers, and when it can't be
- * read: the server refuses a task without one anyway, with its rule, which the form then says.
+ * The room's rule for deliverables on new tasks, from its switch's read: "loading" until it answers, then "required" or
+ * "optional", or "unknown" when it can't be read or takes too long. Never "optional" before the read says so. The server
+ * refuses a task without one anyway, with its rule, which the form then says.
  */
-export function useDeliverableRequired(workspace: string, active = true) {
-  const [required, setRequired] = useState(false);
+export function useDeliverableRule(workspace: string, active = true): DeliverableRule {
+  const [rule, setRule] = useState<DeliverableRule>("loading");
   useEffect(() => {
     if (!active) return;
+    setRule("loading");
     const controller = new AbortController();
+    // A late answer still wins over giving up on it.
+    const timer = setTimeout(() => setRule((now) => (now === "loading" ? "unknown" : now)), DELIVERABLE_RULE_WAIT_MS);
+    const settle = (next: DeliverableRule) => {
+      clearTimeout(timer);
+      if (!controller.signal.aborted) setRule(next);
+    };
     void clientQuery<DeliverableSettings>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/deliverables/settings`, { signal: controller.signal })
-      .then((result) => {
-        if (!controller.signal.aborted) setRequired(result.ok && result.data.enabled === true);
-      })
-      .catch(() => undefined);
-    return () => controller.abort();
+      .then((result) => settle(!result.ok ? "unknown" : result.data.enabled === true ? "required" : "optional"))
+      .catch(() => settle("unknown"));
+    return () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
   }, [workspace, active]);
-  return required;
+  return rule;
 }
 
 /** The compact labels, in the list's order. */
@@ -192,7 +205,7 @@ export function DeliverableSection({ api, may, archived = false, author, externa
   const task = (api?.data.task ?? null) as Task | null;
   const [draft, setDraft] = useState<DeliverableDraft | null>(null);
   const editing = api && may && draft !== null ? draft : null;
-  const required = useDeliverableRequired(api?.data.workspace ?? "", editing !== null);
+  const rule = useDeliverableRule(api?.data.workspace ?? "", editing !== null);
   if (!api || !task) return null;
   const saved = savedDeliverable(task);
   const had = saved.types.length > 0;
@@ -212,7 +225,7 @@ export function DeliverableSection({ api, may, archived = false, author, externa
         ) : null}
       </div>
       {editing ? (
-        <DeliverableEditor api={api} draft={editing} setDraft={setDraft} required={required} had={had} saved={saved} onNotice={onNotice} onDone={() => setDraft(null)} />
+        <DeliverableEditor api={api} draft={editing} setDraft={setDraft} rule={rule} had={had} saved={saved} onNotice={onNotice} onDone={() => setDraft(null)} />
       ) : had ? (
         <DeliverableView task={task} author={author} external={external} />
       ) : (
@@ -229,12 +242,14 @@ export function DeliverableSection({ api, may, archived = false, author, externa
   );
 }
 
-function DeliverableEditor({ api, draft, setDraft, required, had, saved, onNotice, onDone }: { api: SheetApi<LoadedTask>; draft: DeliverableDraft; setDraft: (draft: DeliverableDraft) => void; required: boolean; had: boolean; saved: { types: string[]; text: string | null }; onNotice?: (notice: string | null) => void; onDone: () => void }) {
+function DeliverableEditor({ api, draft, setDraft, rule, had, saved, onNotice, onDone }: { api: SheetApi<LoadedTask>; draft: DeliverableDraft; setDraft: (draft: DeliverableDraft) => void; rule: DeliverableRule; had: boolean; saved: { types: string[]; text: string | null }; onNotice?: (notice: string | null) => void; onDone: () => void }) {
   const { data, run, saving, setDirty } = api;
   const fields = updateFields(draft);
   const changed = deliverableChanged(saved, draft);
   const [problem, setProblem] = useState<string | null>(null);
   const key = useIntentKey(`deliverable:${data.task.version}:${JSON.stringify(fields)}`);
+  // Taking every type away from a task that has them waits for the room's rule: a required room would refuse it.
+  const waiting = rule === "loading" && had && !draft.types.length;
 
   useEffect(() => {
     setDirty(changed);
@@ -249,8 +264,8 @@ function DeliverableEditor({ api, draft, setDraft, required, had, saved, onNotic
   };
 
   const save = async () => {
-    if (saving) return;
-    const refused = deliverableProblem(draft, required, had);
+    if (saving || waiting) return;
+    const refused = deliverableProblem(draft, rule === "required", had);
     if (refused) {
       setProblem(refused);
       return;
@@ -283,7 +298,7 @@ function DeliverableEditor({ api, draft, setDraft, required, had, saved, onNotic
         <Button type="button" size="sm" variant="outline" className="min-h-11 sm:min-h-8" disabled={saving} onClick={finish}>
           Cancel
         </Button>
-        <Button type="button" size="sm" className="min-h-11 sm:min-h-8" disabled={saving} onClick={() => void save()}>
+        <Button type="button" size="sm" className="min-h-11 sm:min-h-8" disabled={saving || waiting} onClick={() => void save()}>
           {saving ? "Saving…" : "Save"}
         </Button>
       </div>

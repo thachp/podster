@@ -1050,7 +1050,7 @@ export function appServicesUploadCases() {
         await nothingDone(r, r.script);
       });
 
-      it("a disagreement that arises after the files are sent is refused at the write check, and no script is written", async () => {
+      it("the write check alone: a disagreement the before-check hook sets after the files are sent is refused, and no script is written", async () => {
         await github("/seed", repository(codeApp(false)));
         const r = await uploading();
         await ownLedger(r);

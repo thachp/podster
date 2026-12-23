@@ -954,7 +954,10 @@ const S = {
     svcRestore: false,
     svcSuspended: false,
     testfail: false,
+    tstEarlier: false,
     tstFileGone: false,
+    tstFileOver: false,
+    tstFileTaken: false,
     tstNewBuild: false,
     tstNoAnswer: false,
     tstReqMoved: false,
@@ -2985,7 +2988,10 @@ function overlays() {
       ['tstReqMoved', 'Marco becomes #18\'s requester', 'Elena hands #18 to Marco to look after. A test report notification about #18 goes to whoever asked for the task, so Elena\'s notifications about #18 leave Today and new reports on it reach Marco instead.', 'home', 'See it on Today'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
       ['tstScanBad', 'An evidence file doesn\'t pass its scan', 'On Report a test, the second file you attach is blocked by its scan and the third couldn\'t be checked. Each says so and won\'t be filed; Submit leaves them out.', 'testing', 'Try it in Testing'],
-      ['tstFileGone', 'A file you attached is removed elsewhere', 'You remove the first file you attach to Report a test from another tab. The form shows it as removed, so it won\'t be filed.', 'testing', 'Try it in Testing'],
+      ['tstFileGone', 'A file you attached is removed elsewhere', 'You remove files you attached to Report a test from another tab: the first after it\'s checked, and the fifth while it\'s still being checked. The fifth leaves the list. The form doesn\'t look at a checked file again, so it learns about the first when you submit: Podster refuses, nothing is filed, and the file shows as removed, so it won\'t be filed.', 'testing', 'Try it in Testing'],
+      ['tstEarlier', 'You still hold files from a form you closed', 'Podster counts files you attached to an earlier Report a test that no report names. Attaching another is refused with limit_exceeded, and the form says those files don\'t show here but clear themselves within 7 days.', 'testing', 'Try it in Testing'],
+      ['tstFileTaken', 'Another report holds a file you attached', 'When you submit, the first file you attached isn\'t one you uploaded for this report any more. Podster refuses with file_not_found and nothing is filed; the re-read can\'t find the file, so it leaves the list.', 'testing', 'Try it in Testing'],
+      ['tstFileOver', 'Podster counts the files as over the limit', 'When you submit, Podster finds the files over 100 MB together or more than 5, and refuses with limit_exceeded. Nothing is filed. Podster\'s count is the one that decides.', 'testing', 'Try it in Testing'],
       ['tstRmFail', 'Removing an evidence file fails', 'Remove on a file you attached, and Cancel\'s removals, can\'t reach Podster. The file stays listed, the form says nothing was removed, and that a file no report names clears itself within 7 days of its upload.', 'testing', 'Try it in Testing'],
       ['tstNoAnswer', 'Podster doesn\'t answer when you submit a report', 'The report may already have been filed. The form says so and offers Try again, which can\'t file it twice. Cancel then leaves the files you attached, because the report may hold them.', 'testing', 'Try it in Testing'],
       ['irwShort', 'Someone promises the last of the reward money first', 'While you raise a reward on an idea you accept, another acceptance uses what was left in the round. Your accept is refused and nothing changes; the reward shown when it was sent is still set aside.', 'ideas', 'Try it in Ideas'],
@@ -5887,11 +5893,22 @@ function tstReportRow(r, t) {
 }
 /* Evidence files (slice T5, the web's PR 1349): each is uploaded for this report first, then checked by the scanner. Only its
    uploader sees it until the report names it, and the uploader may remove it before filing. A file blocked by its scan, one that
-   couldn't be checked, or one removed elsewhere is never filed. The 5 files are counted as Podster counts them: those three don't
-   count. Podster decides who sees and who removes a file; the form only says what it answered. File names are text, never followed. */
-const TST_FILE_NAMES = ['ready-button-phone.png', 'order-list.mp4', 'console.txt', 'small-screen.png', 'notes.pdf', 'counter-tablet.png', 'network-log.har', 'ready-tap.mov'];
+   couldn't be checked, or one removed elsewhere is never filed. The 5 files and 100 MB are counted as Podster counts them: those three
+   don't count. The form checks them only to save a wasted upload; Podster decides, and its count also takes in files from a form you
+   closed. Like the web, the form re-reads a file only while it's uploading or being checked, so a checked file removed elsewhere shows
+   at Submit: Podster refuses, and the re-read marks it removed. Podster decides who sees and who removes a file; the form only says
+   what it answered. File names are text, never followed. */
+const TST_FILE_NAMES = [['ready-button-phone.png', 1200000], ['order-list.mp4', 48000000], ['console.txt', 20000], ['ready-tap.mov', 62000000], ['small-screen.png', 900000], ['notes.pdf', 300000], ['counter-tablet.png', 1400000], ['network-log.har', 3100000]];
 const TST_FILE_LINE = 'A file no report names clears itself within 7 days of its upload.';
+const TST_MB100 = 100000000;
+const TST_REFUSED = {
+  upload_limit: 'You already hold 5 files or 100 MB for your next report on this task, the most you can. Nothing was uploaded. Remove one first. Files from a form you closed don\'t show here, but a file no report names clears itself within 7 days of its upload.',
+  limit_exceeded: 'Together the files are over 100 MB, or there are more than 5. Nothing was filed. Remove one, then submit again.',
+  file_not_available: 'A file hasn\'t finished uploading, was blocked or failed its scan, or was removed. Nothing was filed. Remove it, then submit again.',
+  file_not_found: 'A file isn\'t one you uploaded for this report any more, or another report holds it. Nothing was filed. Remove it, then submit again.'
+};
 const tstCounted = (files) => files.filter((x) => ['blocked', 'failed', 'removed', 'aborted'].indexOf(x.st) < 0);
+const tstBytes = (files) => tstCounted(files).reduce((a, x) => a + x.size, 0);
 const tstUploading = (f) => f.files.find((x) => x.st === 'uploading');
 function tstFileState(x, filed) {
   const tail = filed ? '' : ', so it won\'t be filed';
@@ -5901,14 +5918,26 @@ function tstFiledFile(r, x, i) {
   return '<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mono" style="font-size:12.5px;word-break:break-all">' + esc(x.n) + ' <span class="faint">· ' + tstFileState(x, true) + '</span></span>' +
     (x.st === 'ready' ? '<button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-dl" data-r="' + r.id + '" data-i="' + i + '" aria-label="Download ' + esc(x.n) + '">Download</button>' : '') + '</span>';
 }
-// Attach: "What can go wrong" decides how the scan ends (end), by attach order: the 1st is removed elsewhere, the 2nd blocked, the 3rd unchecked.
+// Attach: "What can go wrong" decides what happens, by attach order: the 1st is removed elsewhere once checked (learned at Submit),
+// the 2nd is blocked, the 3rd can't be checked, and the 5th is removed elsewhere while being checked (its re-read finds nothing, so it leaves).
 function tstAttach(f) {
-  if (tstUploading(f) || f.unknown || tstCounted(f.files).length >= 5) return;
+  if (tstUploading(f) || f.unknown || tstCounted(f.files).length >= 5 || tstBytes(f.files) >= TST_MB100) return;
   const k = f.seq++; const base = TST_FILE_NAMES[k % TST_FILE_NAMES.length];
-  const n = k < TST_FILE_NAMES.length ? base : base.replace(/(\.[^.]+)$/, '-' + (Math.floor(k / TST_FILE_NAMES.length) + 1) + '$1');
-  const end = S.trouble.tstFileGone && k === 0 ? 'removed' : S.trouble.tstScanBad && k === 1 ? 'blocked' : S.trouble.tstScanBad && k === 2 ? 'failed' : 'ready';
-  const x = { id: k, n, st: 'uploading', end }; f.files.push(x); f.problem = '';
-  setTimeout(() => { if (x.st !== 'uploading') return; x.st = 'scanning'; render(); setTimeout(() => { if (x.st !== 'scanning') return; x.st = x.end; render(); }, 1600); }, 1200);
+  const n = k < TST_FILE_NAMES.length ? base[0] : base[0].replace(/(\.[^.]+)$/, '-' + (Math.floor(k / TST_FILE_NAMES.length) + 1) + '$1');
+  f.problem = '';
+  if (tstBytes(f.files) + base[1] > TST_MB100) { f.problem = n + ': a report\'s files can be at most 100 MB together. Nothing was uploaded.'; return; }
+  if (S.trouble.tstEarlier) { f.problem = n + ': ' + TST_REFUSED.upload_limit; return; }
+  const bad = S.trouble.tstScanBad; const gone = S.trouble.tstFileGone;
+  const x = { id: k, n, size: base[1], st: 'uploading', end: bad && k === 1 ? 'blocked' : bad && k === 2 ? 'failed' : 'ready', gone: gone && k === 0 ? 'checked' : gone && k === 4 ? 'scanning' : '' };
+  f.files.push(x);
+  setTimeout(() => {
+    if (x.st !== 'uploading') return; x.st = 'scanning'; render();
+    setTimeout(() => {
+      if (x.st !== 'scanning') return;
+      if (x.gone === 'scanning') { x.st = 'removed'; const i = f.files.indexOf(x); if (i >= 0) f.files.splice(i, 1); render(); return; }
+      x.st = x.end; render();
+    }, 1600);
+  }, 1200);
 }
 function tstRemove(f, v) {
   const x = f.files.find((y) => String(y.id) === v); if (!x || x.st === 'uploading' || f.unknown) return;
@@ -5939,7 +5968,7 @@ function tstForm(t) {
   const overall = '<div class="field"><span style="font-weight:600;font-size:13.5px">Overall</span>' + seg('Overall', 'tst-overall', null, f.overall, [['pass', 'Pass', anyFail ? 'Can\'t pass while an item failed' : ''], ['fail', 'Fail'], ['blocked', 'Blocked']]) +
     (f.overall === 'blocked' ? '<span class="faint" style="font-size:12.5px">Say what blocked you in the notes.</span>' : '') + '</div>';
   const notes = '<div class="field"><label for="tst-notes" style="font-weight:600;font-size:13.5px">Notes <span class="faint" style="font-weight:400">· Markdown, optional</span></label><textarea class="in mdta" id="tst-notes" rows="3" maxlength="4096" data-input="tst-notes">' + esc(f.notes) + '</textarea></div>';
-  const up = tstUploading(f); const full = tstCounted(f.files).length >= 5;
+  const up = tstUploading(f); const full = tstCounted(f.files).length >= 5 || tstBytes(f.files) >= TST_MB100;
   const ev = '<div class="field"><span style="font-weight:600;font-size:13.5px">Evidence <span class="faint" style="font-weight:400">· up to 5 files and 10 links</span></span>' +
     (f.files.length ? '<ul aria-label="Attached files" style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">' + f.files.map((x) => '<li style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mono" style="font-size:12.5px;word-break:break-all">' + esc(x.n) + ' <span class="faint">· ' + tstFileState(x) + '</span></span>' +
       (x.st === 'uploading' ? '' : '<button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-file-rm" data-v="' + x.id + '" aria-label="Remove ' + esc(x.n) + '"' + (up || f.unknown ? ' disabled' : '') + '>Remove</button>') + '</li>').join('') + '</ul>' : '') +
@@ -5947,6 +5976,7 @@ function tstForm(t) {
     (f.links.length ? '<span style="display:flex;flex-direction:column;gap:2px">' + f.links.map((l) => '<span class="mono faint" style="font-size:12.5px">' + esc(l) + '</span>').join('') + '</span>' : '') +
     '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn ghost" data-act="tst-file"' + (full || up || f.unknown ? ' disabled' : '') + '>Attach a file</button><input class="in mono" style="flex:1;min-width:180px;height:32px" data-input="tst-link" value="' + esc(f.link) + '" placeholder="https:// a link, shown as text" aria-label="Add a link"><button type="button" class="btn ghost" data-act="tst-link-add"' + (f.links.length >= 10 ? ' disabled' : '') + '>Add link</button></span>' +
     '<span class="faint" style="font-size:12px">Only you see a file until the report is filed. Cancel removes the files you attached, unless the report may already have been filed.</span>' +
+    '<span class="faint" style="font-size:12px">Podster\'s 5 files and 100 MB also count files from a form you closed that no report names yet.</span>' +
     (f.problem ? '<div class="confirm" role="alert"><span class="muted">' + esc(f.problem) + '</span></div>' : '') + '</div>';
   const stale = f.stale ? '<div class="confirm"><b>#' + t.id + ' changed after you opened this form.</b><span class="muted">Nothing was filed. The items below are the task as it is now. Check them, then submit again.</span></div>' : '';
   return '<div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px" aria-label="Report a test"><div style="display:flex;align-items:center;gap:8px"><b style="flex:1;font-size:15px">Report a test on #' + t.id + '</b><button class="x" data-act="tst-cancel" aria-label="Close"' + (up ? ' disabled' : '') + '>' + I.x + '</button></div>' +
@@ -5984,7 +6014,7 @@ function tstAct(a, el) {
       else toast(X.on ? 'Testing turned on. Every report is back as it was.' : 'Testing turned off. New reports are refused, and every report is kept.');
       if (!X.on) X.form = null;
       break;
-    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.link = null; X.fu = null; X.erase = null; break;
+    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.left = null; X.link = null; X.fu = null; X.erase = null; break;
     case 'tst-open': X.open = X.open === v ? null : v; X.link = null; X.fu = null; X.erase = null; break;
     case 'tst-new': if (t && tstCanReport(w, t)) { X.form = tstNewForm(t); X.left = null; } break;
     case 'tst-cancel': if (f) tstCancel(f); break;
@@ -6007,7 +6037,13 @@ function tstAct(a, el) {
       if (tstUploading(f)) break;
       if (S.trouble.tstStale) { S.trouble.tstStale = false; f.stale = true; f.crit = tstCrit(t).slice(); f.items = f.crit.map(() => ({ r: '', note: '' })); f.overall = ''; break; }
       if (S.trouble.tstNoAnswer) { S.trouble.tstNoAnswer = false; f.unknown = true; break; }
-      const kept = tstCounted(f.files); const left = f.files.length - kept.length;
+      // Podster's refusals of the files: nothing is filed, and the form re-reads each file so the bad one shows why.
+      const kept = tstCounted(f.files);
+      const gone = kept.filter((y) => y.gone); f.problem = '';
+      if (gone.length) { gone.forEach((y) => { y.st = 'removed'; }); f.problem = TST_REFUSED.file_not_available; break; }
+      if (S.trouble.tstFileTaken && kept.length) { S.trouble.tstFileTaken = false; f.files.splice(f.files.indexOf(kept[0]), 1); f.problem = TST_REFUSED.file_not_found; break; }
+      if (S.trouble.tstFileOver && kept.length) { S.trouble.tstFileOver = false; f.problem = TST_REFUSED.limit_exceeded; break; }
+      const left = f.files.length - kept.length;
       const id = 'trp_' + (X.reports.length + 1);
       X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: kept, links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
       tstNotify(t, w); X.form = null; X.open = id;

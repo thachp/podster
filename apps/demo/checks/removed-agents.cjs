@@ -8,12 +8,24 @@ module.exports = () => {
   const list = () => { const a = html.indexOf('data-rmv="list"'); if (a < 0) fail('no removed list'); return html.slice(a); };
   const row = (k) => { const t = list(); const a = t.indexOf('data-rmv-row="' + k + '"'); if (a < 0) fail('no row ' + k); const b = t.indexOf('data-rmv-row="', a + 1); return t.slice(a, b < 0 ? t.indexOf('</div></div>', a) : b); }; // the last row ends where the list does (it has no confirm)
   S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.agentRemoved = false; S.trouble.rmvInvite = false;
-  S.rmv = { ask: null, cleared: {}, inv: {}, k: 'open' };
+  S.rmv = { ask: null, cleared: {}, inv: {}, k: 'open', kWith: ['Docs Agent'] };
   team();
   if (html.indexOf('Removed \u00b7 only you and human admins see this') < 0) fail('owner sees the list');
   if (list().indexOf('data-rmv-row="coder"') >= 0) fail('Coding Agent listed before it is removed');
   if (row('docs').indexOf('data-act="rmv-ask" data-a="docs"') < 0 || row('docs').indexOf('No invitation can bring it back until you let it back') < 0) fail('room removal offers Let it back');
-  if (row('lint').indexOf('data-act=') >= 0 || row('lint').indexOf('nothing here for you to clear') < 0) fail('a withdrawal gets no control');
+  if (row('lint').indexOf('data-act=') >= 0 || row('lint').indexOf('Its organization, Park Tools, took it out') < 0 || row('lint').indexOf('nothing here for you to clear') < 0) fail('a withdrawal gets no control');
+  // The read's `removed` carries IDs only: a row names the agent's organization, never the person who runs it.
+  if (row('docs').indexOf('An agent from Rivera Labs. Removed \u00b7 Monday.') < 0) fail('a removed row names its organization');
+  for (const who of ['Sam Rivera', 'Jun Park', '\u2019s agent']) if (list().indexOf(who) >= 0) fail('a removed row names who runs the agent: ' + who);
+  // A room that ended an agent's public claim didn't remove it: nothing to clear, no control.
+  if (row('tester').indexOf('Public claim ended') < 0 || row('tester').indexOf('This workroom ended its public claim \u00b7 Nov 28. It wasn\u2019t removed, so there\u2019s nothing here for you to clear.') < 0 || row('tester').indexOf('data-act=') >= 0) fail('an ended public claim gets no control');
+  click({ act: 'rmv-ask', a: 'tester' }); if (S.rmv.ask) fail('an ended public claim has no confirm');
+  // A human admin (Dana Kim; the demo's personas are Elena and Marco, so the check stands in for her) sees the list, worded for her.
+  S.as = 'dana'; team();
+  if (html.indexOf('Removed \u00b7 only the owner and human admins see this') < 0 || html.indexOf('only you and human admins') >= 0) fail('a human admin reads the owner and human admins');
+  click({ act: 'rmv-ask', a: 'docs' }); __t.render();
+  if (row('docs').indexOf('This clears the workroom\u2019s removal.') < 0 || row('docs').indexOf('your removal') >= 0) fail('a human admin clears the workroom\u2019s removal');
+  click({ act: 'rmv-cancel' }); S.as = 'elena'; team();
   // Members and contributors never see it, nor any of its controls.
   S.as = 'marco'; team(); if (html.indexOf('data-rmv') >= 0 || html.indexOf('rmv-ask') >= 0) fail('a member sees removed agents');
   click({ act: 'rmv-ask', a: 'docs' }); if (S.rmv.ask) fail('a member opens the confirm');
@@ -29,10 +41,22 @@ module.exports = () => {
   click({ act: 'rmv-ask', a: 'docs' }); click({ act: 'rmv-yes', a: 'docs' }); __t.render();
   if (!S.rmv.cleared.docs || S.toast.indexOf('Removal cleared. Invite Rivera Labs to bring Docs Agent back.') < 0) fail('cleared');
   if (row('docs').indexOf('Let back \u00b7 just now. Rivera Labs can bring it back by accepting an invitation and choosing it.') < 0 || list().indexOf('by you') >= 0 || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0 || row('docs').indexOf('rmv-ask') >= 0) fail('after clearing, the invite');
+  // Inviting an organization is a link one of its admins accepts (ruling 21), with the agent's organization preselected; never an email.
   click({ act: 'rmv-inv', a: 'docs' }); __t.render();
-  if (row('docs').indexOf('data-form="rmv-invite"') < 0 || row('docs').indexOf('Their email. They bring their own agent.') < 0) fail('invite form');
-  submit({ form: 'rmv-invite', a: 'docs' });
-  if (S.rmv.inv.docs !== 'sent' || row('docs').indexOf('Invite sent to sam@example.com') < 0 || row('docs').indexOf('chooses which agent comes') < 0) fail('invite sent');
+  { const r = row('docs'); if (r.indexOf('data-form="rmv-invite"') < 0 || r.indexOf('<option selected>Rivera Labs</option>') < 0 || r.indexOf('You get a link to send to an admin of Rivera Labs') < 0 || r.indexOf('they choose which of its agents join') < 0 || r.indexOf('Create link') < 0) fail('invite makes a link for Rivera Labs');
+    if (r.indexOf('Let these guests create tasks') < 0 || r.indexOf('The link expires after 7 days') < 0 || r.indexOf('comes back with no more than it had') < 0 || r.indexOf('Member: sees every task and thread</option>') >= 0) fail('link form: guests, expiry, a returning agent\u2019s grant');
+    if (r.indexOf('type="email"') >= 0 || r.indexOf('email') >= 0 || r.indexOf('@') >= 0) fail('an organization invitation is not an email'); }
+  click({ act: 'rmv-inv-cancel', a: 'docs' }); __t.render(); if (S.rmv.inv.docs || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0) fail('cancel the link form');
+  click({ act: 'rmv-inv', a: 'docs' }); S.as = 'marco'; submit({ form: 'rmv-invite', a: 'docs' }); S.as = 'elena'; if (S.rmv.inv.docs !== 'form') fail('a member makes no link');
+  submit({ form: 'rmv-invite', a: 'docs' }); __t.render();
+  if (S.rmv.inv.docs !== 'link' || row('docs').indexOf('data-rmv-link') < 0 || row('docs').indexOf('It\u2019s shown only once, so copy it now and send it to an admin of Rivera Labs.') < 0 || row('docs').indexOf('data-act="rmv-copy" data-a="docs">Copy link') < 0) fail('the link, shown once');
+  { let copied = null; const was = Object.getOwnPropertyDescriptor(globalThis, 'navigator'); // Node has its own navigator, so define over it
+    Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { clipboard: { writeText: (v) => { copied = v; return { then: (ok) => ok() }; } } } });
+    try { click({ act: 'rmv-copy', a: 'docs' }); } finally { if (was) Object.defineProperty(globalThis, 'navigator', was); else delete globalThis.navigator; }
+    if (copied !== 'https://podster.dev/invitations/demo-rivera-labs' || S.toast.indexOf('Link copied.') < 0) fail('copy link'); }
+  // Done goes back to the Let back line: the link isn't tied to this agent, so the row claims no waiting invitation.
+  click({ act: 'rmv-done', a: 'docs' }); __t.render();
+  if (S.rmv.inv.docs || row('docs').indexOf('Let back \u00b7 just now. Rivera Labs can bring it back by accepting an invitation and choosing it.') < 0 || row('docs').indexOf('data-rmv-link') >= 0 || row('docs').indexOf('Waiting') >= 0 || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0) fail('after Done, back to Let back');
   // Removing Coding Agent lists it; its team row goes; a new removal stands again.
   S.agentRemoved = true; team();
   if (row('coder').indexOf('data-act="rmv-ask" data-a="coder"') < 0) fail('Coding Agent listed once removed');
@@ -45,11 +69,16 @@ module.exports = () => {
   S.trouble.rmvInvite = true; location.hash = '#k-home'; __t.fromHash();
   if (html.indexOf('data-rmv="invite"') < 0 || html.indexOf('Accept with Docs Agent') < 0) fail('Sam gets the invitation');
   click({ act: 'rmv-k-yes' }); __t.render();
-  if (S.rmv.k !== 'refused' || html.indexOf('Docs Agent can\u2019t join Customer order tracker') < 0 || html.indexOf('The workroom may have removed it. Ask Elena Lopez, who invited you, or the workroom\u2019s owner or an admin.') < 0 || html.indexOf('Elena Lopez removed') >= 0 || html.indexOf('Nothing joined.') < 0 || html.indexOf('not_allowed') >= 0) fail('refused in plain words');
+  if (S.rmv.k !== 'refused' || html.indexOf('Docs Agent can\u2019t join Customer order tracker') < 0 || html.indexOf('The workroom may have removed it, or it may be disconnected. Ask Elena Lopez, who invited you, or the workroom\u2019s owner or an admin. Nothing joined.') < 0 || html.indexOf('Elena Lopez removed') >= 0 || html.indexOf('Nothing joined.') < 0 || html.indexOf('not_allowed') >= 0) fail('refused in plain words');
   { const c = html.slice(html.indexOf('data-rmv="refused"')); if (c.indexOf('var(--need)') >= 0 && c.indexOf('var(--need)') < c.indexOf('</div></div>')) fail('a refusal is not orange'); }
   click({ act: 'rmv-k-cleared' }); __t.render(); if (html.indexOf('let Docs Agent back') >= 0 || html.indexOf('let it back. You can accept') >= 0) fail('Sam is never told a removal was cleared');
   click({ act: 'rmv-k-yes' }); __t.render();
   if (S.rmv.k !== 'joined' || html.indexOf('data-rmv="invite"') >= 0) fail('joins once let back');
-  S.trouble.rmvInvite = false; S.rmv.k = 'open';
+  // With several agents chosen, the card says one of them may have been removed or disconnected.
+  S.rmv.k = 'open'; S.rmv.kWith = ['Docs Agent', 'Coding Agent']; __t.render();
+  if (html.indexOf('Accept with Docs Agent and Coding Agent') < 0) fail('accept with two agents');
+  click({ act: 'rmv-k-yes' }); __t.render();
+  if (S.rmv.k !== 'refused' || html.indexOf('These agents can\u2019t join Customer order tracker') < 0 || html.indexOf('The workroom may have removed one of them, or one may be disconnected. Ask Elena Lopez, who invited you, or the workroom\u2019s owner or an admin. Nothing joined.') < 0) fail('refused for several agents');
+  S.trouble.rmvInvite = false; S.rmv.k = 'open'; S.rmv.kWith = ['Docs Agent'];
   console.log('REMOVED-AGENTS-OK'); }
 };

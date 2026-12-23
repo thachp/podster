@@ -136,23 +136,47 @@ describe("sending a Testing command again (decision 11, rejected: never a second
     expect(screen.queryByRole("form", { name: "Report a test" })).toBeNull();
   });
 
-  it("keeps the key through a 409 and an edit, and takes a new one only after a definite answer", async () => {
-    state.answers.push(async () => ({ ok: false, status: 409, code: "version_conflict" }), async () => ({ ok: false, status: 422, code: "report_inconsistent" }));
+  it.each([
+    [409, "version_conflict"],
+    [429, "report_limit"],
+    [422, "report_inconsistent"],
+  ])("takes a new key after a definite refusal, %i %s, since nothing was filed", async (status, code) => {
+    state.answers.push(async () => ({ ok: false, status, code }));
     await show();
     const form = fillReport();
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
     });
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(state.keys).toHaveLength(2);
+    expect(state.keys[1]).not.toBe(state.keys[0]);
+  });
+
+  it("keeps the key through an unknown outcome and an edit, and after idempotency_mismatch Try again sends the earlier attempt", async () => {
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: false, status: 422, code: "idempotency_mismatch" }));
+    await show();
+    const form = fillReport();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    const first = JSON.stringify(state.sent[0].body);
     fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 1" })).getByRole("button", { name: "Not tested" }));
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
     });
+    // The earlier attempt was stored under this key, so it may have filed: still held, and Try again is offered.
+    expect(screen.getByRole("status")).toHaveTextContent("We can't tell whether this saved.");
     await act(async () => {
-      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
     expect(state.keys).toHaveLength(3);
-    expect(state.keys[1]).toBe(state.keys[0]);
-    expect(state.keys[2]).not.toBe(state.keys[0]);
+    expect(new Set(state.keys).size).toBe(1);
+    expect(JSON.stringify(state.sent[1].body)).not.toBe(first);
+    expect(JSON.stringify(state.sent[2].body)).toBe(first);
+    expect(screen.queryByRole("form", { name: "Report a test" })).toBeNull();
   });
 
   it("resends a follow-up under the same key after a 5xx", async () => {

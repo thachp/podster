@@ -244,6 +244,8 @@ describe("a test report's evidence files (testing slice T5)", () => {
   it.each([
     [429, "rate_limited"],
     [401, "unauthorized"],
+    [403, "not_allowed"],
+    [404, "not_found"],
   ])("stays held when Try again after an unknown outcome gets a %i %s: Remove, Attach and Cancel keep the files", async (status, code) => {
     await show();
     const form = openForm();

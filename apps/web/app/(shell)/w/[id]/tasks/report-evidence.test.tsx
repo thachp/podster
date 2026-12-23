@@ -4,6 +4,7 @@ import type { SheetApi } from "@/components/sheet/target-sheet";
 
 const state = vi.hoisted(() => ({
   sent: [] as { path: string; body: unknown }[],
+  keys: [] as (string | undefined)[],
   answers: [] as (() => Promise<unknown>)[],
   reads: {} as Record<string, unknown>,
   uploads: [] as { name: string; options: { reportTaskId?: string; taskId?: string } }[],
@@ -16,8 +17,9 @@ vi.mock("@/lib/gateway/client", () => ({
     if (path.includes("/test-reports")) return state.list;
     return state.reads[path] ?? { ok: false, status: 404, code: "file_not_found" };
   },
-  clientCommand: async (path: string, body: unknown) => {
+  clientCommand: async (path: string, body: unknown, init: { idempotencyKey?: string } = {}) => {
     state.sent.push({ path, body });
+    state.keys.push(init.idempotencyKey);
     const next = state.answers.shift();
     return next ? next() : { ok: true, data: { id: "trp_new" } };
   },
@@ -78,6 +80,7 @@ const submit = async (form: HTMLElement) => {
 beforeEach(() => {
   document.body.innerHTML = "";
   state.sent.length = 0;
+  state.keys.length = 0;
   state.answers.length = 0;
   state.reads = {};
   state.uploads.length = 0;
@@ -236,6 +239,31 @@ describe("a test report's evidence files (testing slice T5)", () => {
     state.sent.length = 0;
     fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
     expect(state.sent).toEqual([]);
+  });
+
+  it.each([
+    [429, "rate_limited"],
+    [401, "unauthorized"],
+  ])("stays held when Try again after an unknown outcome gets a %i %s: Remove, Attach and Cancel keep the files", async (status, code) => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: false, status, code }), async () => ({ ok: false, status, code }));
+    await submit(form);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+    expect(within(form).getByRole("button", { name: "Remove one.png" })).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeDisabled();
+    await submit(form);
+    expect(state.keys).toHaveLength(3);
+    expect(new Set(state.keys).size).toBe(1);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([]);
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("The files you attached weren't removed, because the report may already have been filed with them.");
   });
 
   it("turns Remove and Attach a file on again after a definite refusal", async () => {

@@ -8,6 +8,7 @@ vi.mock("@/lib/gateway/client", () => ({
     state.reads.push(path);
     if (path.endsWith("/testing/settings")) return state.settings;
     if (path.includes("/test-reports")) return state.list;
+    if (path.endsWith("/tasks?limit=100")) return { ok: true, data: { tasks: [{ id: "tsk_2", title: "Bug", key: "ORD-2" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
   clientCommand: async (path: string, body: unknown, init: { method?: string; idempotencyKey?: string } = {}) => {
@@ -155,28 +156,76 @@ describe("sending a Testing command again (decision 11, rejected: never a second
     expect(state.keys[1]).not.toBe(state.keys[0]);
   });
 
-  it("keeps the key through an unknown outcome and an edit, and after idempotency_mismatch Try again sends the earlier attempt", async () => {
-    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: false, status: 422, code: "idempotency_mismatch" }));
+  it("goes back to the first attempt that may have committed: A lost, B lost, C mismatch, then Try again sends A", async () => {
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: false, status: 0, code: "network" }), async () => ({ ok: false, status: 422, code: "idempotency_mismatch" }));
+    await show();
+    const form = fillReport();
+    const submit = async () => {
+      await act(async () => {
+        fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+      });
+    };
+    await submit();
+    fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 1" })).getByRole("button", { name: "Not tested" }));
+    await submit();
+    fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 2" })).getByRole("button", { name: "Not tested" }));
+    await submit();
+    const bodies = state.sent.map((sent) => JSON.stringify(sent.body));
+    expect(new Set(bodies).size).toBe(3);
+    // A mismatch says an earlier attempt committed: still held, and Try again is offered.
+    expect(screen.getByRole("status")).toHaveTextContent("We can't tell whether this saved.");
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+    expect(state.keys).toHaveLength(4);
+    expect(new Set(state.keys).size).toBe(1);
+    expect(JSON.stringify(state.sent[3].body)).toBe(bodies[0]);
+    expect(screen.queryByRole("form", { name: "Report a test" })).toBeNull();
+  });
+
+  it.each([
+    [429, "rate_limited"],
+    [401, "unauthorized"],
+  ])("never lets a %i %s after an unknown outcome release the key, since it came before the replay check", async (status, code) => {
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: false, status, code }));
     await show();
     const form = fillReport();
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
     });
-    const first = JSON.stringify(state.sent[0].body);
-    fireEvent.click(within(within(form).getByRole("group", { name: "Result for item 1" })).getByRole("button", { name: "Not tested" }));
-    await act(async () => {
-      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
-    });
-    // The earlier attempt was stored under this key, so it may have filed: still held, and Try again is offered.
-    expect(screen.getByRole("status")).toHaveTextContent("We can't tell whether this saved.");
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
+    expect(screen.getByRole("button", { name: "Try again" })).toBeInTheDocument();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
     expect(state.keys).toHaveLength(3);
     expect(new Set(state.keys).size).toBe(1);
-    expect(JSON.stringify(state.sent[1].body)).not.toBe(first);
-    expect(JSON.stringify(state.sent[2].body)).toBe(first);
-    expect(screen.queryByRole("form", { name: "Report a test" })).toBeNull();
+  });
+
+  it.each([
+    ["erase", "Erase what it says…", "Erase", "Erase what this report says?"],
+    ["link", "Link a bug…", "Link", "Link a bug to this report"],
+    ["follow-up", "Create a follow-up…", "Create task", "Create a follow-up to this task"],
+  ])("closes the %s form when Try again succeeds, so it can't be sent under a new key", async (_name, opener, action, heading) => {
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: true, data: report }));
+    await show();
+    const section = screen.getByRole("region", { name: /Testing/ });
+    fireEvent.click(within(section).getByRole("button", { name: /You · person/ }));
+    await act(async () => {
+      fireEvent.click(within(section).getByRole("button", { name: opener }));
+    });
+    await act(async () => {
+      fireEvent.click(within(section).getByRole("button", { name: action }));
+    });
+    expect(section).toHaveTextContent(heading);
+    await act(async () => {
+      fireEvent.click(within(section).getByRole("button", { name: "Try again" }));
+    });
+    expect(state.sent).toHaveLength(2);
+    expect(new Set(state.keys).size).toBe(1);
+    expect(section).not.toHaveTextContent(heading);
   });
 
   it("resends a follow-up under the same key after a 5xx", async () => {

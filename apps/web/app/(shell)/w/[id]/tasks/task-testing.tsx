@@ -53,28 +53,35 @@ const explainReport = (code: string, status: number) => explainReportFiles(code)
 type Attempt = { path: string; body: Record<string, unknown>; method?: "POST" | "PUT"; key: string };
 
 /**
- * Whether a send's outcome can't be told, so it may have committed: no answer (a lost response or a send that threw), a
- * server error, or `idempotency_mismatch`, which says an earlier attempt under this intent's key was stored, so it may have
- * filed. Every other answer is definite: a success, or a refusal after which nothing was filed, a 409 such as
- * `version_conflict` or `file_not_available`, a 422 and a 429 included. This is the one place that decides: `useSender` keeps
- * the intent's key, its Try again and `held` from it, and Cancel and the evidence files follow `held`.
+ * Whether a send's outcome can't be told, so it may have committed: no answer (a lost response or a send that threw) or a
+ * server error. `idempotency_mismatch` counts too: the API stores an answer only when a command commits, so it says an
+ * earlier attempt under this key did commit. Any other refusal is definite about this attempt only: some (the gateway's
+ * per-person `rate_limited`, a 401 from an expired session, a 403 or 404 before the replay check) come before the API looks
+ * at the key, so they say nothing about an earlier attempt under it. `useSender` decides from this what a key still holds.
  */
 export const outcomeUnknown = (result: GatewayResult<unknown> | null) => result === null || (!result.ok && (result.status === 0 || result.status >= 500 || result.code === "idempotency_mismatch"));
 
 /**
+ * One intent's key. `latest` is what was last sent under it. `committed` is the first attempt under it whose outcome was
+ * unknown, so it may have committed: once set, only a success (a new commit, or the stored answer replayed) releases the key.
+ */
+type Held = { key: string; latest: Attempt; committed: Attempt | null };
+
+/**
  * Report a test, link a bug, create a follow-up and erase, sent through the Sheet's `run`. Each intent takes one idempotency
- * key, made when it's first sent and kept until a success or a definite refusal (not `outcomeUnknown`). After an unknown outcome Try
- * again resends the same attempt under the same key, as `useCommands`' Try again does; sending the intent again, edited or
- * not, goes under that key too. The API answers a committed attempt from what it stored, so nothing is filed twice. Only
- * one send is out at a time, and the buttons are disabled meanwhile.
+ * key, made when it's first sent. Without an unknown outcome under it, a success or any refusal releases it. After an
+ * unknown outcome it's kept until a success: a later refusal under it never releases it, since it may have come before the
+ * replay check. Try again resends the attempt that may have committed, under the same key, as `useCommands`' Try again
+ * does; sending the intent again, edited or not, goes under that key too. The API answers a committed attempt from what it
+ * stored, so nothing is filed twice. Only one send is out at a time, and the buttons are disabled meanwhile.
  */
 export type Sender = {
   busy: boolean;
   /** The intent whose outcome is unknown, for its Try again. */
   unknown: string | null;
   /**
-   * Whether an attempt of this intent is out or was sent without a definite answer (`outcomeUnknown`), so it may have
-   * committed. Until it settles, nothing may act as though it didn't. A definite refusal, a 409 or a 429 included, settles it.
+   * Whether an attempt of this intent is out, or one under its key had an unknown outcome and no success has come since, so
+   * it may have committed. Until then nothing may act as though it didn't.
    */
   held: (intent: string) => boolean;
   send: <R>(intent: string, path: string, body: Record<string, unknown>, method?: "POST" | "PUT") => Promise<GatewayResult<R> | null>;
@@ -82,7 +89,7 @@ export type Sender = {
 };
 
 export function useSender(api: SheetApi<Loaded>): Sender {
-  const held = useRef(new Map<string, Attempt>());
+  const keys = useRef(new Map<string, Held>());
   const flying = useRef(false);
   const [busy, setBusy] = useState(false);
   const [unknown, setUnknown] = useState<string | null>(null);
@@ -90,17 +97,20 @@ export function useSender(api: SheetApi<Loaded>): Sender {
     if (flying.current) return null;
     flying.current = true;
     setBusy(true);
-    const prior = held.current.get(intent);
-    held.current.set(intent, attempt);
+    const committed = keys.current.get(intent)?.committed ?? null;
+    keys.current.set(intent, { key: attempt.key, latest: attempt, committed });
     try {
       const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), intent === "report" ? explainReport : explain);
-      if (outcomeUnknown(result)) {
-        setUnknown(intent);
-        // An edited body under a key an earlier attempt used: Try again sends that earlier attempt, which gets its stored answer.
-        if (prior && result && !result.ok && result.code === "idempotency_mismatch") held.current.set(intent, prior);
-      } else {
+      if (result?.ok) {
+        keys.current.delete(intent);
         setUnknown((current) => (current === intent ? null : current));
-        held.current.delete(intent);
+      } else if (outcomeUnknown(result) || committed) {
+        // Kept: the first attempt that may have committed stays the one Try again sends, so a mismatch leads back to it.
+        keys.current.set(intent, { key: attempt.key, latest: attempt, committed: committed ?? attempt });
+        setUnknown(intent);
+      } else {
+        keys.current.delete(intent);
+        setUnknown((current) => (current === intent ? null : current));
       }
       return result;
     } finally {
@@ -111,11 +121,12 @@ export function useSender(api: SheetApi<Loaded>): Sender {
   return {
     busy,
     unknown,
-    held: (intent) => flying.current || held.current.has(intent),
-    send: (intent, path, body, method) => fire(intent, { path, body, method, key: held.current.get(intent)?.key ?? crypto.randomUUID() }),
+    held: (intent) => flying.current || Boolean(keys.current.get(intent)?.committed),
+    send: (intent, path, body, method) => fire(intent, { path, body, method, key: keys.current.get(intent)?.key ?? crypto.randomUUID() }),
     retry: (intent) => {
-      const prior = held.current.get(intent);
-      return prior ? fire(intent, prior) : Promise.resolve(null);
+      const held = keys.current.get(intent);
+      const attempt = held?.committed ?? held?.latest;
+      return attempt ? fire(intent, attempt) : Promise.resolve(null);
     },
   };
 }

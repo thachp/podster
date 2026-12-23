@@ -999,6 +999,81 @@ export function appServicesUploadCases() {
       expect(JSON.stringify(bindings)).not.toContain(production);
     });
 
+    // Ruling 117, F-7: a release's environment (`environment_of`, no row being production) and its label's kind must
+    // agree, or no store, service database or script is made for it. The recheck's label rule holds it first, in the
+    // upload's first transaction and again just before the write (`release_commit::label_live`): production needs the
+    // room's current label, which the room's schema keeps a production label (`app_label`'s CHECK), and a preview needs
+    // a live preview label, so a disagreement fails `release_label_retired` before anything is read, made or sent.
+    // `store_environment_matches` in the write check stays behind it, unreachable while that rule holds.
+    describe("refuses a release whose environment and label disagree (ruling 117, F-7)", () => {
+      const nothingDone = async (r: Room, script: string) => {
+        expect(await failure(r.room)).toEqual({ state: "failed", failure_code: "release_label_retired" });
+        expect(await creates()).toEqual([]);
+        expect(await resources(r)).toEqual([]);
+        expect(await record(r.room)).toEqual([]);
+        const seen = await providerState(script);
+        expect(seen.calls.map((call) => call.op)).not.toContain("session");
+        expect(seen.written).toBeNull();
+        expect(await servicesRecord(r)).toEqual([{ services_version: 1, bindings_json: null }]);
+      };
+
+      it("a preview release whose environment row is missing: read as production under a preview label", async () => {
+        await github("/seed", repository(codeApp(true)));
+        const r = await uploading();
+        await ownLedger(r);
+        await withService(r);
+        const previewLabel = `${r.label.slice(0, 20)}pv`;
+        const script = `${previewLabel}.${REL}`;
+        await inRoom(r.room, (sql) => {
+          sql.exec("INSERT INTO app_label (label, kind, created_at) VALUES (?, 'preview', 1)", previewLabel);
+          sql.exec("INSERT INTO preview_slot (id, label, current, access_epoch, created_at, updated_at) VALUES (?, ?, 1, 0, 1, 1)", `pvw_${"8f".repeat(16)}`, previewLabel);
+          // No release_environment row: the release reads as production, asked for by the requester with the grant.
+          sql.exec("UPDATE release SET label = ?, script_name = ? WHERE id = ?", previewLabel, script, REL);
+        });
+        const answer = await servicesOn(() => upload(r.room));
+        expect([answer.status, answer.body.state, answer.body.uploaded]).toEqual([200, "failed", false]);
+        await nothingDone(r, script);
+      });
+
+      it("a preview release under the production label", async () => {
+        await github("/seed", repository(codeApp(true)));
+        const r = await uploading();
+        await ownLedger(r);
+        await withService(r);
+        await inRoom(r.room, (sql) => {
+          // A preview is a person's who may make one: the room's admin asked for it.
+          sql.exec("UPDATE release SET requested_by = (SELECT principal_id FROM member WHERE role = 'admin' LIMIT 1) WHERE id = ?", REL);
+          sql.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", REL);
+        });
+        const answer = await servicesOn(() => upload(r.room));
+        expect([answer.status, answer.body.state, answer.body.uploaded]).toEqual([200, "failed", false]);
+        await nothingDone(r, r.script);
+      });
+
+      it("the write check alone: a disagreement the before-check hook sets after the files are sent is refused, and no script is written", async () => {
+        await github("/seed", repository(codeApp(false)));
+        const r = await uploading();
+        await ownLedger(r);
+        const previewLabel = `${r.label.slice(0, 20)}pv`;
+        const script = `${previewLabel}.${REL}`;
+        await inRoom(r.room, (sql) => {
+          sql.exec("INSERT INTO app_label (label, kind, created_at) VALUES (?, 'preview', 1)", previewLabel);
+          sql.exec("INSERT INTO preview_slot (id, label, current, access_epoch, created_at, updated_at) VALUES (?, ?, 1, 0, 1, 1)", `pvw_${"8f".repeat(16)}`, previewLabel);
+          sql.exec("UPDATE release SET label = ?, script_name = ?, requested_by = (SELECT principal_id FROM member WHERE role = 'admin' LIMIT 1) WHERE id = ?", previewLabel, script, REL);
+          sql.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", REL);
+          // The admin also holds the deploy grant, so the recheck holds whether the release reads as preview or production.
+          sql.exec("INSERT INTO provider_grant (id, principal_id, provider, provider_repo_id, action, delegated_by, created_at) VALUES ('pgr_adm', (SELECT principal_id FROM member WHERE role = 'admin' LIMIT 1), 'github', ?, 'deploy', ?, 1)", REPO, OWNER.id);
+        });
+        await beforeCheck(r.room, `DELETE FROM release_environment WHERE release_id = '${REL}'`);
+        const answer = await servicesOn(() => upload(r.room));
+        expect([answer.status, answer.body.state, answer.body.uploaded]).toEqual([200, "failed", false]);
+        expect(await failure(r.room)).toEqual({ state: "failed", failure_code: "release_label_retired" });
+        const seen = await providerState(script);
+        expect(seen.calls.map((call) => call.op)).not.toContain("script");
+        expect(seen.written).toBeNull();
+      });
+    });
+
     it("binds a made database again with no create, binds nothing for a disconnected service, and gives a static release none", async () => {
       await github("/seed", repository(codeApp(false)));
       const r = await uploading();

@@ -47,7 +47,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
   want('both: requirement wins', form(), 'This workroom needs a deliverable on new tasks. Pick at least one type.'); none('both: no words-only message', form(), 'Pick at least one type for this text');
   input('dlv-text', ''); click({ act: 'dlv-clear' });
   // While the room's rule is still loading the heading says neither optional nor required, and Create waits only while no type is picked.
-  const createBtn = () => { const h = form(); const i = h.indexOf('<button class="btn primary" type="submit"'); return h.slice(i, h.indexOf('</button>', i)); };
+  const createBtn = () => { const h = form(); const i = h.indexOf('<button class="btn primary" type="submit"'); if (i < 0) fail('no Create button'); return h.slice(i, h.indexOf('</button>', i)); };
   S.trouble.dlvRuleWait = true; __t.render();
   want('loading label', form(), 'Deliverable <span class="faint" style="font-weight:400">\u00b7 what to hand in \u00b7 checking this workroom\'s rule\u2026</span>'); none('loading label', form(), 'required in this workroom', 'what to hand in, optional');
   if (createBtn().indexOf(' disabled') < 0) fail('create enabled with no type while loading'); submit('newtask'); if (S.tasks.length !== n0 || S.dlv.nt.err) fail('create went ahead while loading');
@@ -56,7 +56,10 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // If it can't tell (failed or slow read), the neutral heading; Create goes ahead and the server's refusal says what the room requires.
   click({ act: 'trouble-set', k: 'dlvRuleFail' }); if (S.trouble.dlvRuleWait || !S.dlv.nt || S.dlv.nt.types.length) fail('both rule switches on, or the form reset');
   want('unknown label', form(), 'Deliverable <span class="faint" style="font-weight:400">\u00b7 what to hand in</span>'); none('unknown label', form(), 'checking this workroom', 'required in this workroom', 'what to hand in, optional');
-  if (createBtn().indexOf(' disabled') >= 0) fail('create disabled when the rule is unknown'); submit('newtask'); if (S.tasks.length !== n0) fail('unknown created in a required room'); want('unknown refusal', form(), 'This workroom needs a deliverable on new tasks.');
+  if (createBtn().indexOf(' disabled') >= 0) fail('create disabled when the rule is unknown'); submit('newtask'); if (S.tasks.length !== n0) fail('unknown created in a required room'); want('unknown refusal', form(), 'That didn\'t save, and nothing changed. This workroom needs a deliverable, so pick at least one type.');
+  // Unknown rule, words and no type: the client treats the rule as not required, so the words-only message is what's said first.
+  input('dlv-text', 'Write up the options.'); submit('newtask'); if (S.tasks.length !== n0) fail('unknown words-only created');
+  want('unknown words-only', form(), 'Pick at least one type for this text, or clear the text.'); none('unknown words-only', form(), 'This workroom needs a deliverable on new tasks.'); input('dlv-text', '');
   S.trouble.dlvRuleFail = false; __t.render(); want('rule back', form(), 'required in this workroom');
   click({ act: 'dlv-type', v: 'other' }); submit('newtask'); if (S.tasks.length !== n0) fail('Other without text'); want('other refusal', form(), 'Say what to hand in when you pick Other.');
   // Text with no type is neither state the spec allows: refused, in New task and in an edit (below), even with the switch off.
@@ -88,7 +91,13 @@ module.exports = ({ src, indexHtml, views, section }) => {
   S.trouble.dlvRuleWait = true; click({ act: 'dlv-edit', id: '21' }); click({ act: 'dlv-type', v: 'pull_request' });
   if (html.indexOf('data-act="dlv-save" disabled') >= 0) fail('save waits with a type left'); click({ act: 'dlv-type', v: 'test_report' });
   if (html.indexOf('data-act="dlv-save" disabled') < 0) fail('save enabled with every type off while loading'); click({ act: 'dlv-save' }); if (!S.dlv.ed || S.dlv.ed.err || S.dlv.of[21].types.length !== 2) fail('saved while loading');
-  click({ act: 'dlv-cancel' }); S.trouble.dlvRuleWait = false; S.dlv.required = false;
+  click({ act: 'dlv-cancel' }); S.trouble.dlvRuleWait = false;
+  // Unknown rule in the editor: Save goes ahead, and the required room's answer comes back as the server's; words with no type get the words-only message.
+  S.trouble.dlvRuleFail = true; click({ act: 'dlv-edit', id: '21' }); click({ act: 'dlv-type', v: 'pull_request' }); click({ act: 'dlv-type', v: 'test_report' }); input('dlv-text', '');
+  if (html.indexOf('data-act="dlv-save" disabled') >= 0) fail('save disabled when the rule is unknown'); click({ act: 'dlv-save' });
+  if (!S.dlv.ed || S.dlv.of[21].types.length !== 2) fail('unknown edit cleared a required task'); want('unknown edit refusal', html, 'That didn\'t save, and nothing changed. This workroom needs a deliverable, so pick at least one type.');
+  input('dlv-text', 'Keep the words.'); click({ act: 'dlv-save' }); want('unknown edit words-only', html, 'Pick at least one type for this text, or clear the text.'); none('unknown edit words-only', html, 'keeps at least one type');
+  click({ act: 'dlv-cancel' }); S.trouble.dlvRuleFail = false; S.dlv.required = false;
   S.as = 'marco'; page(21); none('member edit', html, 'data-act="dlv-edit"'); want('member reads', body(), 'class="dlv-tag">Pull request<'); S.as = 'elena';
 
   // 3. Side panel: "Deliverable" right after Work; Not specified for a task made before deliverables, which still offers to add one only while open.

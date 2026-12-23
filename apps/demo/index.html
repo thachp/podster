@@ -2904,7 +2904,7 @@ function overlays() {
       '<span style="font-weight:500">Files <span class="faint" style="font-weight:400">\u00b7 optional</span></span><button type="button" class="addcard" data-act="nt-file" style="text-align:center;padding:14px">' + (S.newFiles ? S.newFiles + ' file' + (S.newFiles > 1 ? 's' : '') + ' attached \u00b7 add another' : '+ Attach a photo, sketch or PDF') + '</button>' +
       (S.cyclesOn ? '<label for="nt-cycle" style="font-weight:500">Cycle</label>' + cycleSelect('nt-cycle', ['all', 'none'].indexOf(S.cycleF) < 0 ? cycSel() : '') : '') +
       '<label for="nt-who" style="font-weight:500">Who should do it?</label><select class="in" id="nt-who" data-act-change="nt-who">' + ['Coding Agent', 'Let Planner decide', 'Nobody yet'].map((o) => '<option' + (S.dlv.nt.who === o ? ' selected' : '') + '>' + o + '</option>').join('') + '</select>' +
-      '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit"' + (dlvWaits(S.dlv.nt) ? ' disabled title="Pick a type, or wait while Podster checks this workroom\'s rule."' : '') + '>Create task</button></div></form>';
+      '<div style="display:flex;gap:8px;justify-content:flex-end"><button type="button" class="btn ghost" data-act="close">Cancel</button><button class="btn primary" type="submit"' + (dlvWaits(S.dlv.nt) ? ' disabled' : '') + '>Create task</button></div></form>';
   }
   if (S.modal === 'cycle') {
     const c = S.cyc;
@@ -3474,7 +3474,8 @@ function dlvNewForm() {
    edit can't take away the types a task has. */
 function dlvRefuse(F, had) {
   // The room's requirement comes first: with no type and words typed in a required room, picking a type fixes both, so the rule is what's said.
-  if (S.dlv.required && !F.types.length && (had === undefined || had)) return had === undefined ? 'This workroom needs a deliverable on new tasks. Pick at least one type.' : 'This workroom needs a deliverable, so a task that has one keeps at least one type.';
+  // Only a rule New task knows counts here: while it loads or can't be read, the client treats it as not required and dlvServerRefuse answers.
+  if (dlvRule() === 'required' && !F.types.length && (had === undefined || had)) return had === undefined ? 'This workroom needs a deliverable on new tasks. Pick at least one type.' : 'This workroom needs a deliverable, so a task that has one keeps at least one type.';
   if (!F.types.length && F.text.trim()) return 'Pick at least one type for this text, or clear the text. A deliverable is a type with optional words, or nothing.';
   if (F.types.indexOf('other') >= 0 && !F.text.trim()) return 'Say what to hand in when you pick Other.';
   return '';
@@ -3484,6 +3485,8 @@ function dlvRefuse(F, had) {
 function dlvRule() { return S.trouble.dlvRuleWait ? 'loading' : S.trouble.dlvRuleFail ? 'unknown' : S.dlv.required ? 'required' : 'optional'; }
 const DLV_RULE_LABEL = { loading: 'what to hand in \u00b7 checking this workroom\'s rule\u2026', unknown: 'what to hand in', required: 'required in this workroom', optional: 'what to hand in, optional' };
 /* While the rule loads, only a save a required room would refuse waits: a new task with no type, or an edit taking every type off a task that has them. */
+/* The server's answer when the client didn't know the room requires a deliverable (web: deliverableRefusal for deliverable_required). */
+function dlvServerRefuse(F, had) { return S.dlv.required && !F.types.length && (had === undefined || had) ? 'That didn\'t save, and nothing changed. This workroom needs a deliverable, so pick at least one type.' : ''; }
 function dlvWaits(F, had) { return !!F && dlvRule() === 'loading' && !F.types.length && (had === undefined || had); }
 function dlvAct(a, el) {
   const F = S.dlv.ed || S.dlv.nt; const v = el.dataset.v;
@@ -3494,7 +3497,7 @@ function dlvAct(a, el) {
     case 'dlv-edit': { if (member() || S.archived) break; const t = T(Number(el.dataset.id)); const d = dlvOf(t); S.dlv.ed = { tid: t.id, role: '', types: d ? d.types.slice() : [], text: d ? d.text : '', touched: !!d, err: '', had: !!(d && d.types.length) }; break; }
     case 'dlv-cancel': S.dlv.ed = null; break;
     case 'dlv-save': {
-      const E = S.dlv.ed; if (!E || dlvWaits(E, E.had)) break; const t = T(E.tid); const err = dlvRefuse(E, E.had); if (err) { E.err = err; break; }
+      const E = S.dlv.ed; if (!E || dlvWaits(E, E.had)) break; const t = T(E.tid); const err = dlvRefuse(E, E.had) || dlvServerRefuse(E, E.had); if (err) { E.err = err; break; }
       if (E.types.length || E.text.trim()) S.dlv.of[t.id] = { types: dlvSort(E.types), text: E.text.trim(), by: 'You' }; else delete S.dlv.of[t.id];
       (EVENTS[t.id] = EVENTS[t.id] || [['PM', 'Planner created this task', 'this week']]).push(['EL', 'You changed the deliverable', 'just now']);
       S.dlv.ed = null; toast('Saved. ' + (t.who === 'Nobody yet' || t.who.indexOf('QA') === 0 ? 'Planner' : t.who) + ' is told.'); break;
@@ -3512,7 +3515,7 @@ function dlvSection(t) {
   const E = S.dlv.ed && S.dlv.ed.tid === t.id ? S.dlv.ed : null;
   const hint = lock && t.stage !== 'done' ? '<span class="lockhint" style="margin-left:auto">Locked once work starts · <a href="#t-talk" data-act="focus-draft">write a message</a> to change it</span>'
     : can && !E && d ? '<button class="linkbtn lockhint" style="margin-left:auto" data-act="dlv-edit" data-id="' + t.id + '">Edit</button>' : '';
-  const body = E ? '<div class="inl-ed">' + dlvFields(E, 'ed') + '<div class="inl-bar"><span class="faint">It grants nothing. Whoever does it is told when it changes.</span><span style="flex:1"></span><button class="btn ghost" type="button" data-act="dlv-cancel">Cancel</button><button class="btn primary" type="button" data-act="dlv-save"' + (dlvWaits(E, E.had) ? ' disabled title="Pick a type, or wait while Podster checks this workroom\'s rule."' : '') + '>Save</button></div></div>'
+  const body = E ? '<div class="inl-ed">' + dlvFields(E, 'ed') + '<div class="inl-bar"><span class="faint">It grants nothing. Whoever does it is told when it changes.</span><span style="flex:1"></span><button class="btn ghost" type="button" data-act="dlv-cancel">Cancel</button><button class="btn primary" type="button" data-act="dlv-save"' + (dlvWaits(E, E.had) ? ' disabled' : '') + '>Save</button></div></div>'
     : d ? '<div style="display:flex;flex-direction:column;gap:8px">' + dlvTags(d.types, true) + (d.text ? '<div style="font-size:14.5px;line-height:1.6">' + md(d.text, true) + '</div>' : '') + (d.by !== 'You' ? '<span class="faint" style="font-size:12px">Written by ' + esc(d.by) + '</span>' : '') + '</div>'
       : '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><span class="faint">Not specified</span>' + (can ? '<button class="btn ghost" style="height:28px" data-act="dlv-edit" data-id="' + t.id + '">Add a deliverable</button>' : '') + '</div>';
   return '<section id="t-dlv"><h2 class="sec" style="display:flex;align-items:center;gap:10px">Deliverable' + hint + '</h2>' + body + '</section>';
@@ -6631,7 +6634,7 @@ document.addEventListener('submit', (e) => {
     toast(S.cyc.id ? 'Saved.' : c.name + ' created. Add tasks from each task\'s Cycle.'); S.modal = null; S.cyc = null; render(); return;
   }
   if (k === 'newtask') {
-    const F = S.dlv.nt || dlvNewForm(); if (dlvWaits(F)) return; const refused = dlvRefuse(F); if (refused) { F.err = refused; render(); return; }
+    const F = S.dlv.nt || dlvNewForm(); if (dlvWaits(F)) return; const refused = dlvRefuse(F) || dlvServerRefuse(F); if (refused) { F.err = refused; render(); return; }
     const title = F.title.trim() || 'New task'; const who = F.who;
     let nid = Math.max(...S.tasks.filter((t) => !t.hw18).map((t) => t.id)) + 1; while (T(nid) || nid === DLV_HW18.id) nid += 1; // never the HW-18 demo task's id, never a taken one
     S.tasks.push({ id: nid, title: title, stage: who === 'Coding Agent' ? 'building' : 'planned', who: who === 'Coding Agent' ? 'Coding Agent' : 'Planner', av: who === 'Coding Agent' ? '</>' : 'PM', when: 'created just now', ask: title + '.', done: F.done.split('\n').map((x) => x.trim()).filter(Boolean) });

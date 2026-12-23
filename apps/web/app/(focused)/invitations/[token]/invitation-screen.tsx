@@ -140,7 +140,7 @@ export function InvitationScreen({ token, form, people = { orgNames: {}, persona
         </section>
       ) : null}
       <p className="text-sm text-muted-foreground">Podster hasn't checked the workroom's name. It's whatever its owner or admins typed.</p>
-      {form ? <AcceptInvitationForm token={token} organizations={organizations} agents={form.agents} partial={form.partial} boundAgent={boundAgent} inviterName={preview.invited_by_name ?? null} onInvalid={onInvalid} /> : <p role="alert">Couldn't load your organizations and agents. Refresh this page to try again.</p>}
+      {form ? <AcceptInvitationForm token={token} organizations={organizations} agents={form.agents} partial={form.partial} boundAgent={boundAgent} inviterName={preview.invited_by_name ?? null} roomName={preview.workspace_name} onInvalid={onInvalid} /> : <p role="alert">Couldn't load your organizations and agents. Refresh this page to try again.</p>}
     </div>
   );
 }

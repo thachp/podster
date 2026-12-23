@@ -25,7 +25,8 @@
 //   them checking and then checked, files, and sees the report's file list with a download that gives the same bytes.
 // - erase: the owner erases R's first report on T2; it then lists no file, and its remaining file is file_not_found or
 //   removed.
-// - cancel: the owner cancels T3; R's unfiled uploads on it are removed at once.
+// - cancel: the owner cancels T3; R's arrived unfiled upload on it is removed at once, and its unfinished reservations
+//   can't arrive (sending their bytes is refused).
 // - cleanup: the room deleted; the two agents disconnected; the four people signed out.
 //
 // Output: IDs, states, codes, counts and booleans only. File names and notes carry random markers that are never printed;
@@ -195,7 +196,8 @@ async function acceptAndSubmit(made, agent, commit) {
 async function sendBytes(created, bytes) {
   hide(created.token, created.upload_path);
   const put = await T.http(created.upload_path, { method: "PUT", headers: { authorization: `Bearer ${created.token}` }, body: bytes, signal: AbortSignal.timeout(120_000) });
-  await put.arrayBuffer().catch(() => null);
+  const answer = await put.json().catch(() => null);
+  sendBytes.lastCode = answer?.error?.code ?? null;
   return put.status;
 }
 /** A person's evidence upload for `task`'s next report: reserves, and sends the bytes unless `bytes` is null. */
@@ -206,7 +208,7 @@ async function personUpload(who, task, ext, bytes) {
   if (!created.ok) return { ok: false, status: created.status, code: created.code };
   hide(created.body.token, created.body.upload_path);
   const put = bytes ? await sendBytes(created.body, bytes) : null;
-  return { ok: true, id: created.body.id, state: created.body.state, put, bytes };
+  return { ok: true, id: created.body.id, state: created.body.state, put, bytes, created: created.body };
 }
 /** Reads `id` as `who` until it leaves uploading/scanning; answers the first state seen after the PUT and the last read. */
 async function watchScan(who, id) {
@@ -492,14 +494,30 @@ try {
   await step("cancel", "unfiled uploads go at once", async () => {
     const read = await taskRead(T3.id);
     const c = await owner.dash("POST", `${W()}/tasks/${T3.id}/cancel`, { version: versionOf(read), reason: "Not needed after all." });
-    const ids = t3Uploads.filter((u) => u.ok);
-    const states = [];
-    for (const u of ids) {
+    const sent = t3Uploads.filter((u) => u.ok && u.bytes);
+    const reserved = t3Uploads.filter((u) => u.ok && !u.bytes);
+    const read1 = async (u) => {
       const f = await fileOf(u.by === "owner" ? owner : R, u.id);
-      states.push(f.body?.state ?? f.code ?? `http_${f.status}`);
+      return f.body?.state ?? f.code ?? `http_${f.status}`;
+    };
+    const sentStates = [];
+    for (const u of sent) sentStates.push(await read1(u));
+    rec("cancel", "The owner cancels T3; R's arrived unfiled file for it is removed at once", c.ok && sentStates.length === 1 && sentStates.every((s) => s === "removed" || s === "file_not_found"), `cancel=${status(c)} arrived=${sentStates.join(",")}`);
+    // An upload whose bytes never came isn't a file yet: the sweep leaves it (state uploading), and each attempt to send
+    // its bytes checks the task again, so it can't arrive; otherwise it expires an hour after it was started.
+    const resStates = [];
+    const puts = [];
+    for (const u of reserved) {
+      resStates.push(await read1(u));
+      puts.push(await sendBytes(u.created, Buffer.alloc(16)));
+      puts.push(sendBytes.lastCode);
     }
-    const allGone = states.length > 0 && states.every((s) => s === "removed" || s === "file_not_found");
-    rec("cancel", "The owner cancels T3; every unfiled upload for it is removed at once, the sent one included", c.ok && allGone, `cancel=${status(c)} uploads=${states.length} states=${states.join(",")}`);
+    const putCodes = [...new Set(puts)].join(",");
+    rec("cancel", "Its unfinished reservations can't arrive: sending their bytes is refused", reserved.length === 5 && puts.filter((p) => typeof p === "number").every((p) => p >= 400), `reservations=${reserved.length} states before=${[...new Set(resStates)].join(",")} PUT=${putCodes}`);
+    const after = [];
+    for (const u of reserved) after.push(await read1(u));
+    // Not a check: the contract promises the send is refused, not when the reservation's row leaves `uploading`.
+    say(`NOTE cancel: after the refused sends, the reservations read ${[...new Set(after)].join(",")} (they expire an hour after they were started)`);
     const again = await personUpload(R, T3.id, "txt", null);
     rec("cancel", "A new evidence upload for the canceled task is invalid_transition", again.status === 409 && again.code === "invalid_transition", again.ok ? "ok" : status(again));
   });

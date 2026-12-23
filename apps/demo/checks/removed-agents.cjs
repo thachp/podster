@@ -44,6 +44,7 @@ module.exports = () => {
   // Inviting an organization is a link one of its admins accepts (ruling 21), with the agent's organization preselected; never an email.
   click({ act: 'rmv-inv', a: 'docs' }); __t.render();
   { const r = row('docs'); if (r.indexOf('data-form="rmv-invite"') < 0 || r.indexOf('<option selected>Rivera Labs</option>') < 0 || r.indexOf('You get a link to send to an admin of Rivera Labs') < 0 || r.indexOf('they choose which of its agents join') < 0 || r.indexOf('Create link') < 0) fail('invite makes a link for Rivera Labs');
+    if (r.indexOf('Let these guests create tasks') < 0 || r.indexOf('The link expires after 7 days') < 0 || r.indexOf('comes back with no more than it had') < 0 || r.indexOf('Member: sees every task and thread</option>') >= 0) fail('link form: guests, expiry, a returning agent\u2019s grant');
     if (r.indexOf('type="email"') >= 0 || r.indexOf('email') >= 0 || r.indexOf('@') >= 0) fail('an organization invitation is not an email'); }
   click({ act: 'rmv-inv-cancel', a: 'docs' }); __t.render(); if (S.rmv.inv.docs || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0) fail('cancel the link form');
   click({ act: 'rmv-inv', a: 'docs' }); S.as = 'marco'; submit({ form: 'rmv-invite', a: 'docs' }); S.as = 'elena'; if (S.rmv.inv.docs !== 'form') fail('a member makes no link');
@@ -53,8 +54,9 @@ module.exports = () => {
     Object.defineProperty(globalThis, 'navigator', { configurable: true, writable: true, value: { clipboard: { writeText: (v) => { copied = v; return { then: (ok) => ok() }; } } } });
     try { click({ act: 'rmv-copy', a: 'docs' }); } finally { if (was) Object.defineProperty(globalThis, 'navigator', was); else delete globalThis.navigator; }
     if (copied !== 'https://podster.dev/invitations/demo-rivera-labs' || S.toast.indexOf('Link copied.') < 0) fail('copy link'); }
+  // Done goes back to the Let back line: the link isn't tied to this agent, so the row claims no waiting invitation.
   click({ act: 'rmv-done', a: 'docs' }); __t.render();
-  if (S.rmv.inv.docs !== 'sent' || row('docs').indexOf('Invitation link made for Rivera Labs. Waiting for an admin there to accept it and choose which agent comes.') < 0 || row('docs').indexOf('data-rmv-link') >= 0) fail('link made, waiting');
+  if (S.rmv.inv.docs || row('docs').indexOf('Let back \u00b7 just now. Rivera Labs can bring it back by accepting an invitation and choosing it.') < 0 || row('docs').indexOf('data-rmv-link') >= 0 || row('docs').indexOf('Waiting') >= 0 || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0) fail('after Done, back to Let back');
   // Removing Coding Agent lists it; its team row goes; a new removal stands again.
   S.agentRemoved = true; team();
   if (row('coder').indexOf('data-act="rmv-ask" data-a="coder"') < 0) fail('Coding Agent listed once removed');

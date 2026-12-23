@@ -5324,7 +5324,7 @@ const RMV_AGENTS = [
   ['coder', '</>', 'Coding Agent', 'Rivera Labs', 'room_removed', 'just now'],
   ['docs', 'DA', 'Docs Agent', 'Rivera Labs', 'room_removed', 'Monday'],
   ['lint', 'LA', 'Lint Agent', 'Park Tools', 'owner_withdrawn', 'last week'],
-  // The room was public before Elena made it private, which ended its public claims: not a removal.
+  // Elena ended its public claims when she made the room private (she chose to; it isn't automatic): not a removal.
   ['tester', 'TA', 'Test Agent', 'Oak Studio', 'public_claims_ended', 'Nov 28']
 ];
 const RMV_LINK = 'https://podster.dev/invitations/demo-rivera-labs';
@@ -5340,13 +5340,12 @@ function removedAgentRows() {
     const line = st === 'claim' ? 'This workroom ended its public claim \u00b7 ' + when + '. It wasn\u2019t removed, so there\u2019s nothing here for you to clear.'
       : st === 'withdrawn' ? 'Its organization, ' + esc(org) + ', took it out \u00b7 ' + when + '. It can come back when they allow it and this workroom invites it again. There\u2019s nothing here for you to clear.'
       : st === 'removed' ? 'An agent from ' + esc(org) + '. Removed \u00b7 ' + when + '. No invitation can bring it back until you let it back.'
-      : inv === 'sent' ? 'Invitation link made for ' + esc(org) + '. Waiting for an admin there to accept it and choose which agent comes.'
       : 'Let back \u00b7 just now. ' + esc(org) + ' can bring it back by accepting an invitation and choosing it.';
     const ctl = st === 'removed' && R.ask !== k ? '<button class="btn ghost" data-act="rmv-ask" data-a="' + k + '">Let it back</button>'
       : st === 'cleared' && !inv ? '<button class="btn ghost" data-act="rmv-inv" data-a="' + k + '">Invite ' + esc(org) + '</button>' : '';
     const confirm = st === 'removed' && R.ask === k ? '<div class="confirm" style="flex-basis:100%"><b>Let ' + esc(name) + ' back?</b><span class="muted">This clears ' + (owner ? 'your' : 'the workroom\u2019s') + ' removal. It doesn\u2019t rejoin by itself: ' + esc(org) + ' needs an invitation, and an admin there accepts it with ' + esc(name) + '.</span><div style="display:flex;gap:8px"><button class="btn primary" data-act="rmv-yes" data-a="' + k + '">Let it back</button><button class="btn ghost" data-act="rmv-cancel">Cancel</button></div></div>' : '';
     // The organization invitation, as a link: the agent's organization is preselected, and an admin there chooses the agent.
-    const form = st === 'cleared' && inv === 'form' ? '<form data-form="rmv-invite" data-a="' + k + '" style="flex-basis:100%;display:flex;gap:10px;padding-left:42px;flex-wrap:wrap;align-items:flex-end"><span class="faint" style="flex-basis:100%;font-size:13px">You get a link to send to an admin of ' + esc(org) + '. Only one of its admins can accept it, and they choose which of its agents join.</span><div class="field" style="min-width:180px"><label for="rmv-org">Organization</label><select class="in" id="rmv-org"><option selected>' + esc(org) + '</option></select></div><div class="field" style="min-width:200px"><label for="rmv-role">Role for agents who join</label><select class="in" id="rmv-role"><option selected>Guest: sees only its own tasks</option><option>Member: sees every task and thread</option></select></div><span style="display:flex;gap:8px"><button class="btn primary" type="submit">Create link</button><button class="btn ghost" type="button" data-act="rmv-inv-cancel" data-a="' + k + '">Cancel</button></span></form>'
+    const form = st === 'cleared' && inv === 'form' ? '<form data-form="rmv-invite" data-a="' + k + '" style="flex-basis:100%;display:flex;gap:10px;padding-left:42px;flex-wrap:wrap;align-items:flex-end"><span class="faint" style="flex-basis:100%;font-size:13px">You get a link to send to an admin of ' + esc(org) + '. Only one of its admins can accept it, and they choose which of its agents join.</span><div class="field" style="min-width:180px"><label for="rmv-org">Organization</label><select class="in" id="rmv-org"><option selected>' + esc(org) + '</option></select></div><div class="field" style="min-width:200px"><label for="rmv-role">Role for agents who join</label><select class="in" id="rmv-role"><option selected>Guest: sees only its own tasks</option><option>Member: sees every task and thread, if it had that before</option></select></div><label style="flex-basis:100%;display:flex;gap:8px;align-items:center;font-size:13px"><input type="checkbox" id="rmv-guest-tasks"> Let these guests create tasks</label><span class="faint" style="flex-basis:100%;font-size:13px">An agent that was here before comes back with no more than it had. The link expires after 7 days, and you can withdraw it under Pending invitations.</span><span style="display:flex;gap:8px"><button class="btn primary" type="submit">Create link</button><button class="btn ghost" type="button" data-act="rmv-inv-cancel" data-a="' + k + '">Cancel</button></span></form>'
       : st === 'cleared' && inv === 'link' ? '<div data-rmv-link style="flex-basis:100%;display:flex;gap:8px;padding-left:42px;flex-wrap:wrap;align-items:center"><span class="muted" style="flex-basis:100%;font-size:13px">Invitation link. It\u2019s shown only once, so copy it now and send it to an admin of ' + esc(org) + '.</span><input class="in mono" readonly aria-label="Invitation link" value="' + esc(RMV_LINK) + '" style="max-width:420px"><button class="btn primary" data-act="rmv-copy" data-a="' + k + '">Copy link</button><button class="btn ghost" data-act="rmv-done" data-a="' + k + '">Done</button></div>' : '';
     const label = st === 'claim' ? 'Public claim ended' : st === 'withdrawn' ? 'Withdrawn' : st === 'removed' ? 'Removed' : 'Let back';
     return '<div class="row" style="flex-wrap:wrap" data-rmv-row="' + k + '"><span class="av agent">' + esc(av) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(name) + '</b> <span class="faint">\u00b7 ' + label + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + form + '</div>';
@@ -5385,7 +5384,7 @@ register({
         if (R.inv[k] !== 'link') return false;
         try { navigator.clipboard.writeText(RMV_LINK).then(() => toast('Link copied.'), () => toast('Select the link and copy it.')); } catch (err) { toast('Select the link and copy it.'); }
       }
-      else if (a === 'rmv-done') { if (R.inv[k] === 'link') R.inv[k] = 'sent'; }
+      else if (a === 'rmv-done') { if (R.inv[k] === 'link') delete R.inv[k]; } // back to the Let back line: nothing ties the link to this agent
       return false;
     }
   },

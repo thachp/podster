@@ -23,6 +23,8 @@ type Options = {
   onProgress?: (progress: UploadProgress) => void;
   /** The task whose submission this file is for, which only its assignee may upload. Left out, it's an input asset. */
   taskId?: string;
+  /** The task a test report about to be filed is on (testing slice T5): the file is that report's evidence. Never with `taskId`. */
+  reportTaskId?: string;
 };
 type Reservation = { upload_path: string; token: string };
 
@@ -43,7 +45,7 @@ const MAX_WAIT_SECONDS = 300;
  * A failed upload keeps its reserved space until it expires, so prefer `retry` where it's offered to starting again.
  */
 export async function uploadFile(workspaceId: string, file: File, options: Options = {}): Promise<UploadResult> {
-  const { signal, onProgress, taskId } = options;
+  const { signal, onProgress, taskId, reportTaskId } = options;
   if (file.size > MAX_UPLOAD_BYTES) return { ok: false, status: 413, code: "file_too_large" };
   if (signal?.aborted) return CANCELED;
   onProgress?.({ phase: "hashing" });
@@ -58,7 +60,7 @@ export async function uploadFile(workspaceId: string, file: File, options: Optio
   onProgress?.({ phase: "reserving" });
   let reserved: GatewayResult<Reservation>;
   try {
-    reserved = await clientCommand<Reservation>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/uploads`, { name: file.name, size: file.size, sha256, ...(taskId === undefined ? {} : { task_id: taskId }) });
+    reserved = await clientCommand<Reservation>(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/uploads`, { name: file.name, size: file.size, sha256, ...(taskId === undefined ? {} : { task_id: taskId }), ...(reportTaskId === undefined ? {} : { report_task_id: reportTaskId }) });
   } catch {
     // No retry: without an answer there's no token, and whether space was reserved isn't known.
     return { ok: false, status: 0, code: "network_error" };

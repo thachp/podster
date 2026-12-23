@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { AgentContent } from "@/components/agent-content/agent-content";
 import { plainLine, plainName } from "@/components/agent-content/text";
@@ -8,10 +8,12 @@ import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { Status } from "@/components/design-system/status";
 import type { SheetApi } from "@/components/sheet/target-sheet";
+import type { RoomFile } from "@/components/files/model";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { explainRefusal } from "../team/model";
 import {
   draftProblem,
+  explainReportFiles,
   explainTesting,
   followUpTemplate,
   isLink,
@@ -29,6 +31,7 @@ import {
   targetLabel,
   type ItemResult,
   type Overall,
+  type EvidenceFile,
   type ReportDraft,
   type TestingSettings,
   type TestingSummary,
@@ -37,10 +40,13 @@ import {
 } from "../testing/model";
 import { isArchivedRoom, kindOf, nameOf, roleOf, type Names, type Room, type Submission, type Task } from "./task-model";
 import type { PullRequestChange } from "./task-change";
+import { EvidenceFiles, removeUnfiled, ReportFiles } from "./report-evidence";
 
 type Loaded = { task: Task; submissions: Submission[]; change?: PullRequestChange | null; testing?: TestingSummary; workspace: string; room: Room };
 
 const explain = (code: string, status: number) => explainTesting(code) ?? explainRefusal(code, status);
+/** Filing a report: what's wrong with its evidence files first, since those codes mean something else elsewhere. */
+const explainReport = (code: string, status: number) => explainReportFiles(code) ?? explain(code, status);
 
 /** One send, frozen: its path, body, method and idempotency key. Sending it again is the same request under the same key. */
 type Attempt = { path: string; body: Record<string, unknown>; method?: "POST" | "PUT"; key: string };
@@ -81,7 +87,7 @@ export function useSender(api: SheetApi<Loaded>): Sender {
     setBusy(true);
     held.current.set(intent, attempt);
     try {
-      const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), explain);
+      const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), intent === "report" ? explainReport : explain);
       if (isUnknown(result)) setUnknown(intent);
       else setUnknown((current) => (current === intent ? null : current));
       if (settles(result)) held.current.delete(intent);
@@ -183,7 +189,9 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const [open, setOpen] = useState<string | null>(null);
   const [form, setForm] = useState<ReportDraft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
+  const [uploading, setUploading] = useState(false);
   const reports = testing?.reports ?? 0;
+  const updateFiles = useCallback((change: (files: EvidenceFile[]) => EvidenceFile[]) => setForm((now) => (now ? { ...now, files: change(now.files) } : now)), []);
   const sender = useSender(api);
   useEffect(() => {
     if (!testing) return;
@@ -215,8 +223,20 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       if (result?.ok) {
         setForm(null);
         setOpen(result.data.id);
+      } else if (result && (result.code === "file_not_available" || result.code === "file_not_found")) {
+        // Say what each file is now, so the one to remove shows which it is.
+        for (const file of form.files) {
+          void clientQuery<RoomFile>(`${base}/files/${encodeURIComponent(file.id)}`).then((read) => {
+            if (read.ok) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: read.data.state } : f)));
+            else if (read.status === 404) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: "removed" } : f)));
+          });
+        }
       }
     });
+  };
+  const cancel = () => {
+    if (form) removeUnfiled(workspace, form.files);
+    setForm(null);
   };
 
   const button = !on ? (
@@ -245,7 +265,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
         </span>
       </h3>
       {button}
-      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={setForm} problem={problem} saving={api.saving || sender.busy} onSend={send} onCancel={() => setForm(null)} me={me} /> : null}
+      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy} />} /> : null}
       {form ? <TryAgain sender={sender} intent="report" /> : null}
       {failed ? <p className="text-sm">Couldn&apos;t load the reports.</p> : null}
       {list && list.reports.length > 0 ? (
@@ -272,9 +292,10 @@ function Segments<V extends string>({ label, value, items, onChange }: { label: 
 }
 
 /** Report a test (the demo's `tstForm`): a result for every item, how, the overall result, the version tested, notes and links. */
-function ReportForm({ task, items, versions, draft, setDraft, problem, saving, onSend, onCancel, me }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (draft: ReportDraft) => void; problem: string | null; saving: boolean; onSend: () => void; onCancel: () => void; me: string }) {
+function ReportForm({ task, items, versions, draft, setDraft, problem, saving, uploading, onSend, onCancel, me, evidence }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (change: (draft: ReportDraft) => ReportDraft) => void; problem: string | null; saving: boolean; uploading: boolean; onSend: () => void; onCancel: () => void; me: string; evidence: React.ReactNode }) {
   const [link, setLink] = useState("");
-  const set = (patch: Partial<ReportDraft>) => setDraft({ ...draft, ...patch });
+  // From the draft as it is when the change lands, so an upload or a scan answering meanwhile isn't undone by typing.
+  const set = (patch: Partial<ReportDraft>) => setDraft((now) => ({ ...now, ...patch }));
   const anyFail = draft.results.includes("failed");
   return (
     // early-input: not needed, it opens only from Report a test, a click on a component that loads its reports after hydration.
@@ -356,8 +377,9 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, o
       </label>
       <div className="flex flex-col gap-1.5">
         <span className="text-[13.5px] font-semibold">
-          Evidence <span className="font-normal text-faint">· up to 10 links, shown as text</span>
+          Evidence <span className="font-normal text-faint">· up to 5 files and 10 links</span>
         </span>
+        {evidence}
         {draft.links.length ? (
           <ul className="flex flex-col gap-0.5">
             {draft.links.map((l) => (
@@ -387,8 +409,8 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, o
       </div>
       {problem ? <Notice tone="warning">{problem}</Notice> : null}
       <div className="flex gap-2">
-        <Button type="submit" disabled={saving}>
-          {saving ? "Submitting…" : "Submit report"}
+        <Button type="submit" disabled={saving || uploading}>
+          {saving ? "Submitting…" : uploading ? "Uploading…" : "Submit report"}
         </Button>
         <Button type="button" kind="ghost" onClick={onCancel}>
           Cancel
@@ -446,9 +468,10 @@ function ReportRow({ api, sender, report, me, names, open, onToggle, on, criteri
             <>
               {report.notes ? <AgentContent author={author} external={report.external} body={report.notes} /> : null}
               {report.run_link ? <span className="font-mono text-xs break-all text-faint">Run: {report.run_link}</span> : null}
-              {report.links.length ? (
+              {report.links.length || report.files?.length ? (
                 <div className="flex flex-col gap-1">
                   <span className="text-xs font-medium text-muted-foreground">Evidence</span>
+                  <ReportFiles workspace={workspace} files={report.files ?? []} />
                   {report.links.map((l) => (
                     <span key={l} className="font-mono text-[12.5px] break-all text-faint">
                       {l}

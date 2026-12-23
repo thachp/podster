@@ -1,3 +1,5 @@
+import type { RoomFile } from "@/components/files/model";
+
 /**
  * A room's Testing (issue 976, docs/spec/TESTING.md; the demo's Testing screens): test reports against a task's acceptance
  * criteria, on exactly one version the room knows. Display only: Rust decides who may read, report, name testers, link and
@@ -35,6 +37,8 @@ export type TestReport = {
   target: ReportTarget;
   notes?: string | null;
   links: string[];
+  /** Its evidence files that weren't removed, each as `getFile` shows it to this viewer (slice T5). Names are agent content. */
+  files?: RoomFile[];
   linked_tasks: { task_id: string; relation: "bug" | "follow_up" }[];
   from: string;
   external: boolean;
@@ -59,6 +63,9 @@ export const MAX_TOOL_CHARS = 64;
 export const MAX_LINKS = 10;
 export const MAX_TESTERS = 5;
 export const MAX_LINKED = 10;
+/** Evidence files (slice T5): at most this many on one report, and this many bytes together. Shown, never decided, here. */
+export const MAX_EVIDENCE_FILES = 5;
+export const MAX_EVIDENCE_BYTES = 100_000_000;
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 
@@ -176,9 +183,40 @@ export type ReportDraft = {
   version: string;
   text: string;
   links: string[];
+  /** Evidence files uploaded for this report, in the order attached. Only these are named in `asset_ids`. */
+  files: EvidenceFile[];
 };
 
-export const newDraft = (items: number, versions: KnownVersion[]): ReportDraft => ({ results: Array(items).fill(""), notes: Array(items).fill(""), method: "manual", tool: "", run: "", overall: "", version: versions[0]?.key ?? "", text: "", links: [] });
+/** A file attached to the form: what `getFile` said of it last, or what the upload answered when that read failed. */
+export type EvidenceFile = Pick<RoomFile, "id" | "name" | "size" | "state">;
+
+/** Whether a file attached to the form goes with the report: one blocked, failed or removed never could, so it isn't named. */
+export const filesWithReport = (files: EvidenceFile[]) => files.filter((f) => !["blocked", "failed", "removed"].includes(f.state));
+
+/**
+ * An evidence file's state in the demo's words: checked once scanned, checking until then. On the form (`filed` false) it also
+ * says why one won't go with the report. Never "safe": a scanner only knows known malware.
+ */
+export function evidenceState(state: string, filed = false): string {
+  const tail = filed ? "" : ", so it won't be filed";
+  switch (state) {
+    case "ready":
+      return "checked";
+    case "uploading":
+    case "scanning":
+      return "checking before anyone can open it";
+    case "blocked":
+      return `blocked by its scan${tail}`;
+    case "failed":
+      return `couldn't be checked${tail}`;
+    case "removed":
+      return `removed${tail}`;
+    default:
+      return "can't be opened";
+  }
+}
+
+export const newDraft = (items: number, versions: KnownVersion[]): ReportDraft => ({ results: Array(items).fill(""), notes: Array(items).fill(""), method: "manual", tool: "", run: "", overall: "", version: versions[0]?.key ?? "", text: "", links: [], files: [] });
 
 export const isLink = (link: string) => /^https:\/\/\S+$/.test(link) && bytes(link) <= 2048;
 
@@ -210,6 +248,7 @@ export function reportBody(draft: ReportDraft, version: number, versions: KnownV
     target,
     ...(draft.text.trim() ? { notes: draft.text } : {}),
     ...(draft.links.length ? { links: draft.links } : {}),
+    ...(filesWithReport(draft.files).length ? { asset_ids: filesWithReport(draft.files).map((f) => f.id) } : {}),
   };
 }
 
@@ -220,6 +259,36 @@ export function followUpTemplate(report: Pick<TestReport, "results" | "criteria"
   const expected = failed.map((r) => `- ${items[r.item_no - 1] ?? `Item ${r.item_no}`}`).join("\n");
   const actual = failed.map((r) => `- ${r.note ?? ""}`).join("\n");
   return { title: `Fix: ${(items[(failed[0]?.item_no ?? 1) - 1] ?? title).slice(0, 115)}`, body: `## Steps to reproduce\n1. \n\n## Expected\n${expected}\n\n## Actual\n${actual}` };
+}
+
+/** A refusal of an evidence upload (`createUpload` with `report_task_id`), or null for the upload's own words. Nothing was uploaded. */
+export function explainEvidenceUpload(code: string): string | null {
+  switch (code) {
+    case "limit_exceeded":
+      return "You already hold 5 files or 100 MB for your next report on this task, the most you can. Nothing was uploaded. Remove one first. Files no report names are removed 7 days after upload.";
+    case "testing_off":
+      return "Testing is off, so nothing was uploaded.";
+    case "task_not_found":
+      return "This task isn't there any more, or you can't see it. Nothing was uploaded.";
+    case "not_allowed":
+      return "You can't report on this task, so nothing was uploaded.";
+    default:
+      return null;
+  }
+}
+
+/** A refusal of filing a report that names files: what's wrong with its evidence, or null for the other Testing words. */
+export function explainReportFiles(code: string): string | null {
+  switch (code) {
+    case "limit_exceeded":
+      return "Together the files are over 100 MB, or there are more than 5. Nothing was filed. Remove one, then submit again.";
+    case "file_not_available":
+      return "A file hasn't finished uploading, was blocked or failed its scan, or was removed. Nothing was filed. Remove it, then submit again.";
+    case "file_not_found":
+      return "A file isn't one you uploaded for this report any more, or another report holds it. Nothing was filed. Remove it, then submit again.";
+    default:
+      return null;
+  }
 }
 
 /** A refusal's code in the demo's words, for the Testing screens. */

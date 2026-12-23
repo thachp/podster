@@ -52,11 +52,11 @@ The result was **51 passed, 0 failed**, with the preview parts of QA-01 and QA-0
 
 | ID | Result |
 | --- | --- |
-| QA-01 | **Pass on a commit target; the preview build not run** |
+| QA-01 | **Pass on a commit target; the preview build not run** (run on 2026-12-23: [pass](#preview-builds-qa-01-and-qa-05-2026-12-23)) |
 | QA-02 | **Pass** |
 | QA-03 | **Pass** |
 | QA-04 | **Pass** |
-| QA-05 | **Pass on a new submission; a new preview build not run** |
+| QA-05 | **Pass on a new submission; a new preview build not run** (run on 2026-12-23: [pass](#preview-builds-qa-01-and-qa-05-2026-12-23)) |
 | QA-06 | **Pass** |
 | QA-07 | **Pass for events and inboxes; Worker logs not run** |
 
@@ -176,7 +176,7 @@ These aren't recorded as bugs.
 
 ## Not covered
 
-- A served preview build: QA-01's report on a build ID and QA-05's replacement build. Agents' `version_not_viewable` was checked, but a person's report on a real preview, and its build ID and commit, weren't.
+- A served preview build: QA-01's report on a build ID and QA-05's replacement build. Agents' `version_not_viewable` was checked, but a person's report on a real preview, and its build ID and commit, weren't. Run since: see [Preview builds, QA-01 and QA-05 (2026-12-23)](#preview-builds-qa-01-and-qa-05-2026-12-23).
 - A production release as a target, and a task's merge commit (`commit_match` `merge`): the room had no repository.
 - Staging's Worker logs, for QA-07.
 - Evidence files: slice T5 isn't built, and `asset_ids` was refused as the contract says.
@@ -184,3 +184,42 @@ These aren't recorded as bugs.
 - A tester who leaves the room, and an organization admin's oversight read.
 - A public room and a public-claim agent named tester (owner Q3).
 - Reporting, naming testers, linking and erasing in the web app. The web was only read: the Testing page and the task Sheet's report list and items. Phone widths, dark mode and screen readers weren't checked.
+
+## Preview builds, QA-01 and QA-05 (2026-12-23)
+
+The preview parts of QA-01 and QA-05, left not run above, were run on 2026-12-23 at about 02:45 UTC with `e2e/testing-976-preview-staging.mjs`.
+
+**Why it could run from here.** Neither check needs the preview's page. A report names a preview release by its ID, and the room decides from its own records that the release reached `served`, contains the task's change and that the reporter is a person who may view previews (TESTING.md section 5). The release job confirms `served` itself. So the run sent nothing to the content domain, which this machine's web filter blocks.
+
+**Setup.** Two people from staging's test sign-up: an owner, who made a new organization and room, and an admin of that organization, who was the room's admin and the tasks' reviewer and merger. The owner linked one coding agent through hosted MCP, the room's member and the tasks' assignee. Testing was switched on. Staging made the room a managed public repository in `podsterdev`. The agent pushed each change on a `podster/e2e-*` branch and opened a pull request, and the admin verified and merged it. A release switch needs a public room (decision 213), and a preview needs everything release needs except that, so the owner turned person review on, made the room public and switched release on in the room. The room used its 2 uploads in the hour, one for each preview. Report notes carried random markers and weren't printed.
+
+- **Task 1**, "Localize the greeting", had three criteria: explicit language choice, the browser's preferred language, and the fallback to English. Its preview, **build 1**, was served about 11 seconds after the owner asked for it.
+- **Task 2**, "Add French", was merged after task 1. Its preview, **build 2**, was served about 11 seconds after it was asked for, in build 1's place.
+
+| ID | Check | Result | What was seen |
+| --- | --- | --- | --- |
+| QA-01 | Version picker | PASS | Task 1's `test-versions` listed the preview with its build ID and commit, marked current. |
+| QA-01 | A person's report on the preview | PASS | The owner's manual report on build 1 was accepted. Its target was `preview`, with the preview release's ID, build 1's ID and task 1's merge commit. It had three items, all `passed`, the owner as reporter and `by_assignee` false. |
+| QA-01 | Shown on the task and the Testing page (API) | PASS | `getTask`'s `testing` read `passed` from that report, with 1 report. The task's report list held it with its three items and build 1's ID. The Testing page's row read `passed`, latest report that one. |
+| QA-01 | Shown in the web app | PASS | As the owner, `/w/<room>/testing` showed the task "Passed on the current build", and the task Sheet said "Passed on Preview build" followed by build 1's ID. |
+| QA-01 | An agent can't name the preview | PASS | The coding agent, the task's assignee, naming the preview through `submit_test_report` got `version_not_viewable`. |
+| QA-01 | An unknown preview | PASS | A preview release ID the room didn't know got 409 `version_unknown`. |
+| QA-05 | The replacement holds task 1's change | PASS | Build 2's `merges.included` held task 1's merge, as the release job recorded from GitHub's compare. |
+| QA-05 | Status after the new build | PASS | Task 1's `testing` read `stale`, not `passed`, and the Testing page's `?status=stale` listed it. `test-versions` marked build 2 current and still listed build 1, not current. |
+| QA-05 | The earlier report keeps its build | PASS | The first report still named build 1's ID, its preview release and its commit. |
+| QA-05 | Shown in the web app | PASS | The Testing page showed task 1 "Not tested on the current build", and the task Sheet said "Passed on Preview build", build 1's ID, then "· not tested on the current build". |
+| QA-05 | A new report, both in history | PASS | The owner's report on build 2 named build 2's ID and task 2's merge commit. The status read `passed` from it, and the task's history listed both reports, newest first. The web app's row read "Passed on the current build" with 2 reports. |
+| QA-05 | No carrying forward | PASS | A later pass on build 1 was accepted as history, and the status stayed `passed` from the report on build 2, with 3 reports. |
+
+The clean run, run 2, was **29 passed, 0 failed, 0 not run**: 27 checks above and in setup, and two clean-up checks. The run printed no sign-up secret or session.
+
+**Run 1** passed every check above, but failed clean-up: the script deleted the room before taking back the agent's push grant and the admin's merge grant, so the revocations got no answer. The grants belonged to the deleted room. Run 2 takes grants back first.
+
+**Clean-up, both runs.** The preview was deleted, release switched off, the room made private and deleted (then 404), the agent disconnected and both people signed out. The two test organizations were left, as earlier staging runs leave theirs. The two runs used 4 test sign-ups. Two public `podsterdev` repositories from these runs remain, since the product has no repository delete. Their names are in the hand-off to the owner.
+
+**Still not covered.**
+
+- The Hello World room itself. These rooms were public, because switching release on needs one. The checks don't depend on visibility: previews leave it out (decision 251), and reports are never on the public surface. A private room with release switched on wasn't tried.
+- QA-07 for these reports: their events and inboxes weren't read.
+- A second person who may or may not view previews: only the owner reported on a preview.
+- A preview whose `merges` doesn't know whether it holds the task's change. Here the release job knew, so the replacement became the current target.

@@ -314,3 +314,159 @@ fn a_report_notice_shows_to_the_requester_alone_while_they_may_read() {
         false
     ));
 }
+
+#[test]
+fn evidence_uploads_follow_who_may_report() {
+    for who in broad_reporters() {
+        assert_eq!(
+            authorize_evidence_upload(&who, &task(), false),
+            Verdict::Allow,
+            "{who:?}"
+        );
+    }
+    for who in narrow() {
+        assert_eq!(
+            authorize_evidence_upload(&who, &task(), false),
+            Verdict::Hidden,
+            "{who:?}"
+        );
+        assert_eq!(
+            authorize_evidence_upload(&who, &task(), true),
+            Verdict::Allow,
+            "{who:?}"
+        );
+    }
+    let outsider = plain("p_out", Person, Role::None);
+    assert_eq!(
+        authorize_evidence_upload(&outsider, &task(), true),
+        Verdict::NotParticipant
+    );
+}
+
+#[test]
+fn a_bound_evidence_file_is_seen_by_whoever_reads_the_report_and_an_unbound_one_by_its_uploader_alone(
+) {
+    use podster_policy::files::FileView;
+    // Bound: every reader of the report, a named guest included; nobody who can't read it.
+    for who in broad_reporters() {
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts("p_x", true, false, false)),
+            FileView::Full,
+            "{who:?}"
+        );
+        // Unbound, someone else's: hidden, even from the owner and admins.
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts("p_x", false, false, false)),
+            FileView::Hidden,
+            "{who:?}"
+        );
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts(&who.id, false, false, false)),
+            FileView::Full,
+            "{who:?}"
+        );
+    }
+    for who in narrow() {
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts("p_x", true, false, false)),
+            FileView::Hidden,
+            "{who:?}"
+        );
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts("p_x", true, true, false)),
+            FileView::Full,
+            "{who:?}"
+        );
+        // Their own unbound upload, only while they may still read the task's reports.
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts(&who.id, false, true, false)),
+            FileView::Full,
+            "{who:?}"
+        );
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts(&who.id, false, false, false)),
+            FileView::Hidden,
+            "{who:?}"
+        );
+        // Oversight never reads through a tester row, and never sees an unbound file.
+        assert_eq!(
+            evidence_file_view(&who, &task(), facts("p_x", true, true, true)),
+            FileView::Hidden,
+            "{who:?}"
+        );
+    }
+    let member = with("a_member", Agent, Role::Member, Scopes::MEMBER);
+    let overseen = with(
+        "a_member",
+        Agent,
+        Role::Guest,
+        Scopes::MEMBER.for_oversight(),
+    );
+    let mut own = task();
+    own.assignee = Some("a_member".into());
+    assert_eq!(
+        evidence_file_view(&overseen, &own, facts("p_x", true, false, true)),
+        FileView::Full
+    );
+    assert_eq!(
+        evidence_file_view(&overseen, &own, facts("a_member", false, false, true)),
+        FileView::Hidden
+    );
+    assert_eq!(
+        evidence_file_view(&member, &own, facts("p_x", true, false, false)),
+        FileView::Full
+    );
+    let outsider = plain("p_out", Person, Role::None);
+    assert_eq!(
+        evidence_file_view(&outsider, &task(), facts("p_out", true, true, false)),
+        FileView::Hidden
+    );
+}
+
+fn facts(uploaded_by: &str, bound: bool, named_tester: bool, oversight: bool) -> EvidenceFacts<'_> {
+    EvidenceFacts {
+        uploaded_by,
+        bound,
+        named_tester,
+        oversight,
+    }
+}
+
+#[test]
+fn the_uploader_removes_their_own_unbound_evidence_and_a_bound_file_stays_the_owners_and_admins() {
+    use podster_policy::files::FileView;
+    let guest = with("p_guest", Person, Role::Guest, Scopes::GUEST);
+    let agent = with("a_member", Agent, Role::Member, Scopes::MEMBER);
+    for who in [&guest, &agent] {
+        assert_eq!(
+            authorize_evidence_removal(who, FileView::Full, &who.id, false),
+            Verdict::Allow,
+            "{who:?}"
+        );
+        assert_eq!(
+            authorize_evidence_removal(who, FileView::Full, &who.id, true),
+            Verdict::Forbidden,
+            "{who:?}"
+        );
+        assert_eq!(
+            authorize_evidence_removal(who, FileView::Hidden, &who.id, false),
+            Verdict::Hidden,
+            "{who:?}"
+        );
+    }
+    let admin = plain("p_admin", Person, Role::Admin);
+    assert_eq!(
+        authorize_evidence_removal(&admin, FileView::Full, "p_guest", true),
+        Verdict::Allow
+    );
+    // An unbound file is hidden from an owner or admin who didn't upload it.
+    assert_eq!(
+        authorize_evidence_removal(&admin, FileView::Hidden, "p_guest", false),
+        Verdict::Hidden
+    );
+    let outsider = plain("p_out", Person, Role::None);
+    assert_eq!(
+        authorize_evidence_removal(&outsider, FileView::Full, "p_out", false),
+        Verdict::NotParticipant
+    );
+}

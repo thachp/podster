@@ -1,0 +1,512 @@
+import { env, runInDurableObject, SELF } from "cloudflare:test";
+import { importJWK, SignJWT } from "jose";
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
+import { rewindTo, schemaVersionOf, step } from "./schema-steps.ts";
+
+// A test report's evidence files (docs/spec/TESTING.md sections 4 and 9.5, issue 976; slice T5): uploads made with
+// `createUpload`'s `report_task_id`, bound to a report by `submitTestReport`'s `asset_ids`. Who may upload them, the limits,
+// what a report may name, who sees a file before and after a report holds it (oversight included), that nothing is served
+// before the scanner passes, that they're never input assets, idempotency, erasure, a dropped upload and the room step.
+// The scanner isn't what's under test, so a file's state is set directly. Nothing here has run against staging.
+
+const BINDINGS = env as any;
+let key: any;
+type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[] };
+
+/** One clock reading signs each token: `iat` and `exp` come from the same `now`. */
+async function assertion(who: Who) {
+  const now = Math.floor(Date.now() / 1000);
+  const claims = who.kind === "agent"
+    ? { kind: "agent", org: who.org, gen: 1 }
+    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
+  return new SignJWT(claims)
+    .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
+    .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
+}
+
+let counter = 0;
+async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string) {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+  if (method !== "GET") headers["idempotency-key"] = idempotencyKey ?? `tev-key-${++counter}`;
+  const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
+  const text = await res.text();
+  const parsed = text ? JSON.parse(text) : null;
+  return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined, text };
+}
+
+const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
+const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const all = (room: string, query: string, ...values: unknown[]) => inRoom(room, (sql) => sql.exec(query, ...values).toArray() as any[]);
+
+const AGENT_ORG = "org_tev_agents";
+const agents = {
+  member: { id: "agt_tev_member", org: AGENT_ORG, kind: "agent" } as Who,
+  guest: { id: "agt_tev_guest", org: AGENT_ORG, kind: "agent" } as Who,
+};
+/** An admin of the agents' organization, with no place in any room: read-only oversight of its agents. */
+const overseer: Who = { id: "per_tev_overseer", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
+const SHA = "a1".repeat(20);
+const OTHER_SHA = "b2".repeat(20);
+const CRITERIA = "- Orders save after a reload\n- The list shows newest first\n\nNotes outside the list aren't items.";
+let rooms = 0;
+const made: string[] = [];
+
+type Room = { id: string; owner: Who; admin: Who; member: Who; guest: Who; outsider: Who };
+/** A room with a human admin, a person member, a person guest, a member agent and a guest agent. */
+async function room(): Promise<Room> {
+  const n = ++rooms;
+  const org = `org_tev_${n}`;
+  const owner: Who = { id: `per_tev_owner_${n}`, org, adminOrgs: [org] };
+  const created = await api(owner, "POST", "/v1/workspaces", { name: "Testing" });
+  expect(created.status, created.text).toBe(200);
+  const id: string = created.body.id;
+  made.push(id);
+  await manualAlarms(stub(id));
+  const admin: Who = { id: `per_tev_adm_${n}`, org };
+  const member: Who = { id: `per_tev_mem_${n}`, org };
+  const guest: Who = { id: `per_tev_gst_${n}`, org };
+  const outsider: Who = { id: `per_tev_out_${n}`, org: `org_tev_out_${n}` };
+  await inRoom(id, (sql) => {
+    const add = (who: Who, kind: string, role: string) =>
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, ?, ?, ?, ?, 1)", who.id, kind, who.org, role, owner.id);
+    const grant = (who: Who, tasks: string) =>
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, ?, 'all', 'all', 'when_named', ?, 1)", who.id, tasks, owner.id);
+    add(admin, "person", "admin");
+    add(member, "person", "member");
+    grant(member, "all_create");
+    add(guest, "person", "guest");
+    add(agents.member, "agent", "member");
+    grant(agents.member, "all_create");
+    add(agents.guest, "agent", "guest");
+  });
+  return { id, owner, admin, member, guest, outsider };
+}
+
+const path = (r: Room, tail = "") => `/v1/workspaces/${r.id}${tail}`;
+const policyVersion = async (r: Room) => (await api(r.owner, "GET", path(r))).body.policy_version as number;
+const switchTesting = async (r: Room, enabled: boolean, who: Who = r.owner) => api(who, "PUT", path(r, "/testing/settings"), { policy_version: await policyVersion(r), enabled });
+const task = async (r: Room, criteria: string | null = CRITERIA, extra: object = {}) => {
+  const made = await api(r.owner, "POST", path(r, "/tasks"), { title: "Order list", instructions: "Build it", ...(criteria === null ? {} : { acceptance_criteria: criteria }), ...extra });
+  expect(made.status, made.text).toBe(200);
+  return made.body as { id: string; version: number };
+};
+/** A submission the room records, with a commit, as a submit would leave it. */
+const submitted = (r: Room, taskId: string, no = 1, sha = SHA) => inRoom(r.id, (sql) => sql.exec(
+  "INSERT INTO submission (task_id, submission_no, task_version, note, commit_sha, submitted_by, submitted_org, created_at) VALUES (?, ?, 1, NULL, ?, ?, ?, 1)",
+  taskId, no, sha, r.owner.id, r.owner.org));
+const results = (...r: string[]) => r.map((result, i) => ({ item_no: i + 1, result }));
+const report = (r: Room, taskId: string, body: object, who: Who = r.member, idempotencyKey?: string) =>
+  api(who, "POST", path(r, `/tasks/${taskId}/test-reports`), body, idempotencyKey);
+const passing = (version: number, extra: object = {}) => ({
+  task_version: version, results: results("passed", "passed"), overall: "pass", method: "manual", target: { kind: "commit", commit_sha: SHA }, ...extra,
+});
+const testers = (r: Room, taskId: string, list: string[], who: Who = r.owner) =>
+  api(r.owner, "GET", path(r, `/tasks/${taskId}`)).then((read) => api(who, "PUT", path(r, `/tasks/${taskId}/testers`), { version: read.body.task.version, testers: list }));
+const taskState = (r: Room) => inRoom(r.id, (sql) => JSON.stringify(sql.exec("SELECT id, status, assignee_id FROM task ORDER BY id").toArray()));
+
+afterEach(async () => {
+  for (const id of made.splice(0)) await alarmQuiet(stub(id));
+});
+beforeAll(async () => {
+  key = await importJWK(JSON.parse(BINDINGS.TEST_SIGNING_JWK), "EdDSA");
+  for (const statement of BINDINGS.TEST_D1_SCHEMA.split(";").map((x: string) => x.trim()).filter(Boolean)) await BINDINGS.DB.prepare(statement).run();
+  const registrar: Who = { id: "per_tev_registrar", org: AGENT_ORG, adminOrgs: [AGENT_ORG] };
+  for (const agent of Object.values(agents)) {
+    const res = await SELF.fetch(`https://api.internal/v1/agents/${agent.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(registrar) }, body: JSON.stringify({ org_id: AGENT_ORG, name: agent.id }) });
+    if (res.status !== 200) throw new Error(`register ${agent.id}: ${res.status}`);
+  }
+});
+
+
+const BYTES = new TextEncoder().encode("evidence bytes\n".repeat(20));
+const sha256 = async (data: Uint8Array) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", data))].map((b) => b.toString(16).padStart(2, "0")).join("");
+const NAME = "ready-button-phone.png";
+const startUpload = async (r: Room, who: Who, body: object, size = BYTES.length) =>
+  api(who, "POST", path(r, "/uploads"), { name: NAME, size, sha256: await sha256(BYTES), ...body });
+/** An evidence file for a report on the task, sent and then put in `state` directly. */
+async function evidenceFile(r: Room, who: Who, taskId: string, state = "ready") {
+  const made = await startUpload(r, who, { report_task_id: taskId });
+  expect(made.status, made.text).toBe(200);
+  const put = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
+  expect(put.status).toBe(200);
+  await put.text();
+  await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = ? WHERE id = ?", state, made.body.id));
+  return made.body.id as string;
+}
+/** An ordinary input asset, for a report to try to name. */
+async function inputAsset(r: Room) {
+  const made = await startUpload(r, r.owner, {});
+  expect(made.status, made.text).toBe(200);
+  const put = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
+  await put.text();
+  await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = 'ready' WHERE id = ?", made.body.id));
+  return made.body.id as string;
+}
+const fileRead = (r: Room, who: Who, file: string) => api(who, "GET", path(r, `/files/${file}`));
+const listedFiles = async (r: Room, who: Who) => ((await api(who, "GET", path(r, "/files"))).body.files as any[]).map((f) => f.id);
+const refused = (res: { status: number; code?: string }) => [res.status, res.code];
+const download = async (r: Room, who: Who, file: string) =>
+  SELF.fetch(`https://api.internal/v1/files/${r.id}/${file}`, { headers: { "x-podster-assertion": await assertion(who) } });
+/** A room with Testing on and a task with a submission on SHA. */
+async function ready() {
+  const r = await room();
+  expect((await switchTesting(r, true)).status).toBe(200);
+  const t = await task(r);
+  await submitted(r, t.id);
+  return { r, t };
+}
+
+describe("uploading a report's evidence", () => {
+  it("is for whoever may report on the task now, while Testing is on and the task isn't canceled", async () => {
+    const { r, t } = await ready();
+    for (const who of [r.owner, r.admin, r.member, agents.member]) {
+      expect((await startUpload(r, who, { report_task_id: t.id })).status, who.id).toBe(200);
+    }
+    // A guest who can't read the task doesn't learn it exists; an outsider doesn't learn the room does.
+    expect(refused(await startUpload(r, r.guest, { report_task_id: t.id }))).toEqual([404, "task_not_found"]);
+    expect(refused(await startUpload(r, agents.guest, { report_task_id: t.id }))).toEqual([404, "task_not_found"]);
+    expect(refused(await startUpload(r, r.outsider, { report_task_id: t.id }))).toEqual([404, "workspace_not_found"]);
+    expect(refused(await startUpload(r, r.member, { report_task_id: "tsk_unknown" }))).toEqual([404, "task_not_found"]);
+    // A guest who reads the task as its requester, but isn't named, may not report, so may not upload for one.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET requester_id = ? WHERE id = ?", r.guest.id, t.id));
+    expect(refused(await startUpload(r, r.guest, { report_task_id: t.id }))).toEqual([403, "not_allowed"]);
+    // Named, a guest may, person or agent.
+    expect((await testers(r, t.id, [r.guest.id, agents.guest.id])).status).toBe(200);
+    expect((await startUpload(r, r.guest, { report_task_id: t.id })).status).toBe(200);
+    expect((await startUpload(r, agents.guest, { report_task_id: t.id })).status).toBe(200);
+    // One target only, and a string.
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id, task_id: t.id }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id, idea_id: "idea_x" }))).toEqual([400, "invalid_argument"]);
+    expect(refused(await startUpload(r, r.member, { report_task_id: 7 }))).toEqual([400, "invalid_argument"]);
+    // Testing off, then a canceled task.
+    expect((await switchTesting(r, false)).status).toBe(200);
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id }))).toEqual([409, "testing_off"]);
+    expect(refused(await startUpload(r, r.outsider, { report_task_id: t.id }))).toEqual([404, "workspace_not_found"]);
+    expect((await switchTesting(r, true)).status).toBe(200);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", t.id));
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id }))).toEqual([409, "invalid_transition"]);
+  });
+
+  it("holds an uploader to 5 files and 100 MB for a task's next report, counting what may still arrive", async () => {
+    const { r, t } = await ready();
+    for (let i = 0; i < 5; i++) await evidenceFile(r, r.member, t.id);
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id }))).toEqual([409, "limit_exceeded"]);
+    // Another uploader, and another task, have their own allowance.
+    expect((await startUpload(r, r.admin, { report_task_id: t.id })).status).toBe(200);
+    const other = await task(r);
+    const big = await startUpload(r, r.member, { report_task_id: other.id }, 100_000_000);
+    expect(big.status, big.text).toBe(200);
+    expect(refused(await startUpload(r, r.member, { report_task_id: other.id }, 1))).toEqual([409, "limit_exceeded"]);
+    // An upload whose grant ended holds nothing; a blocked file doesn't count either.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET upload_expires_at = 1 WHERE id = ?", big.body.id));
+    expect((await startUpload(r, r.member, { report_task_id: other.id }, 1)).status).toBe(200);
+    const files = await all(r.id, "SELECT asset_id FROM qa_report_file WHERE task_id = ?", t.id);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = 'blocked' WHERE id = ?", files[0].asset_id));
+    expect((await startUpload(r, r.member, { report_task_id: t.id })).status).toBe(200);
+  });
+});
+
+describe("filing a report with evidence files", () => {
+  it("binds them in the submit, and shows them to the report's readers only, served once the scanner passes", async () => {
+    const { r, t } = await ready();
+    const clean = await evidenceFile(r, r.member, t.id);
+    const scanning = await evidenceFile(r, r.member, t.id, "scanning");
+    // Before a report holds them, only their uploader sees them, and they're no input asset: not listed, not linkable.
+    expect((await fileRead(r, r.member, clean)).status).toBe(200);
+    for (const who of [r.owner, r.admin, agents.member]) expect(refused(await fileRead(r, who, clean)), who.id).toEqual([404, "file_not_found"]);
+    for (const who of [r.owner, r.member]) expect(await listedFiles(r, who), who.id).toEqual([]);
+    expect(refused(await api(r.member, "POST", path(r, `/files/${clean}/links`), { task_id: t.id }))).toEqual([404, "file_not_found"]);
+    const filed = await report(r, t.id, passing(t.version, { links: ["https://ci.example/run/1"], asset_ids: [clean, scanning] }));
+    expect(filed.status, filed.text).toBe(200);
+    expect(filed.body.files.map((f: any) => [f.id, f.name, f.state])).toEqual([[clean, NAME, "ready"], [scanning, NAME, "scanning"]]);
+    // A file still scanning has no way to its bytes.
+    expect(filed.body.files[0].download_path).toBe(`/v1/files/${r.id}/${clean}`);
+    expect(filed.body.files[1].download_path).toBeNull();
+    expect((await download(r, r.owner, scanning)).status).toBe(409);
+    expect((await download(r, r.owner, clean)).status).toBe(200);
+    expect(await all(r.id, "SELECT seq, asset_id, link FROM qa_report_evidence WHERE report_id = ? ORDER BY seq", filed.body.id)).toEqual([
+      { seq: 1, asset_id: null, link: "https://ci.example/run/1" },
+      { seq: 2, asset_id: clean, link: null },
+      { seq: 3, asset_id: scanning, link: null },
+    ]);
+    // Whoever may read the report sees them; a guest who can't read the task doesn't, until named tester.
+    for (const who of [r.owner, r.admin, r.member, agents.member]) {
+      expect((await fileRead(r, who, clean)).status, who.id).toBe(200);
+      const read = await api(who, "GET", path(r, `/tasks/${t.id}/test-reports/${filed.body.id}`));
+      expect(read.body.files.map((f: any) => f.id), who.id).toEqual([clean, scanning]);
+    }
+    for (const who of [r.guest, agents.guest]) expect(refused(await fileRead(r, who, clean)), who.id).toEqual([404, "file_not_found"]);
+    expect(refused(await fileRead(r, r.outsider, clean))).toEqual([404, "workspace_not_found"]);
+    expect((await download(r, r.guest, clean)).status).toBe(404);
+    expect((await testers(r, t.id, [r.guest.id])).status).toBe(200);
+    expect((await fileRead(r, r.guest, clean)).status).toBe(200);
+    expect((await api(r.guest, "GET", path(r, `/tasks/${t.id}/test-reports`))).body.reports[0].files.map((f: any) => f.id)).toEqual([clean, scanning]);
+    // Still no input asset once bound, and the event names IDs only.
+    expect(await listedFiles(r, r.owner)).toEqual([]);
+    const events = JSON.stringify(await all(r.id, "SELECT * FROM event")) + JSON.stringify(await all(r.id, "SELECT * FROM audit_event"));
+    expect(events).not.toContain(NAME);
+  });
+
+  it("lets an organization admin's oversight see its agent's evidence only where it sees the task, never through a tester row", async () => {
+    const { r, t } = await ready();
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET assignee_id = ? WHERE id = ?", agents.member.id, t.id));
+    const own = await evidenceFile(r, agents.member, t.id);
+    const filed = await report(r, t.id, passing(t.version, { asset_ids: [own] }), agents.member);
+    expect(filed.status, filed.text).toBe(200);
+    const seen = await api(overseer, "GET", path(r, `/agents/${agents.member.id}/files/${own}`));
+    expect(seen.status, seen.text).toBe(200);
+    expect(seen.body).toEqual({ id: own, name: NAME, state: "ready" });
+    const overseenReport = await api(overseer, "GET", path(r, `/agents/${agents.member.id}/tasks/${t.id}/test-reports/${filed.body.id}`));
+    expect(overseenReport.status, overseenReport.text).toBe(200);
+    expect(overseenReport.body.files).toEqual([{ id: own, name: NAME, state: "ready" }]);
+    const overseenList = await api(overseer, "GET", path(r, `/agents/${agents.member.id}/tasks/${t.id}/test-reports`));
+    expect(overseenList.body.reports[0].files).toEqual([{ id: own, name: NAME, state: "ready" }]);
+    // A guest agent reading only as a named tester: its oversight sees nothing of the report's files.
+    const other = await task(r);
+    await submitted(r, other.id);
+    expect((await testers(r, other.id, [agents.guest.id])).status).toBe(200);
+    const named = await evidenceFile(r, agents.guest, other.id);
+    expect((await report(r, other.id, passing(other.version + 1, { asset_ids: [named] }), agents.guest)).status).toBe(200);
+    expect((await fileRead(r, agents.guest, named)).status).toBe(200);
+    expect(refused(await api(overseer, "GET", path(r, `/agents/${agents.guest.id}/files/${named}`)))).toEqual([404, "file_not_found"]);
+    // An unbound upload of its agent's is never shown to oversight either.
+    const unbound = await evidenceFile(r, agents.member, t.id);
+    expect(refused(await api(overseer, "GET", path(r, `/agents/${agents.member.id}/files/${unbound}`)))).toEqual([404, "file_not_found"]);
+  });
+
+  it("refuses a file that isn't the reporter's unbound, arrived upload for this task, and files nothing", async () => {
+    const { r, t } = await ready();
+    const other = await task(r);
+    const theirs = await evidenceFile(r, r.admin, t.id);
+    const elsewhere = await evidenceFile(r, r.member, other.id);
+    const asset = await inputAsset(r);
+    const arriving = (await startUpload(r, r.member, { report_task_id: t.id })).body.id as string;
+    const blocked = await evidenceFile(r, r.member, t.id, "blocked");
+    const removed = await evidenceFile(r, r.member, t.id, "removed");
+    const mine = await evidenceFile(r, r.member, t.id);
+    for (const [file, answer] of [
+      [theirs, [404, "file_not_found"]], [elsewhere, [404, "file_not_found"]], [asset, [404, "file_not_found"]], ["obj_unknown", [404, "file_not_found"]],
+      [arriving, [409, "file_not_available"]], [blocked, [409, "file_not_available"]], [removed, [409, "file_not_available"]],
+    ] as const) {
+      expect(refused(await report(r, t.id, passing(t.version, { asset_ids: [mine, file] }))), file).toEqual(answer);
+    }
+    expect(refused(await report(r, t.id, passing(t.version, { asset_ids: [mine, mine] })))).toEqual([400, "invalid_argument"]);
+    expect(refused(await report(r, t.id, passing(t.version, { asset_ids: ["a", "b", "c", "d", "e", "f"] })))).toEqual([400, "invalid_argument"]);
+    expect(refused(await report(r, t.id, passing(t.version, { asset_ids: [7] })))).toEqual([400, "invalid_argument"]);
+    // The target is checked first; the files before the limits.
+    expect(refused(await report(r, t.id, passing(t.version, { asset_ids: [theirs], target: { kind: "commit", commit_sha: OTHER_SHA } })))).toEqual([409, "version_unknown"]);
+    expect(await all(r.id, "SELECT count(*) AS n FROM qa_report")).toEqual([{ n: 0 }]);
+    expect(await all(r.id, "SELECT count(*) AS n FROM qa_report_file WHERE report_id IS NOT NULL")).toEqual([{ n: 0 }]);
+    // A file one report holds is that report's for good.
+    expect((await report(r, t.id, passing(t.version, { asset_ids: [mine] }))).status).toBe(200);
+    expect(refused(await report(r, t.id, passing(t.version, { asset_ids: [mine] })))).toEqual([404, "file_not_found"]);
+  });
+
+  it("answers a retry with its first answer and binds each file once", async () => {
+    const { r, t } = await ready();
+    const file = await evidenceFile(r, r.member, t.id);
+    const first = await report(r, t.id, passing(t.version, { asset_ids: [file] }), r.member, "tev-same");
+    expect(first.status, first.text).toBe(200);
+    const again = await report(r, t.id, passing(t.version, { asset_ids: [file] }), r.member, "tev-same");
+    expect(again.status).toBe(200);
+    expect(again.body.id).toBe(first.body.id);
+    expect(again.body.files.map((f: any) => f.id)).toEqual([file]);
+    expect(await all(r.id, "SELECT count(*) AS n FROM qa_report")).toEqual([{ n: 1 }]);
+    expect(await all(r.id, "SELECT report_id FROM qa_report_file WHERE asset_id = ?", file)).toEqual([{ report_id: first.body.id }]);
+  });
+});
+
+describe("erasing a report with evidence files", () => {
+  it("removes its files, empties their names, scrubs kept answers, and keeps them known as evidence", async () => {
+    const { r, t } = await ready();
+    const file = await evidenceFile(r, r.member, t.id);
+    const filed = await report(r, t.id, passing(t.version, { asset_ids: [file] }), r.member, "tev-erase-submit");
+    expect(filed.status, filed.text).toBe(200);
+    const erased = await api(r.member, "POST", path(r, `/tasks/${t.id}/test-reports/${filed.body.id}/erase`), {});
+    expect(erased.status, erased.text).toBe(200);
+    expect(erased.body).toMatchObject({ erased: true, files: [], links: [] });
+    expect(await all(r.id, "SELECT state, name, removed_by, purge_due_at IS NOT NULL AS purging FROM stored_object WHERE id = ?", file)).toEqual([
+      { state: "removed", name: "", removed_by: r.member.id, purging: 1 },
+    ]);
+    expect(await all(r.id, "SELECT count(*) AS n FROM qa_report_evidence WHERE report_id = ?", filed.body.id)).toEqual([{ n: 0 }]);
+    expect(await all(r.id, "SELECT asset_id, report_id FROM qa_report_file")).toEqual([{ asset_id: file, report_id: filed.body.id }]);
+    const kept = (await all(r.id, "SELECT response_json FROM idempotency")).map((a: any) => a.response_json).join("");
+    expect(kept).not.toContain(NAME);
+    const replay = await report(r, t.id, passing(t.version, { asset_ids: [file] }), r.member, "tev-erase-submit");
+    expect(replay.body).toMatchObject({ id: filed.body.id, erased: true, files: [] });
+    expect((await download(r, r.owner, file)).status).toBe(410);
+    expect(await listedFiles(r, r.owner)).toEqual([]);
+    expect(refused(await api(r.owner, "POST", path(r, `/files/${file}/links`), { task_id: t.id }))).toEqual([404, "file_not_found"]);
+  });
+
+  it("forgets an evidence upload dropped before it finished, its name scrubbed", async () => {
+    const { r, t } = await ready();
+    const open = await startUpload(r, r.member, { report_task_id: t.id });
+    expect(open.status, open.text).toBe(200);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET upload_expires_at = ? WHERE id = ?", Date.now() - 2 * 60 * 60 * 1000, open.body.id));
+    await alarmPass(stub(r.id));
+    expect(await all(r.id, "SELECT id FROM stored_object WHERE id = ?", open.body.id)).toEqual([]);
+    expect(await all(r.id, "SELECT asset_id FROM qa_report_file")).toEqual([]);
+    const kept = (await all(r.id, "SELECT response_json FROM idempotency")).map((a: any) => a.response_json).join("");
+    expect(kept).not.toContain(NAME);
+    // The uploader leaving the room drops what they were still sending, and its row with it.
+    const leaving = await startUpload(r, r.admin, { report_task_id: t.id });
+    expect(leaving.status).toBe(200);
+    expect((await api(r.owner, "DELETE", path(r, `/members/${r.admin.id}`), { policy_version: await policyVersion(r) })).status).toBe(200);
+    expect(await all(r.id, "SELECT asset_id FROM qa_report_file")).toEqual([]);
+  });
+});
+
+const removeFile = (r: Room, who: Who, file: string) => api(who, "POST", path(r, `/files/${file}/remove`), {});
+const fileState = (r: Room, file: string) => all(r.id, "SELECT state, name, removed_by FROM stored_object WHERE id = ?", file);
+const removedBySystem = [{ state: "removed", name: "", removed_by: "podster" }];
+
+describe("removing evidence files (the security review of PR 1345)", () => {
+  it("lets the uploader remove their own unfiled file, never a filed one, and keeps an unfiled one hidden from the owner", async () => {
+    const { r, t } = await ready();
+    const unfiled = await evidenceFile(r, r.member, t.id);
+    // The owner can't see someone's unfiled upload, so can't remove it either.
+    expect(refused(await fileRead(r, r.owner, unfiled))).toEqual([404, "file_not_found"]);
+    expect(refused(await removeFile(r, r.owner, unfiled))).toEqual([404, "file_not_found"]);
+    expect(refused(await removeFile(r, r.admin, unfiled))).toEqual([404, "file_not_found"]);
+    const gone = await removeFile(r, r.member, unfiled);
+    expect(gone.status, gone.text).toBe(200);
+    expect(await fileState(r, unfiled)).toEqual([{ state: "removed", name: "", removed_by: r.member.id }]);
+    const kept = (await all(r.id, "SELECT response_json FROM idempotency")).map((a: any) => a.response_json).join("");
+    expect(kept).not.toContain(NAME);
+    // An agent uploader may too.
+    const agents_ = await evidenceFile(r, agents.member, t.id);
+    expect((await removeFile(r, agents.member, agents_)).status).toBe(200);
+    // Once a report holds it, it's the room's record: its uploader may not, the owner may.
+    const filedFile = await evidenceFile(r, r.member, t.id);
+    expect((await report(r, t.id, passing(t.version, { asset_ids: [filedFile] }))).status).toBe(200);
+    expect(refused(await removeFile(r, r.member, filedFile))).toEqual([403, "not_allowed"]);
+    expect((await removeFile(r, r.owner, filedFile)).status).toBe(200);
+  });
+
+  it("scrubs a file the owner removes from the reporter's kept answer, without erasing the report", async () => {
+    const { r, t } = await ready();
+    const first = await evidenceFile(r, r.member, t.id);
+    const second = await evidenceFile(r, r.member, t.id);
+    const filed = await report(r, t.id, passing(t.version, { asset_ids: [first, second] }), r.member, "tev-scrub-one");
+    expect(filed.status, filed.text).toBe(200);
+    expect((await removeFile(r, r.owner, first)).status).toBe(200);
+    const replay = await report(r, t.id, passing(t.version, { asset_ids: [first, second] }), r.member, "tev-scrub-one");
+    expect(replay.body.id).toBe(filed.body.id);
+    expect(replay.body.files.map((f: any) => f.id)).toEqual([second]);
+    expect(replay.body.erased).toBe(false);
+    const read = await api(r.owner, "GET", path(r, `/tasks/${t.id}/test-reports/${filed.body.id}`));
+    expect(read.body.files.map((f: any) => f.id)).toEqual([second]);
+    expect(await fileState(r, first)).toEqual([{ state: "removed", name: "", removed_by: r.owner.id }]);
+  });
+});
+
+describe("the sweep of unfiled evidence files (the security review of PR 1345)", () => {
+  it("removes a canceled task's unfiled files at once, and leaves filed ones", async () => {
+    const { r, t } = await ready();
+    const unfiled = await evidenceFile(r, r.member, t.id, "scanning");
+    const filedFile = await evidenceFile(r, r.member, t.id);
+    expect((await report(r, t.id, passing(t.version, { asset_ids: [filedFile] }))).status).toBe(200);
+    const read = await api(r.owner, "GET", path(r, `/tasks/${t.id}`));
+    const canceled = await api(r.owner, "POST", path(r, `/tasks/${t.id}/cancel`), { version: read.body.task.version, reason: "Not needed" });
+    expect(canceled.status, canceled.text).toBe(200);
+    expect(await fileState(r, unfiled)).toEqual(removedBySystem);
+    expect((await fileState(r, filedFile))[0].state).toBe("ready");
+    const events = await all(r.id, "SELECT actor_id, reason FROM event WHERE type = 'object.removed'");
+    expect(events).toEqual([{ actor_id: "podster", reason: null }]);
+    // A task canceled another way is found by the alarm.
+    const other = await task(r);
+    const late = await evidenceFile(r, r.member, other.id);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", other.id));
+    await alarmPass(stub(r.id));
+    expect(await fileState(r, late)).toEqual(removedBySystem);
+  });
+
+  it("removes the files of an uploader who leaves, or may no longer report on the task", async () => {
+    const { r, t } = await ready();
+    const admins = await evidenceFile(r, r.admin, t.id);
+    const members = await evidenceFile(r, r.member, t.id);
+    expect((await api(r.owner, "DELETE", path(r, `/members/${r.admin.id}`), { policy_version: await policyVersion(r) })).status).toBe(200);
+    expect(await fileState(r, admins)).toEqual(removedBySystem);
+    expect((await fileState(r, members))[0].state).toBe("ready");
+    // A named guest taken off the task's testers loses what they hadn't filed.
+    expect((await testers(r, t.id, [r.guest.id])).status).toBe(200);
+    const guests = await evidenceFile(r, r.guest, t.id);
+    expect((await testers(r, t.id, [])).status).toBe(200);
+    expect(await fileState(r, guests)).toEqual(removedBySystem);
+    // Lost access found only by the alarm (here, a grant narrowed behind the room's back) is swept there.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE access_grant SET tasks = 'own' WHERE principal_id = ?", r.member.id));
+    await alarmPass(stub(r.id));
+    expect(await fileState(r, members)).toEqual(removedBySystem);
+  });
+
+  it("removes an unfiled file 7 days after its upload, and not before", async () => {
+    const { r, t } = await ready();
+    const day = 24 * 60 * 60 * 1000;
+    const fresh = await evidenceFile(r, r.member, t.id);
+    const old = await evidenceFile(r, r.member, t.id);
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE stored_object SET created_at = ? WHERE id = ?", Date.now() - 8 * day, old);
+      sql.exec("UPDATE stored_object SET created_at = ? WHERE id = ?", Date.now() - 6 * day, fresh);
+    });
+    await alarmPass(stub(r.id));
+    expect(await fileState(r, old)).toEqual(removedBySystem);
+    expect((await fileState(r, fresh))[0].state).toBe("ready");
+  });
+});
+
+describe("sending an evidence file's bytes", () => {
+  it("is refused once the task is canceled or Testing is off mid-upload", async () => {
+    const { r, t } = await ready();
+    const put = async (made: any) => {
+      const res = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
+      const text = await res.text();
+      return [res.status, text ? JSON.parse(text)?.error?.code : undefined];
+    };
+    const offMid = await startUpload(r, r.member, { report_task_id: t.id });
+    expect((await switchTesting(r, false)).status).toBe(200);
+    expect(await put(offMid)).toEqual([409, "testing_off"]);
+    expect((await switchTesting(r, true)).status).toBe(200);
+    const cancelMid = await startUpload(r, r.member, { report_task_id: t.id });
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET status = 'canceled' WHERE id = ?", t.id));
+    expect(await put(cancelMid)).toEqual([409, "invalid_transition"]);
+  });
+});
+
+describe("room step qa_report_file", () => {
+  it("runs on a populated room, adds the empty table and keeps the reports as they were", async () => {
+    const { r, t } = await ready();
+    expect((await report(r, t.id, passing(t.version))).status).toBe(200);
+    const newest = await inRoom(r.id, schemaVersionOf);
+    const before = await inRoom(r.id, (sql) => {
+      sql.exec("DROP TABLE qa_report_file");
+      rewindTo(sql, step("qa_report_file"));
+      return JSON.stringify(sql.exec("SELECT * FROM qa_report").toArray());
+    });
+    expect((await api(r.owner, "GET", path(r))).status).toBe(200);
+    await inRoom(r.id, (sql) => {
+      expect(schemaVersionOf(sql)).toBe(newest);
+      expect(sql.exec("SELECT count(*) AS n FROM qa_report_file").one().n).toBe(0);
+      expect(JSON.stringify(sql.exec("SELECT * FROM qa_report").toArray())).toBe(before);
+    });
+  });
+
+  it("holds an asset ID, a task and an optional report, one row an asset", async () => {
+    const { r, t } = await ready();
+    const insert = (asset: unknown, taskId: unknown) =>
+      inRoom(r.id, (sql) => {
+        try {
+          sql.exec("INSERT INTO qa_report_file (asset_id, task_id, report_id) VALUES (?, ?, NULL)", asset, taskId);
+          return true;
+        } catch {
+          return false;
+        }
+      });
+    expect(await insert("obj_tev_a", t.id)).toBe(true);
+    expect(await insert("obj_tev_a", t.id)).toBe(false);
+    expect(await insert("", t.id)).toBe(false);
+    expect(await insert("a".repeat(129), t.id)).toBe(false);
+    expect(await insert("obj_tev_b", null)).toBe(false);
+  });
+});

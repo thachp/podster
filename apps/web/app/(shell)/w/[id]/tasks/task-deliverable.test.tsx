@@ -5,7 +5,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
 import { forgetRoomRepositories } from "../settings/repository-read";
 import { ROLE_CATALOG } from "@/lib/role-catalog";
-import { createFields, DELIVERABLE_ROLE_ORDER, DELIVERABLE_ROLES, deliverableChanged, deliverableProblem, draftFromRole, mismatchHint, pickRole, sortTypes, toggleType, updateFields } from "./deliverable-model";
+import { createFields, DELIVERABLE_ROLE_ORDER, DELIVERABLE_ROLES, deliverableChanged, deliverableNote, deliverableProblem, draftFromRole, mismatchHint, pickRole, sortTypes, toggleType, updateFields } from "./deliverable-model";
 import type { Room, Task, TaskDetail } from "./task-model";
 import { TaskSheet } from "./task-sheet";
 
@@ -100,6 +100,12 @@ describe("the model", () => {
     expect(withDefault.filter((id) => !DELIVERABLE_ROLE_ORDER.includes(id))).toEqual([]);
   });
 
+  it("names the room's rule only once it's known", () => {
+    expect(deliverableNote("required")).toBe("required in this workroom");
+    expect(deliverableNote("optional")).toBe("what to hand in, optional");
+    for (const rule of ["loading", "unknown"] as const) expect(deliverableNote(rule)).not.toMatch(/optional|required/);
+  });
+
   it("refuses what the server would, and sends nothing for Not specified on create", () => {
     expect(deliverableProblem({ types: [], text: "words" }, false)).toMatch(/Pick at least one type/);
     expect(deliverableProblem({ types: ["other"], text: " " }, false)).toMatch(/when you pick Other/);
@@ -107,6 +113,10 @@ describe("the model", () => {
     expect(deliverableProblem({ types: [], text: "" }, true)).toMatch(/needs a deliverable on new tasks/);
     expect(deliverableProblem({ types: [], text: "" }, true, true)).toMatch(/keeps at least one type/);
     expect(deliverableProblem({ types: [], text: "" }, true, false)).toBeNull();
+    // When the room's requirement and "words with no type" both apply, the requirement is said.
+    expect(deliverableProblem({ types: [], text: "words" }, true)).toMatch(/needs a deliverable on new tasks/);
+    expect(deliverableProblem({ types: [], text: "words" }, true, true)).toMatch(/keeps at least one type/);
+    expect(deliverableProblem({ types: [], text: "words" }, true, false)).toMatch(/Pick at least one type for this text/);
     expect(createFields({ types: [], text: "" })).toEqual({});
     expect(updateFields({ types: [], text: "left" })).toEqual({ deliverable_types: [], deliverable_text: null });
     expect(deliverableChanged({ types: ["note"], text: "A" }, { types: ["note"], text: " A " })).toBe(false);
@@ -181,6 +191,22 @@ describe("the task's Deliverable section", () => {
     await user.clear(within(section()).getByRole("textbox", { name: "What to hand in, and where" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
     expect(await within(section()).findByRole("alert")).toHaveTextContent("keeps at least one type");
+    expect(updates()).toHaveLength(0);
+  });
+
+  it("says the room's requirement, not 'words with no type', when every type is taken away and the words kept", async () => {
+    const user = userEvent.setup();
+    required = true;
+    await open();
+    await user.click(within(section()).getByRole("button", { name: "Edit" }));
+    await user.click(within(section()).getByRole("button", { name: "Proposed decision" }));
+    await user.click(within(section()).getByRole("button", { name: "Document" }));
+    // Save waits for the room's rule before it can take every type away.
+    await waitFor(() => expect(within(section()).getByRole("button", { name: "Save" })).toBeEnabled());
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    const alert = await within(section()).findByRole("alert");
+    expect(alert).toHaveTextContent("This workroom needs a deliverable, so a task that has one keeps at least one type.");
+    expect(alert).not.toHaveTextContent("Pick at least one type for this text");
     expect(updates()).toHaveLength(0);
   });
 

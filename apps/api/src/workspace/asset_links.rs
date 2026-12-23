@@ -92,9 +92,11 @@ fn target(sql: &SqlStorage, caller: &Caller, file_id: &str, task_id: &str) -> R<
 
 /// An idea's file not yet linked to any task (`ideas`, slice I5): not an input asset, so the room's file list leaves it out,
 /// and `linkFile` answers as if it weren't there. Only accepting the idea links one.
+/// A test report's evidence file is never an input asset either (slice T5): nothing links one.
 const NOT_AN_UNLINKED_IDEA_FILE: &str =
     "(NOT EXISTS (SELECT 1 FROM idea_attachment ia WHERE ia.asset_id = o.id)
-    OR EXISTS (SELECT 1 FROM asset_link al WHERE al.object_id = o.id))";
+    OR EXISTS (SELECT 1 FROM asset_link al WHERE al.object_id = o.id))
+    AND NOT EXISTS (SELECT 1 FROM qa_report_file qf WHERE qf.asset_id = o.id)";
 
 /// Links an idea's file to the task the idea is accepted into, by the same rules and with the same event as [`handle_link`],
 /// in the accept's transaction. Who may is the triager's rule, decided before this.
@@ -187,6 +189,10 @@ pub(super) fn handle_link(
     let (row, task) = target(sql, caller, file_id, &task_id)?;
     // An idea's file becomes a task's only by accepting the idea, with the triager's tick.
     if super::ideas::idea_of_file(sql, file_id)?.is_some() && !is_linked(sql, file_id, &task.id)? {
+        return Err(file_not_found());
+    }
+    // A test report's evidence file is never linked to a task, so it answers as if it weren't there (slice T5).
+    if super::testing::evidence_of_file(sql, file_id)?.is_some() {
         return Err(file_not_found());
     }
     // Linking what's already linked changes nothing, so it answers as done.

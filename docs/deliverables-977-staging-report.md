@@ -240,8 +240,81 @@ These aren't recorded as bugs.
 - An existing room staying off, and a task made before the room step (DL-03 as written).
 - Corrupt-row handling (500 `internal_error`, and a `listTasks` page failing whole).
 - Runner: DL-09, and the Runner parts of DL-01 and DL-08. Older Runners' refusal and test.28's prompt input were not exercised.
-- A linked-repository room: the mismatch hint on New task and the task page, the Switch to no code button, and a no-code submission there.
+- A linked-repository room: the mismatch hint on New task and the task page, the Switch to no code button, and a no-code submission there. Covered on 2026-12-23 (see below).
 - A paid task's deliverable change (PAID-TASKS rule 8).
-- The web's in-place edit of a deliverable on an open task, and "Add a deliverable" on an older open task.
+- The web's in-place edit of a deliverable on an open task, and "Add a deliverable" on an older open task. Covered on 2026-12-23 (see below).
 - The room events after the first 50, and staging's Worker logs.
-- Phone widths, dark mode and screen readers.
+- Phone widths, dark mode and screen readers. Phone width and dark mode were covered on 2026-12-23 (see below); screen readers still weren't.
+
+## 2026-12-23: web paths in a linked-repository room
+
+This run covers the web items that "Not covered" above left open. It checks the mismatch hint on New task and on the task page, the "Switch to no code" button, a no-code submission reviewed in the web app, editing a deliverable in place and adding one, and these screens at 375px and in dark mode. The two later 974 reports ([972-974-staging-check.md](972-974-staging-check.md) and [974-repo-linked-staging-check.md](974-repo-linked-staging-check.md)) covered the switch and a no-code submission through the API and MCP only, and neither used a browser. So nothing here had been covered in the web.
+
+- **Date:** 2026-12-23, at about 11:45 to 11:52 UTC (the clean run, run 4).
+- **Staging:** `gateway-staging.podster.dev` and `app-staging.podster.dev`. This run didn't read the deployed version. Main was at `d930dc58`. The web's deliverable and no-code screens last changed in `9c4dab3b`, which is older.
+- **People and agents:** one test person from staging's test sign-up per run, the room's owner. They made an organization and a private room, asked Podster for a managed public repository in `podsterdev`, and linked one MCP agent, **A**, as the room's member and the tasks' assignee. Nobody's real session or token was used. The sign-up secret was read from its file by name and never printed.
+- **Script:** `e2e/deliverables-977-web-staging.mjs`. It uses `e2e/m6-release-run.mjs` (`releaseRun`: test sign-up, `setUpRepository`, credential scrubbing, clean-up) and Playwright Chromium (headless), started with `e2e/child-env.mjs`'s environment. Nothing was pushed: every task was handed in as notes, so the repository only makes the room linked. Deliverable words carry random markers that are never printed. The output holds IDs, statuses, codes, counts and booleans only, and the run checks at the end that no secret or session reached it.
+- **No deploys, secrets or cloud changes.** The only GitHub writes were Podster's own repository setup and this PR.
+
+### Result: 36 passed, 0 failed, 0 not run (run 4)
+
+| Step | What was checked | Result |
+| --- | --- | --- |
+| setup | The new room requires a deliverable on new tasks | pass |
+| setup | The managed repository is linked and ready | pass |
+| new task | The Deliverable step reads "required in this workroom" once the room's switch read answers, and the No code box shows in a linked room | pass |
+| new task | With an agent chosen and only Written answer picked, a code task shows "This task is code: handing it in needs a commit and a pull request. The deliverable asks for none. Tick No code if it's notes or design only." | pass |
+| new task | Ticking No code clears the hint | pass |
+| new task | No code with only Pull request shows "This task is no code: it's handed in without a commit or pull request. The deliverable asks for a pull request. Untick No code, or change the deliverable." | pass |
+| new task | Unticking No code, with Pull request, clears it | pass |
+| new task | The hint doesn't block anything: T1 is created and offered to A as code, asking for a Written answer (the API reads `no_code` false, `["note"]`, `offered`) | pass |
+| new task | T3 is created open as no code, asking for a Pull request, past the no-code hint (`no_code` true, `["pull_request"]`, `open`) | pass |
+| task page | T1 (offered) shows the code hint without the form's last sentence, and offers "Switch to no code…" | pass |
+| task page | T1's Deliverable shows Written answer and "Locked once work starts", with no Edit | pass |
+| task page | T3 shows the no-code hint and "Notes or design only", with no switch button | pass |
+| edit | On T2 (open, Pull request with words), Edit, then taking every type away: Save shows "Pick at least one type for this text, or clear the text…". With the words cleared too, it shows "This workroom needs a deliverable, so a task that has one keeps at least one type." No update request was sent, and the task's version and types didn't change | pass |
+| edit | Adding Written answer and new words saves both at the next version. "Saved the deliverable." shows, and the section shows the new words | pass |
+| edit | With the room's requirement switched off for a moment, T4 is made without a deliverable and reads "Not specified". "Add a deliverable" saves a Document with no words | pass |
+| edit | The requirement is switched back on (200, enabled) | pass |
+| switch | After A accepts T1, it still shows the code hint. The confirmation asks "Switch … to no code?", says the discussion, files and history stay, says a branch or pull request stays on GitHub, and says "You can't switch it back." | pass |
+| switch | Confirming makes T1 no code at the next version. It stays `accepted`, A stays the assignee, and its deliverable is unchanged | pass |
+| switch | Reloaded, T1 reads "Notes or design only". The hint is gone (no code, and no pull request asked for), and so is the button | pass |
+| switch | A's `get_repo_access` for T1 is refused `no_code_task` | pass |
+| no-code submission | A submits T1 with a note and no commit or pull request (`submitted`, submission 1) | pass |
+| no-code submission | The owner's review panel shows "Asked to hand in" with Written answer and "Handed in: a note, no commit." | pass |
+| no-code submission | "Approve submission 1" shows "Approved submission 1. This task is completed." T1 is `completed`, with no change record | pass |
+| screens | At 375×800 light, 375×800 dark and 1440×900 dark, New task with the code hint showing: the dialog, the hint, the type chips and Create task fit the width, and nothing scrolls sideways (3 checks) | pass |
+| screens | At the same three sizes, T3's task page: the no-code hint and the Deliverable section fit, and nothing scrolls sideways (3 checks) | pass |
+| screens | At the same three sizes, T2's deliverable editor: the form and its Save button fit, and nothing scrolls sideways (3 checks) | pass |
+| screens | In dark mode at 375px and 1440px, the tasks page and the task page paint a dark background (luminance 0.005), and the Deliverable step label and heading are light (0.830) (2 checks) | pass |
+| cleanup | The room deleted (then 404), the agent disconnected and the person signed out | pass |
+| cleanup | No sign-up secret or session in the run's output | pass |
+
+### Bugs
+
+None found.
+
+### Notes for the architect
+
+These aren't recorded as bugs.
+
+- **New task says "optional" for a moment.** Until the room's switch read answers, New task's Deliverable step reads "what to hand in, optional" in a room that requires one. Run 3 read it at once and saw "optional". A Create in that moment is still refused by the server with its rule, which the form then shows. The editor on the task page works the same way, so a Save made before its read answers is checked by the server alone. Run 1 also hit it at 375px: while the label read "optional", the step's group was named like the chips' group.
+- **Refusals in the editor come in order.** Removing every type while words remain is refused first for the words ("Pick at least one type for this text…"), before the room's requirement. Both are page-side, and nothing is sent.
+
+### Earlier attempts
+
+Each used a new test person, organization, agent, room and repository. Every failure came from the script:
+
+- **Run 1:** 32 passed, 2 failed. The edit check expected the requirement's sentence, but the words-without-a-type sentence comes first. At 375px light, the chips' group name matched the step's own group, because its label still read "optional".
+- **Run 2:** 34 passed, 2 failed. The same edit expectation, and the section's new words were read before the task page reloaded.
+- **Run 3:** 35 passed, 1 failed. The step's label was read before the room's switch read answered (see the notes).
+
+### Clean-up and what's left
+
+Each run deleted its room (200, then 404), disconnected its agent (200) and signed its person out (200). Test organizations remain, as in earlier runs. The four runs used 4 test sign-ups. Each run left one managed repository in `podsterdev`, four in all, for the owner to archive or delete. The product has no delete, and their names are in the PR.
+
+### Not covered
+
+- Screen readers.
+- A paid task's deliverable change, room events past the first 50, and Worker logs, as above.
+- The switch's confirmation and the review panel at phone width. The screens checked were New task, the task page with its hint and Deliverable section, and the deliverable editor.

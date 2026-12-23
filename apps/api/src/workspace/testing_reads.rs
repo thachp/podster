@@ -56,7 +56,7 @@ pub(super) fn overseen_task_reports(
     let reports = found
         .iter()
         .take(shown)
-        .map(|row| report_json(sql, view, &task, row))
+        .map(|row| report_json(sql, view, &task, row, true))
         .collect::<R<Vec<_>>>()?;
     let mut answer = json!({ "status": summary(sql, &task)?, "reports": reports });
     if found.len() > shown {
@@ -76,7 +76,13 @@ pub(super) fn overseen_report(
     report_id: &str,
 ) -> R<Value> {
     let task = overseen_task(sql, view, task_id).map_err(|_| report_not_found())?;
-    report_json(sql, view, &task, &report_row(sql, task_id, report_id)?)
+    report_json(
+        sql,
+        view,
+        &task,
+        &report_row(sql, task_id, report_id)?,
+        true,
+    )
 }
 
 /// `listNamedTesterTasks`: the tasks the caller is named tester on with no report yet, newest naming first, each with its

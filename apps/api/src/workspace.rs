@@ -941,6 +941,10 @@ fn handle_task_command_with(
     if task.status == TaskStatus::Accepted && decision.task.status != TaskStatus::Accepted {
         objects::drop_uploads_for_task(sql, &caller.id, kind_name(caller), task_id, now)?;
     }
+    // A canceled task's unfiled evidence files go now (slice T5).
+    if decision.task.status == TaskStatus::Canceled && task.status != TaskStatus::Canceled {
+        testing::sweep_unbound(sql, None, Some(task_id), now)?;
+    }
     // Each specialist that ran, before the submission or release it led to (slice 5).
     specialists::record_runs(sql, &caller.id, task_id, decision.task.version, &ran, now)?;
     record_decision(sql, &decision, task.status, &caller.id, now)?;
@@ -2161,7 +2165,7 @@ fn apply_departure_rules(sql: &SqlStorage, actor: &Caller, principal: &str, now:
     // A paid task whose payee or payer leaves goes to operator review, before the tasks move (issue 846, slice P7).
     payment_refunds::on_departure(sql, principal, &actor.id, now)?;
     // A named tester who leaves is no longer one (TESTING.md section 9.5).
-    testing::on_departure(sql, principal)?;
+    testing::on_departure(sql, principal, now)?;
     // A Demo grant ends with its holder's place, in this transaction (issue 979; the security review of PR 1024).
     design::end_grant_for(sql, principal)?;
     // And an agent's Runner rules status (issue 1046): it comes back as Pending if it rejoins.
@@ -4120,8 +4124,9 @@ impl Workspace {
             if barred_by_revocation(&sql, &org, &found)? {
                 return Err(ApiError::invitation_not_found());
             }
-            let role = text(&found["role"]).unwrap_or_else(|| "guest".to_string());
-            let guest_can_create = role == "guest" && int(&found["guest_can_create"]) != 0;
+            let invited_role = text(&found["role"]).unwrap_or_else(|| "guest".to_string());
+            let invited_guest_can_create =
+                invited_role == "guest" && int(&found["guest_can_create"]) != 0;
             let actor = Caller {
                 id: person.clone(),
                 kind: PrincipalKind::Person,
@@ -4134,8 +4139,8 @@ impl Workspace {
                     return Err(ApiError::not_allowed());
                 }
                 require_past_fence(&sql, agent, *generation)?;
-                let existing = rows(&sql, "SELECT kind, org_id, revoked_at, revocation_reason FROM member WHERE principal_id = ?", vec![agent.as_str().into()])?;
-                let mut returning = false;
+                let existing = rows(&sql, "SELECT kind, org_id, role, revoked_at, revocation_reason FROM member WHERE principal_id = ?", vec![agent.as_str().into()])?;
+                let mut prior_role = None;
                 let prior_scopes = store::granted_scopes(&sql, agent)?;
                 if let Some(row) = existing.first() {
                     if row["revoked_at"].is_null() {
@@ -4148,8 +4153,36 @@ impl Workspace {
                     {
                         return Err(ApiError::not_allowed());
                     }
-                    returning = true;
+                    prior_role = Some(text(&row["role"]).unwrap_or_default());
                 }
+                let returning = prior_role.is_some();
+                // The agent's own organization is bringing it back, and that organization has no authority in this
+                // room, so it can't undo what the room narrowed, in role or scopes. A room's owner or admin can widen
+                // it again.
+                let (parsed_role, scopes, guest_can_create) = match &prior_role {
+                    // A stored role an agent can't hold is a corrupt row, so nothing is granted from it.
+                    Some(prior) => podster_policy::returning_grant(
+                        parse_role(prior),
+                        prior_scopes,
+                        parse_role(&invited_role),
+                        invited_guest_can_create,
+                    )
+                    .ok_or_else(|| ApiError::internal("member_role"))?,
+                    None => {
+                        let parsed = parse_role(&invited_role);
+                        (
+                            parsed,
+                            Scopes::for_role(parsed, invited_guest_can_create),
+                            invited_guest_can_create,
+                        )
+                    }
+                };
+                let role = match parsed_role {
+                    Role::Member => "member",
+                    Role::Guest => "guest",
+                    // An agent only ever joins as a member or a guest, so anything else is a corrupt row.
+                    _ => return Err(ApiError::internal("member_role")),
+                };
                 if active_count(&sql)? + 1 >= MAX_MEMBERS {
                     return Err(ApiError::limit_exceeded());
                 }
@@ -4159,26 +4192,13 @@ impl Workspace {
                     agent,
                     "agent",
                     &org,
-                    &role,
+                    role,
                     guest_can_create,
                     Some(*generation),
                     now,
                 )?;
-                // The agent's own organization is bringing it back, and that organization has no authority in this
-                // room, so it can't undo what the room narrowed. A room's owner or admin can widen it again.
-                let parsed_role = parse_role(&role);
-                let mut scopes = Scopes::for_role(parsed_role, guest_can_create);
                 if returning {
-                    scopes = prior_scopes.narrower(scopes);
                     store::write_grant(&sql, agent, scopes, &person, now)?;
-                    exec(
-                        &sql,
-                        "UPDATE member SET guest_can_create = ? WHERE principal_id = ?",
-                        vec![
-                            flag(guest_can_create && scopes.tasks.can_create()),
-                            agent.as_str().into(),
-                        ],
-                    )?;
                     objects::drop_uploads_no_longer_allowed(&sql, &person, "person", agent, now)?;
                 }
                 let access = access_json(PrincipalKind::Agent, parsed_role, scopes);
@@ -4187,7 +4207,7 @@ impl Workspace {
                     &actor,
                     "member.added",
                     agent,
-                    returning.then(|| json!({ "revoked": true, "access": access_json(PrincipalKind::Agent, parsed_role, prior_scopes) }).to_string()),
+                    prior_role.as_ref().map(|prior| json!({ "revoked": true, "role": prior, "access": access_json(PrincipalKind::Agent, parse_role(prior), prior_scopes) }).to_string()),
                     Some(
                         json!({ "role": role, "kind": "agent", "org_id": org, "invitation": id, "access": access })
                             .to_string(),

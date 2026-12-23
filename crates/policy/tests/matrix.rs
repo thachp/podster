@@ -963,6 +963,101 @@ fn the_narrower_of_two_grants_never_exceeds_either() {
 }
 
 #[test]
+fn the_narrower_of_two_roles_is_the_lesser() {
+    use Role::*;
+    let order = [None, Guest, Member, Admin, Owner];
+    for (i, a) in order.iter().enumerate() {
+        for (j, b) in order.iter().enumerate() {
+            assert_eq!(a.narrower(*b), order[i.min(j)], "{a:?} {b:?}");
+        }
+    }
+    assert_eq!(Role::ALL.len(), order.len());
+}
+
+#[test]
+fn an_agent_its_organization_brings_back_gets_no_more_than_before() {
+    use Role::{Guest, Member};
+    let grant =
+        |prior, scopes, invited, flag| returning_grant(prior, scopes, invited, flag).unwrap();
+    let guest_creates = Scopes::for_role(Guest, true);
+    // A guest that comes back through a member invitation stays a guest, with what it had.
+    assert_eq!(
+        grant(Guest, Scopes::GUEST, Member, false),
+        (Guest, Scopes::GUEST, false)
+    );
+    assert_eq!(
+        grant(Guest, guest_creates, Member, false),
+        (Guest, guest_creates, true)
+    );
+    // A member that comes back through a guest invitation becomes a guest, creating only if the invitation lets it.
+    assert_eq!(
+        grant(Member, Scopes::MEMBER, Guest, false),
+        (Guest, Scopes::GUEST, false)
+    );
+    assert_eq!(
+        grant(Member, Scopes::MEMBER, Guest, true),
+        (Guest, guest_creates, true)
+    );
+    // A guest switch on a guest invitation never widens a guest that couldn't create.
+    assert_eq!(
+        grant(Guest, Scopes::GUEST, Guest, true),
+        (Guest, Scopes::GUEST, false)
+    );
+    // A member the room narrowed below the preset keeps that through a member invitation.
+    let narrowed = Scopes {
+        conversations: ConversationScope::Own,
+        ..Scopes::MEMBER
+    };
+    assert_eq!(
+        grant(Member, narrowed, Member, false),
+        (Member, narrowed, false)
+    );
+    // Never more than either side, whatever the mix, each side checked on its own.
+    let rank = |role| if role == Member { 2 } else { 1 };
+    for prior in [Guest, Member] {
+        for invited in [Guest, Member] {
+            for prior_scopes in every_scopes() {
+                for flag in [false, true] {
+                    let at = format!("{prior:?} {prior_scopes:?} {invited:?} {flag}");
+                    let (role, scopes, creates) = grant(prior, prior_scopes, invited, flag);
+                    let offered = Scopes::for_role(invited, flag && invited == Guest);
+                    assert!(
+                        rank(role) <= rank(prior) && rank(role) <= rank(invited),
+                        "{at}"
+                    );
+                    assert!(role == prior || role == invited, "{at}");
+                    assert_eq!(scopes, scopes.narrower(prior_scopes), "{at}");
+                    assert_eq!(scopes, scopes.narrower(offered), "{at}");
+                    // The create switch is on only if both sides would let it create tasks, and the role is guest.
+                    let both_create = prior_scopes.tasks.can_create() && offered.tasks.can_create();
+                    assert_eq!(creates, role == Guest && both_create, "{at}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_returning_agent_with_a_role_it_cannot_hold_gets_nothing() {
+    for odd in [Role::Owner, Role::Admin, Role::None] {
+        for other in Role::ALL {
+            for flag in [false, true] {
+                assert_eq!(
+                    returning_grant(odd, Scopes::MEMBER, other, flag),
+                    None,
+                    "{odd:?} {other:?}"
+                );
+                assert_eq!(
+                    returning_grant(other, Scopes::MEMBER, odd, flag),
+                    None,
+                    "{other:?} {odd:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn a_room_requiring_a_person_refuses_agents_at_naming_and_at_the_decision() {
     assert!(!can_review(Agent, Role::Member, Scopes::MEMBER, true));
     assert!(can_review(Person, Role::Guest, Scopes::GUEST, true));

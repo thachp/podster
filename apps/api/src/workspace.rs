@@ -943,7 +943,7 @@ fn handle_task_command_with(
     }
     // A canceled task's unfiled evidence files go now (slice T5).
     if decision.task.status == TaskStatus::Canceled && task.status != TaskStatus::Canceled {
-        testing::sweep_unbound(sql, None, Some(task_id), now)?;
+        testing::sweep_unbound(sql, &caller.id, kind_name(caller), None, Some(task_id), now)?;
     }
     // Each specialist that ran, before the submission or release it led to (slice 5).
     specialists::record_runs(sql, &caller.id, task_id, decision.task.version, &ran, now)?;

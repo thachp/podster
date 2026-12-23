@@ -477,6 +477,56 @@ describe("sending an evidence file's bytes", () => {
   });
 });
 
+describe("unfinished evidence reservations (ruling 2026-12-23, after PR 1354's staging check)", () => {
+  const SIZE = 1_000_000;
+  const used = async (r: Room) => (await api(r.owner, "GET", path(r, "/files"))).body.quota.used as number;
+  const send = async (made: any) => {
+    const res = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
+    const text = await res.text();
+    return [res.status, text ? JSON.parse(text)?.error?.code : undefined];
+  };
+  const reserve = async (r: Room, who: Who, taskId: string, size = SIZE) => {
+    const made = await startUpload(r, who, { report_task_id: taskId }, size);
+    expect(made.status, made.text).toBe(200);
+    return made;
+  };
+
+  it("end at once when their task is canceled, giving their space back, and a later send is refused", async () => {
+    const { r, t } = await ready();
+    const before = await used(r);
+    const made = await reserve(r, r.member, t.id);
+    expect(await used(r)).toBe(before + SIZE);
+    const read = await api(r.owner, "GET", path(r, `/tasks/${t.id}`));
+    expect((await api(r.owner, "POST", path(r, `/tasks/${t.id}/cancel`), { version: read.body.task.version, reason: "Not needed" })).status).toBe(200);
+    expect(await used(r)).toBe(before);
+    expect(await all(r.id, "SELECT id FROM stored_object WHERE id = ?", made.body.id)).toEqual([]);
+    expect(await all(r.id, "SELECT asset_id FROM qa_report_file WHERE asset_id = ?", made.body.id)).toEqual([]);
+    expect(await all(r.id, "SELECT action, actor_id FROM audit_event WHERE target_id = ? AND action = 'object.upload_dropped'", made.body.id)).toEqual([{ action: "object.upload_dropped", actor_id: r.owner.id }]);
+    expect(await send(made)).toEqual([404, "upload_not_found"]);
+  });
+
+  it("end at once when their uploader leaves or may no longer report on the task, and a later send is refused", async () => {
+    const { r, t } = await ready();
+    const before = await used(r);
+    const admins = await reserve(r, r.admin, t.id);
+    expect((await testers(r, t.id, [r.guest.id])).status).toBe(200);
+    const guests = await reserve(r, r.guest, t.id);
+    // The member's is the size of what's sent, so its send below can finish.
+    const members = await reserve(r, r.member, t.id, BYTES.length);
+    expect(await used(r)).toBe(before + 2 * SIZE + BYTES.length);
+    // Departure.
+    expect((await api(r.owner, "DELETE", path(r, `/members/${r.admin.id}`), { policy_version: await policyVersion(r) })).status).toBe(200);
+    expect(await used(r)).toBe(before + SIZE + BYTES.length);
+    expect(await send(admins)).toEqual([404, "upload_not_found"]);
+    // Lost report rights: the guest is taken off the task's testers. The member, who still may, keeps theirs.
+    expect((await testers(r, t.id, [])).status).toBe(200);
+    expect(await used(r)).toBe(before + BYTES.length);
+    expect(await send(guests)).toEqual([404, "upload_not_found"]);
+    const sent = await send(members);
+    expect(sent[0]).toBe(200);
+  });
+});
+
 describe("room step qa_report_file", () => {
   it("runs on a populated room, adds the empty table and keeps the reports as they were", async () => {
     const { r, t } = await ready();

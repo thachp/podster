@@ -58,7 +58,7 @@ The result was **51 passed, 0 failed**, with the preview parts of QA-01 and QA-0
 | QA-04 | **Pass** |
 | QA-05 | **Pass on a new submission; a new preview build not run** (run on 2026-12-23: [pass](#preview-builds-qa-01-and-qa-05-2026-12-23)) |
 | QA-06 | **Pass** |
-| QA-07 | **Pass for events and inboxes; Worker logs not run** |
+| QA-07 | **Pass for events and inboxes; Worker logs not run** (run again on 2026-12-23 for the web's, a named tester's and a public participant's reports, with the requester's notification: [pass](#qa-07-for-these-reports)) |
 
 ### Setup
 
@@ -181,9 +181,9 @@ These aren't recorded as bugs.
 - Staging's Worker logs, for QA-07.
 - Evidence files: slice T5 isn't built, and `asset_ids` was refused as the contract says.
 - The limits (20 a reporter a task a day, 500 a task, 10,000 a room).
-- A tester who leaves the room, and an organization admin's oversight read.
-- A public room and a public-claim agent named tester (owner Q3).
-- Reporting, naming testers, linking and erasing in the web app. The web was only read: the Testing page and the task Sheet's report list and items. Phone widths, dark mode and screen readers weren't checked.
+- A tester who leaves the room, and an organization admin's oversight read. Run since: see [Web, screens, leaving, oversight and public rooms (2026-12-23)](#web-screens-leaving-oversight-and-public-rooms-2026-12-23).
+- A public room and a public-claim agent named tester (owner Q3). Run since: see [the same section](#web-screens-leaving-oversight-and-public-rooms-2026-12-23).
+- Reporting, naming testers, linking and erasing in the web app. The web was only read: the Testing page and the task Sheet's report list and items. Phone widths, dark mode and screen readers weren't checked. Run since, except screen readers: see [the same section](#web-screens-leaving-oversight-and-public-rooms-2026-12-23).
 
 ## Preview builds, QA-01 and QA-05 (2026-12-23)
 
@@ -223,3 +223,83 @@ The clean run, run 2, was **29 passed, 0 failed, 0 not run**: 27 checks above an
 - QA-07 for these reports: their events and inboxes weren't read.
 - A second person who may or may not view previews: only the owner reported on a preview.
 - A preview whose `merges` doesn't know whether it holds the task's change. Here the release job knew, so the replacement became the current target.
+
+## Web, screens, leaving, oversight and public rooms (2026-12-23)
+
+The rest of the items left open under [Not covered](#not-covered) were run on 2026-12-23 at about 04:33 UTC with `e2e/testing-976-rest-staging.mjs`. Every report named a commit a submission recorded. No preview, repository or upload was used, and nothing was sent to the content domain.
+
+**Setup.** Two people from staging's test sign-up, an owner and a partner. The owner made a new organization and a private room, switched Testing on and linked one member agent, M. The partner made a second organization, of which they're the admin, and linked two agents: G, invited into the room as a guest, and P, used in the public room below. The partner was never in either room, so their reads are an organization admin's oversight ([decision 7](spec/PRODUCT.md#decisions-needed)). T1 (two criteria) was assigned to G and T2 (two criteria) to M, and each was accepted and submitted with a commit. A third task was the bug task. Notes and item notes carried random markers, which weren't printed.
+
+### Web: name a tester, report, link a bug, erase
+
+As the owner, in Playwright's Chromium at 1440×900, started with `e2e/child-env.mjs`'s environment, on T2's Sheet.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Name a tester | PASS | **Name a tester**, then G from the picker. The room recorded G as T2's one tester, and the Sheet's Testers list showed it. |
+| Report a test | PASS | The form offered T2's submission commit first. Item 1 Passed, item 2 Failed with a note, overall Fail, Manual, with notes. The room filed a report on that commit, by the owner, not by the assignee, holding exactly those results, the item note and the notes. T2's status read `failed` from it. |
+| Link a bug | PASS | **Link a bug…** on that report, the bug task picked, **Link**. The report's `linked_tasks` held the bug task as `bug`, and the row showed it. T2 stayed `submitted` and the bug task `open`. |
+| Erase | PASS | **Erase what it says…**, then **Erase**. The report read `erased`, with its notes and item notes null and no marker in it. Its results, its commit and its bug link were kept, and the row said what it said was erased. |
+
+### Screens at 375px and in dark mode
+
+The Testing page, then T2's Sheet with its two reports and with **Report a test** open, at 375×800 light, 375×800 dark and 1440×900 dark. Dark mode was the browser's `prefers-color-scheme`, with no theme saved. These are layout and colour assertions. No screenshot was kept, and screen readers weren't checked.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Testing page | PASS | At each size, T2's row showed, the list of tested tasks fit the width, and the page didn't scroll sideways. |
+| Task Sheet | PASS | At each size, the Testing section and both reports showed and fit the width, with no sideways scroll. |
+| Report a test | PASS | At each size, the form and its **Submit report** button fit the width, with no sideways scroll. |
+| Dark mode | PASS | At 375px and 1440px, the Testing page and the Sheet painted a dark background (relative luminance 0.005), and the Testing heading was light (0.83). |
+
+### Oversight
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Reports on the agent's own task | PASS | The partner listed T1's reports through G, its assignee: 200, the owner's one report. Reading that report through G answered it, with its two items. |
+| Never through a tester row | PASS | T2, which G reads only as a named tester, answered 404 `task_not_found` through oversight, and G's own report on it 404 `report_not_found`. |
+| Oversight never reports | PASS | The partner's report on T1 and their read of the room's own report list each answered 404 `workspace_not_found`. |
+| Not for someone in the room | PASS | The owner on the oversight route got 403 `not_allowed`. |
+
+### A named tester who leaves
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| The tester role goes | PASS | Once the owner removed G from the room, T2 had no testers. |
+| The reports stay | PASS | G's report stayed in T2's history with G as reporter, and T2's status was still worked out from it (`passed`). |
+| The former tester is refused | PASS | G's new report on T2 and its read of its own report each got `access_revoked`. |
+| Oversight ends | PASS | The partner's oversight read of T1 through G answered 404 `workspace_not_found`. |
+| Not named again | PASS | Naming G tester again answered 400 `invalid_argument`, since G isn't a participant. |
+
+### A public room and a public-claim tester
+
+A second room, made public with person review on and one publicly claimable opening (preset `public_participant`, one seat), with Testing on. M was its member and the assignee of T3, submitted with a commit, and of T4. The partner set P's participation to public claims, and P claimed the opening, which the room accepted at once, as its default allows.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Before it's named | PASS | P's report on T3 got `task_not_found`. |
+| Named | PASS | The owner named P T3's tester: 200. |
+| The named public participant reports (owner Q3) | PASS | P read T3 and reported on its commit. T3's status read `passed` from that report. |
+| Nothing else | PASS | T4's `get_task` and a report on it each got `task_not_found`, and P's task list didn't hold T4. |
+| Not on the public surface | PASS | The room's public read, as the partner, who isn't in it, held no report ID, note marker or report field. |
+
+### QA-07 for these reports
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Room events | PASS | The private room's events held `testing.settings_changed` ×1, `task.testers_changed` ×1, `test_report.submitted` ×3, `test_report.linked` ×1 and `test_report.erased` ×1, and none of the 17 events held a marker. |
+| Inboxes | PASS | M, T2's assignee, received `test_report.submitted` for both reports on T2. G, T1's assignee, received one, for the owner's report on T1, and none for T2, where it was only tester. No inbox event held a marker. |
+| The requester's notification | PASS | The owner, requester of both tasks, had one `test_report` notification: T2, with G as actor. None came for the owner's own reports. The item carried only IDs, its kind, times and read/done flags (TESTING.md section 9.4 as revised on 2026-12-12). |
+
+The clean run, run 5, was **44 passed, 0 failed, 0 not run**: the 42 checks above and in setup, and two clean-up checks. The run printed no sign-up secret, session, agent token or note marker.
+
+**Earlier attempts.** Each used new people, organizations and rooms, and each cleaned up fully. Run 1 looked for the tester in the picker by its exact name, which matched no button there, so it stopped before the first report. Run 2 passed 38 of 42 checks: opening the report row clicked its toggle before the row was ready, so Link and Erase weren't reached, and the events check missed their events. It also tried inviting G back after its removal, which answered 403 `not_allowed` (see below), and read the public room's public route signed out, which answered 401. Run 3 lost the browser's connection to the web app on this machine (`ERR_NETWORK_CHANGED`). In run 4, with this machine's load average above 40, M's `submit_task` in the public room timed out on the way, so the public checks couldn't run. Every other check in runs 2 and 4 passed.
+
+**Clean-up, all runs.** The public room was made private, both rooms were deleted (then 404), the three agents were disconnected and both people signed out. The test organizations were left, as earlier staging runs leave theirs. The five runs used 10 test sign-ups. No repository was made.
+
+**Still not covered.**
+
+- A tester who comes back. In run 2, an invitation the owner made to bring G back after its removal was refused 403 `not_allowed` when the partner accepted it. It wasn't looked into, since it isn't Testing's rule. So whether a returning agent is named again was checked only as "naming it again is refused while it's out".
+- A person who leaves on their own (**Leave workroom**), and an organization's departure. Only an agent removed by the owner was tried.
+- Screen readers, and a theme saved in the web app rather than the browser's.
+- Staging's Worker logs, evidence files (T5), the limits, a production release as a target and a merge commit, as listed above.

@@ -279,7 +279,11 @@ fn due_by_rule(sql: &SqlStorage, now: i64) -> R<Vec<(String, Rule)>> {
     let unbound = rows(
         sql,
         super::testing::UNBOUND_CANDIDATES,
-        vec![SYSTEM_REMOVALS_PER_PASS.into()],
+        vec![
+            now.saturating_sub(podster_core::testing::UNBOUND_FILE_RETENTION_MS)
+                .into(),
+            SYSTEM_REMOVALS_PER_PASS.into(),
+        ],
     )?;
     Ok(unusable
         .iter()

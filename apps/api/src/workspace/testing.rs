@@ -1668,9 +1668,10 @@ pub(super) fn unbound_due(sql: &SqlStorage, object: &str, now: i64) -> R<Option<
 
 /// Removes, at once, the evidence files no report holds that are due now: one uploader's (after their role or access
 /// changed) or one task's (after it was canceled or its testers changed). The alarm's sweep is the backstop, for the
-/// week's window and anything these don't reach. Unfinished evidence reservations among them whose uploader may no
+/// week's window and a canceled task it didn't reach. Unfinished evidence reservations among them whose uploader may no
 /// longer send them (a canceled task, lost report rights) end at once too, recorded as `actor`'s, through the same drop
 /// a submission's uploads get when their task stops being accepted, so their space comes back now (ruling 2026-12-23).
+/// The stored files go as `podster`, as the alarm removes them (TESTING.md, the T5 row).
 pub(super) fn sweep_unbound(
     sql: &SqlStorage,
     actor: &str,
@@ -1679,17 +1680,27 @@ pub(super) fn sweep_unbound(
     task_id: Option<&str>,
     now: i64,
 ) -> R<()> {
-    let filter = vec![
-        opt(&uploader.map(str::to_string)),
-        opt(&task_id.map(str::to_string)),
-    ];
     let unfinished = rows(
         sql,
         "SELECT o.* FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
            WHERE o.state = 'uploading' AND (?1 IS NULL OR o.uploaded_by = ?1) AND (?2 IS NULL OR f.task_id = ?2)",
-        filter,
+        vec![
+            opt(&uploader.map(str::to_string)),
+            opt(&task_id.map(str::to_string)),
+        ],
     )?;
     super::objects::drop_unfinished_no_longer_allowed(sql, actor, actor_kind, &unfinished, now)?;
+    remove_unbound_due(sql, uploader, task_id, now)
+}
+
+/// Removes, as `podster`, the stored evidence files no report holds that are due now, one uploader's or one task's. Unlike
+/// [`sweep_unbound`], it leaves unfinished reservations alone, for a caller that has just dropped them itself.
+pub(super) fn remove_unbound_due(
+    sql: &SqlStorage,
+    uploader: Option<&str>,
+    task_id: Option<&str>,
+    now: i64,
+) -> R<()> {
     let found = rows(
         sql,
         "SELECT f.asset_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
@@ -1709,10 +1720,14 @@ pub(super) fn sweep_unbound(
     Ok(())
 }
 
-/// The alarm's candidates (`removal::due_by_rule`): evidence files no report holds, canceled tasks' first, then oldest
-/// first. Each is judged afresh by [`unbound_due`] before it's removed.
+/// The alarm's candidates (`removal::due_by_rule`): evidence files no report holds that are due by the room's own rows, a
+/// canceled or gone task's at once and any other a week after its upload started (the first `?`, now less
+/// `UNBOUND_FILE_RETENTION_MS`), canceled tasks' first, then oldest first, so a pass doesn't judge every unbound file
+/// again. Each is judged afresh by [`unbound_due`] before it's removed. Lost report rights aren't read here: the change
+/// that takes them sweeps at once, and anything else waits for the week.
 pub(super) const UNBOUND_CANDIDATES: &str = "SELECT o.id AS id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id LEFT JOIN task t ON t.id = f.task_id
    WHERE f.report_id IS NULL AND o.state NOT IN ('removed', 'uploading')
+     AND (t.status IS NULL OR t.status = 'canceled' OR o.created_at <= ?)
    ORDER BY (t.status IS NULL OR t.status = 'canceled') DESC, o.created_at LIMIT ?";
 /// When the alarm next needs to look: at once for a canceled task's file, else a week after the oldest upload.
 pub(super) const UNBOUND_FIRST: &str = "SELECT MIN(CASE WHEN t.status IS NULL OR t.status = 'canceled' THEN o.created_at ELSE o.created_at + ? END) AS first

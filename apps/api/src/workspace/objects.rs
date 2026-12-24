@@ -182,8 +182,9 @@ pub(super) fn drop_uploads_no_longer_allowed(
         vec![principal.into()],
     )?;
     drop_unfinished_no_longer_allowed(sql, actor, actor_kind, &found, now)?;
-    // Evidence files they uploaded that no report holds go too once they may no longer report on that task (slice T5).
-    super::testing::sweep_unbound(sql, actor, actor_kind, Some(principal), None, now)
+    // Evidence files they uploaded that no report holds go too once they may no longer report on that task (slice T5). Their
+    // unfinished evidence reservations were among `found`, so only the stored files are left to judge.
+    super::testing::remove_unbound_due(sql, Some(principal), None, now)
 }
 
 /// Drops each of these unfinished uploads (`stored_object` rows in `uploading`) whose uploader may no longer finish it, by

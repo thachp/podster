@@ -284,8 +284,12 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       setLeftNote(`The files you attached weren't removed, because the report may already have been filed with them. ${CLEARS_ITSELF}`);
       return;
     }
-    void removeUnfiled(workspace, files).then((failed) => {
-      if (failed > 0) setLeftNote(`${failed === 1 ? "A file you attached couldn't be removed." : `${failed} files you attached couldn't be removed.`} ${CLEARS_ITSELF}`);
+    void removeUnfiled(workspace, files).then(({ failed, unknown }) => {
+      const said = [
+        failed === 0 ? "" : failed === 1 ? "A file you attached couldn't be removed." : `${failed} files you attached couldn't be removed.`,
+        unknown === 0 ? "" : unknown === 1 ? "We can't tell whether a file you attached was removed." : `We can't tell whether ${unknown} files you attached were removed.`,
+      ].filter(Boolean);
+      if (said.length) setLeftNote(`${said.join(" ")} ${CLEARS_ITSELF}`);
     });
   };
 

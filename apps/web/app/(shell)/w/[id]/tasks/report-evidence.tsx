@@ -8,6 +8,7 @@ import { DownloadFile } from "@/components/files/file-bits";
 import { explainRemove, explainUpload, type RoomFile } from "@/components/files/model";
 import { readFile, useScanWatch } from "@/components/files/use-files";
 import { clientCommand } from "@/lib/gateway/client";
+import type { GatewayResult } from "@/lib/gateway/result";
 import { fileSize } from "@/lib/files/files";
 import { uploadFile, type UploadProgress } from "@/lib/uploads/client";
 import { CLEARS_ITSELF, evidenceState, explainEvidenceUpload, filesWithReport, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, type EvidenceFile } from "../testing/model";
@@ -21,16 +22,44 @@ const PHASES: Record<UploadProgress["phase"], string> = {
 
 const filesPath = (workspace: string) => `/api/v1/workspaces/${encodeURIComponent(workspace)}/files`;
 
+/** How long one Remove may take before its answer counts as lost, as a file read does (`FILE_READ_TIMEOUT_MS`). */
+export const FILE_REMOVE_TIMEOUT_MS = 9_000;
+
+/** What became of one Remove: a refusal is definite, and so is a re-read after a lost answer; `unknown` claims nothing. */
+type Removal = { kind: "removed" } | { kind: "kept"; file: RoomFile } | { kind: "refused"; code: string; status: number; retryAfter?: number } | { kind: "unknown" };
+
 /**
- * Takes the reporter's own unfiled evidence files off the room (`removeFile`), as Cancel does, and answers how many removals
- * failed. The caller must only call it when no report can hold these files: an owner or admin may remove a filed one too.
- * A file already gone (404) counts as removed.
+ * Removes one file from the room (`removeFile`), giving up on the answer after FILE_REMOVE_TIMEOUT_MS. A file already gone
+ * (404) counts as removed. With no answer, or a server failure, the remove may have happened, so the file is read again:
+ * `removed` or not found means it went, any other state means it's still there, and a failed re-read leaves it unknown.
  */
-export async function removeUnfiled(workspace: string, files: EvidenceFile[]): Promise<number> {
-  const answers = await Promise.all(
-    files.filter((file) => file.state !== "removed").map((file) => clientCommand(`${filesPath(workspace)}/${encodeURIComponent(file.id)}/remove`, {}, { idempotencyKey: crypto.randomUUID() }).catch(() => null)),
-  );
-  return answers.filter((answer) => !answer || (!answer.ok && answer.status !== 404)).length;
+async function removeEvidence(workspace: string, id: string): Promise<Removal> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), FILE_REMOVE_TIMEOUT_MS);
+  let result: GatewayResult<unknown> | null;
+  try {
+    result = await clientCommand(`${filesPath(workspace)}/${encodeURIComponent(id)}/remove`, {}, { idempotencyKey: crypto.randomUUID(), signal: controller.signal });
+  } catch {
+    result = null;
+  } finally {
+    clearTimeout(timer);
+  }
+  if (result?.ok || result?.status === 404) return { kind: "removed" };
+  if (result && result.status < 500) return { kind: "refused", code: result.code, status: result.status, retryAfter: result.retryAfter };
+  const read = await readFile(workspace, id);
+  if (read?.ok) return read.data.state === "removed" ? { kind: "removed" } : { kind: "kept", file: read.data };
+  if (read?.status === 404) return { kind: "removed" };
+  return { kind: "unknown" };
+}
+
+/**
+ * Takes the reporter's own unfiled evidence files off the room (`removeFile`), as Cancel does, and answers how many were
+ * definitely not removed and how many may or may not have been. The caller must only call it when no report can hold these
+ * files: an owner or admin may remove a filed one too.
+ */
+export async function removeUnfiled(workspace: string, files: EvidenceFile[]): Promise<{ failed: number; unknown: number }> {
+  const removals = await Promise.all(files.filter((file) => file.state !== "removed").map((file) => removeEvidence(workspace, file.id)));
+  return { failed: removals.filter((r) => r.kind === "kept" || r.kind === "refused").length, unknown: removals.filter((r) => r.kind === "unknown").length };
 }
 
 type Props = {
@@ -125,13 +154,20 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
   const remove = async (file: EvidenceFile) => {
     setRemoving(file.id);
     setProblems([]);
-    const result = await clientCommand(`${filesPath(workspace)}/${encodeURIComponent(file.id)}/remove`, {}, { idempotencyKey: crypto.randomUUID() }).catch(() => null);
+    const removal = await removeEvidence(workspace, file.id);
     setRemoving(null);
-    if (result?.ok || (result && result.status === 404)) {
+    if (removal.kind === "removed") {
       update((all) => all.filter((f) => f.id !== file.id));
       return;
     }
-    setProblems([`${result ? explainRemove(result.code, result.status, result.retryAfter) : "Couldn't reach Podster, so nothing was removed. Try again."} ${CLEARS_ITSELF}`]);
+    if (removal.kind === "kept") replace(file.id, removal.file);
+    const text =
+      removal.kind === "refused"
+        ? explainRemove(removal.code, removal.status, removal.retryAfter)
+        : removal.kind === "kept"
+          ? "That file wasn't removed. Try again."
+          : "We can't tell whether it was removed. Try again.";
+    setProblems([`${text} ${CLEARS_ITSELF}`]);
   };
 
   const counted = filesWithReport(files);

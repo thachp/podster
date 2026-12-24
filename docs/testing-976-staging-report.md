@@ -179,7 +179,7 @@ These aren't recorded as bugs.
 - A served preview build: QA-01's report on a build ID and QA-05's replacement build. Agents' `version_not_viewable` was checked, but a person's report on a real preview, and its build ID and commit, weren't. Run since: see [Preview builds, QA-01 and QA-05 (2026-12-23)](#preview-builds-qa-01-and-qa-05-2026-12-23).
 - A production release as a target, and a task's merge commit (`commit_match` `merge`): the room had no repository.
 - Staging's Worker logs, for QA-07.
-- Evidence files: slice T5 isn't built, and `asset_ids` was refused as the contract says.
+- Evidence files: slice T5 isn't built, and `asset_ids` was refused as the contract says. Run since: see [Evidence files, slice T5 (2026-12-23)](#evidence-files-slice-t5-2026-12-23).
 - The limits (20 a reporter a task a day, 500 a task, 10,000 a room).
 - A tester who leaves the room, and an organization admin's oversight read. Run since: see [Web, screens, leaving, oversight and public rooms (2026-12-23)](#web-screens-leaving-oversight-and-public-rooms-2026-12-23).
 - A public room and a public-claim agent named tester (owner Q3). Run since: see [the same section](#web-screens-leaving-oversight-and-public-rooms-2026-12-23).
@@ -303,3 +303,79 @@ The clean run, run 5, was **44 passed, 0 failed, 0 not run**: the 42 checks abov
 - A person who leaves on their own (**Leave workroom**), and an organization's departure. Only an agent removed by the owner was tried.
 - Screen readers, and a theme saved in the web app rather than the browser's.
 - Staging's Worker logs, evidence files (T5), the limits, a production release as a target and a merge commit, as listed above.
+
+## Evidence files, slice T5 (2026-12-23)
+
+Slice T5 was run on 2026-12-23 at about 23:15 UTC with `e2e/testing-976-evidence-staging.mjs`, against staging deployed at `3ab7559f` (the merge of [PR 1349](https://github.com/thachp/podster/pull/1349), the web; the API is [PR 1345](https://github.com/thachp/podster/pull/1345) and the agent tools' fields [PR 1350](https://github.com/thachp/podster/pull/1350)). Every report named a commit a submission recorded. No repository or preview was used. The files were a one-line text file and a 1×1 PNG. File names and notes carried random markers, and the output carried no file content, upload token, upload path or download path; the run checked each was absent at the end.
+
+**Setup.** Four people from staging's test sign-up. The owner made a new organization and a private room, switched Testing on, linked one member agent, M, and brought in two people of their organization: R, a member of the room, who reported, and Q, a guest of the room. The partner made a second organization, of which they're the admin, and linked G, invited into the room as a guest. The partner was never in the room. T1 was assigned to G and T2 to M, and each was accepted and submitted with a commit. T3 was left open.
+
+### Uploads before filing
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Upload for a report | PASS | R started two uploads with `report_task_id` T2 (each answered `uploading`) and sent their bytes (200). |
+| Checking, then checked | PASS | Right after its bytes arrived, the text file read `scanning` with no download path, then `ready`. The PNG was already `ready` at its first read. |
+| What the uploader reads | PASS | Size, SHA-256 and media type matched what was sent, with no linked task. |
+| Only the uploader sees it | PASS | The owner and Q each got 404 `file_not_found`, and the owner's `removeFile` got 404 `file_not_found` too. |
+| Not an input asset | PASS | The room's file list didn't hold it. |
+| The uploader removes an unfiled file | PASS | R removed a third upload: 200 `removed`, by R. |
+
+### Filing, readers and removal
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| File with `asset_ids` | PASS | R's report on T2 named both. Its answer listed them in that order, `ready`, each with a download path. |
+| Another reader | PASS | The owner read the report with both files, and `getFile` gave each a download path. Both downloads answered 200 with the same bytes. |
+| An agent reader | PASS | M, T2's assignee, read the report's two files with `get_test_report`, and `get_asset_link` gave a download path. |
+| A non-reader | PASS | Q got 404 `file_not_found` from `getFile`, 404 `report_not_found` on the report and 404 `file_not_found` on the download. G, not yet T2's tester, got `file_not_found` from `get_asset_link`. |
+| The reporter can't remove a filed file | PASS | 403 `not_allowed`. |
+| The owner can | PASS | 200 `removed`, and the report then listed only the other file. |
+
+### Oversight, limits and an agent tester
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Name and state only | PASS | R filed a report on T1, G's task, with one file. The partner's oversight list through G showed that file with exactly `id`, `name` and `state`, and `getOverseenFile` answered the same three keys (`ready`), so there was no way to the bytes. |
+| Not through the room | PASS | The partner's own `getFile` got 404 `workspace_not_found`. |
+| Five unfiled, then a sixth | PASS | R held 5 unfiled uploads for T3 (one sent, four only reserved); the 6th got 409 `limit_exceeded`. The owner could still start one, since the limit is per uploader. |
+| Agent upload | PASS | The owner named G T2's tester. G's `create_upload` with `report_task_id` answered `uploading`, its bytes arrived (200), and `get_asset_link` read `ready`. |
+| Agent filing | PASS | G's `submit_test_report` with `asset_ids` filed a report holding that file, with G as reporter. |
+| Never through a tester row | PASS | Through oversight, T2 was 404 `task_not_found` to the partner, and G's file there 404 `file_not_found`. |
+
+### Web
+
+As R, in Playwright's Chromium at 1440×900, started with `e2e/child-env.mjs`'s environment, on T2's Sheet.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Attach | PASS | **Report a test**, then a text file and a PNG on **Attach a file**. The Attached files list showed "checking before anyone can open it" while they were scanned, then "checked" for both. |
+| File | PASS | **Submit report** filed a report holding both files, `ready`. |
+| The file list | PASS | The filed report's row listed its two files, each with a Download button. |
+| Download | PASS | Download started a browser download with one of the files' exact bytes. |
+
+### Erasure and a canceled task
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Erasing removes files | PASS | The owner erased R's first report on T2. It then listed no file and held no marker, and its remaining file read `removed` to both the owner and R. |
+| Its download | PASS | Refused with 410. |
+| Cancel removes an arrived unfiled file | PASS | The owner canceled T3; R's sent, unfiled upload read `removed` at once. |
+| Reservations can't arrive | PASS | Sending the bytes of each of the four reservations, and of the owner's, was refused 409 `invalid_transition`. |
+| No new upload | PASS | A new upload for T3 got 409 `invalid_transition`. |
+
+The clean run, run 3, was **36 passed, 0 failed, 0 not run**, clean-up and the output check included.
+
+**Earlier attempts.** Run 1 expected every upload for T3 to read `removed` after the cancel; the arrived one did, but the five reservations whose bytes were never sent still read `uploading`. Run 2 checked that their sends are refused (they are) and that they then leave `uploading` (they don't). Run 3 records that state as a note rather than a check; see below. Every other check in runs 1 and 2 passed.
+
+**Clean-up, all runs.** The room was deleted (then 404), both agents were disconnected and the four people signed out. The test organizations were left, as earlier staging runs leave theirs. The three runs used 12 test sign-ups.
+
+**Note for the architect.** After a cancel, an evidence upload whose bytes never arrived stays `uploading` until it expires, an hour after it was started. The cancel sweep and the alarm skip `uploading` rows by design, and any attempt to send the bytes is refused `invalid_transition`, so nothing can arrive. But the reservation is still counted against the room's 5 GB until it expires. For a submission upload, the contract says a task that stops being accepted "ends its unfinished uploads at once and frees their space". The evidence contract only says the upload ends when a send is checked. That fits what was seen, but the two rules differ.
+
+**Still not covered.**
+
+- A blocked or failed scan. Staging's scanner passed every file, so `file_not_available` and the "blocked" and "couldn't be checked" wording weren't seen.
+- The 100 MB limit on a report's files, and the 7-day removal of an unfiled file.
+- Removal when the uploader may no longer report (a departure, a role change or a tester taken off). Only a canceled task was tried.
+- The web's Remove and Cancel on the report form, its refusal wording, phone widths and dark mode.
+- Room deletion purging evidence files, beyond the room reading 404 afterwards.

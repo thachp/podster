@@ -1,9 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { draftProblem, explainTesting, followUpTemplate, knownVersions, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel } from "./model";
+import { draftProblem, explainTesting, followUpTemplate, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel, testingRows, versionsFromRead } from "./model";
 import { showOf, statusFor, testingHref } from "./page-model";
 
 const SHA = "a1".repeat(20);
 const MERGE = "b2".repeat(20);
+const PREVIEW = "c3".repeat(20);
 
 describe("splitCriteria, as crates/core splits them", () => {
   it("takes each top-level list item with the indented lines under it, and leaves text outside the list out", () => {
@@ -23,20 +24,83 @@ describe("splitCriteria, as crates/core splits them", () => {
 });
 
 describe("the versions a reporter may name", () => {
-  it("offers the merge, each submission's commit and each submission, newest first, and nothing typed in", () => {
-    const versions = knownVersions({ submissions: [{ submission_no: 1, commit_sha: SHA }, { submission_no: 2, commit_sha: null }], change: { merge_state: "succeeded", merge_sha: MERGE } });
-    expect(versions.map((v) => [v.label, v.sub])).toEqual([
-      ["Commit b2b2b2b", "this task's merge"],
-      ["Commit a1a1a1a", "submission 1"],
-      ["Submission 2", "no commit"],
-      ["Submission 1", "commit a1a1a1a"],
+  const read = {
+    versions: [
+      { kind: "preview" as const, release_id: "rel_p2", build_id: "bld_2d8f61c4", commit_sha: PREVIEW, contains_task: true, current: true },
+      { kind: "release" as const, release_id: "rel_3", commit_sha: MERGE, contains_task: true, current: false },
+      { kind: "release" as const, release_id: "rel_2", commit_sha: SHA, contains_task: false, current: false },
+      { kind: "commit" as const, commit_sha: SHA, commit_match: "submission" as const, submission_no: 1, current: false },
+      { kind: "commit" as const, commit_sha: MERGE, commit_match: "merge" as const, current: false },
+      { kind: "submission" as const, submission_no: 2, current: false },
+      { kind: "submission" as const, submission_no: 1, current: false },
+    ],
+  };
+
+  it("offers exactly what the server's read lists, in its order, previews and releases included", () => {
+    const versions = versionsFromRead(read);
+    expect(versions.map((v) => [v.label, v.sub, v.current])).toEqual([
+      ["Preview build bld_2d8f61c4", "commit c3c3c3c", true],
+      ["Release rel_3", "commit b2b2b2b · released to customers", false],
+      ["Release rel_2", "commit a1a1a1a · released to customers, without this task's change", false],
+      ["Commit a1a1a1a", "submission 1", false],
+      ["Commit b2b2b2b", "this task's merge", false],
+      ["Submission 2", "no commit", false],
+      ["Submission 1", "commit a1a1a1a", false],
     ]);
-    expect(knownVersions({ submissions: [], change: { merge_state: "requested", merge_sha: MERGE } })).toEqual([]);
+    // Each is the target submitTestReport takes for its kind, and nothing more.
+    expect(versions.map((v) => v.target)).toEqual([
+      { kind: "preview", release_id: "rel_p2" },
+      { kind: "release", release_id: "rel_3" },
+      { kind: "release", release_id: "rel_2" },
+      { kind: "commit", commit_sha: SHA },
+      { kind: "commit", commit_sha: MERGE },
+      { kind: "submission", submission_no: 2 },
+      { kind: "submission", submission_no: 1 },
+    ]);
+  });
+
+  it("adds nothing the read leaves out: no preview for a viewer it lists none to, and nothing for an empty read", () => {
+    const versions = versionsFromRead({ versions: read.versions.filter((v) => v.kind !== "preview") });
+    expect(versions.some((v) => v.target.kind === "preview")).toBe(false);
+    expect(versionsFromRead({ versions: [] })).toEqual([]);
+    // A row without what its target needs is left out, and a second row for one target shows once.
+    expect(versionsFromRead({ versions: [{ kind: "preview", release_id: "rel_x", current: false }, { kind: "commit", commit_sha: "nope", current: false }, { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false }, { kind: "commit", commit_sha: SHA, commit_match: "merge", current: false }] }).map((v) => v.key)).toEqual([`commit:${SHA}`]);
+  });
+
+  it("tells two releases of the same commit apart by their short IDs", () => {
+    const two = versionsFromRead({ versions: [{ kind: "release", release_id: `rel_${"1a".repeat(16)}`, commit_sha: MERGE, contains_task: true, current: false }, { kind: "release", release_id: `rel_${"2b".repeat(16)}`, commit_sha: MERGE, contains_task: true, current: false }] });
+    expect(two.map((v) => v.label)).toEqual(["Release rel_1a1a1a1a", "Release rel_2b2b2b2b"]);
+  });
+
+  it("starts a draft on the task's current version where the read lists it", () => {
+    expect(newDraft(1, versionsFromRead(read)).version).toBe("preview:rel_p2");
+    expect(newDraft(1, versionsFromRead({ versions: [read.versions[1], { ...read.versions[3], current: true }] })).version).toBe(`commit:${SHA}`);
+  });
+
+  it("with no current version, starts on the first commit or submission, never a release, and else picks nothing", () => {
+    const noCurrent = { versions: read.versions.map((v) => ({ ...v, current: false })) };
+    expect(newDraft(1, versionsFromRead(noCurrent)).version).toBe(`commit:${SHA}`);
+    expect(newDraft(1, versionsFromRead({ versions: [read.versions[2], read.versions[1], read.versions[6]] })).version).toBe("submission:1");
+    // Only releases, one without this task's change: nothing is picked, so the person chooses.
+    const releases = versionsFromRead({ versions: [read.versions[2], read.versions[1]] });
+    const draft = newDraft(0, releases);
+    expect(draft.version).toBe("");
+    expect(draftProblem({ ...draft, overall: "fail" }, releases)).toBe("Pick the version you tested.");
+  });
+});
+
+describe("the Testing page's rows", () => {
+  const page = { enabled: true, tasks: [{ task_id: "tsk_1", key: "ORD-1", title: "Order list", reports: 2, testing: { status: "passed" as const, reports: 2 } }] };
+  const named = { tasks: [{ task_id: "tsk_2", key: "ORD-2", title: "Checkout", testing: { status: "untested" as const, reports: 0 } }, { task_id: "tsk_1", key: "ORD-1", title: "Order list", testing: { status: "untested" as const, reports: 0 } }], truncated: false };
+  it("follows the tested tasks with those waiting on the viewer as a named tester, each once, on the first page only", () => {
+    expect(testingRows(page, named, true).map((r) => [r.task_id, r.named ?? false])).toEqual([["tsk_1", false], ["tsk_2", true]]);
+    expect(testingRows(page, named, false).map((r) => r.task_id)).toEqual(["tsk_1"]);
+    expect(testingRows(page, null, true).map((r) => r.task_id)).toEqual(["tsk_1"]);
   });
 });
 
 describe("a draft report", () => {
-  const versions = knownVersions({ submissions: [{ submission_no: 1, commit_sha: SHA }] });
+  const versions = versionsFromRead({ versions: [{ kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: true }, { kind: "submission", submission_no: 1, current: false }] });
   it("needs a result for every item, an overall that agrees, and notes when blocked", () => {
     const draft = newDraft(2, versions);
     expect(draftProblem(draft, versions)).toBe("Pick a result for every item.");

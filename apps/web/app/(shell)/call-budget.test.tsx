@@ -298,11 +298,11 @@ describe("gateway calls per page render", () => {
     expect(calls.toSorted()).toEqual(["/api/agents", "/api/orgs", "/api/orgs/org_a/members", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/ideas/rewards", "/api/v1/workspaces/ws_1/ideas/settings", "/api/v1/workspaces/ws_1/ideas?view=inbox&limit=100"].toSorted());
   });
 
-  it("Testing: the switch and one page of tested tasks, filtered by the server (issue 976)", async () => {
+  it("Testing: the switch, one page of tested tasks, filtered by the server, and the viewer's own named-tester tasks (issue 976)", async () => {
     replies.set("/api/v1/workspaces/ws_1/testing/settings", { ok: true, data: { enabled: true, can: { change: true }, policy_version: 1 } });
     replies.set("/api/v1/workspaces/ws_1/test-reports?limit=50", { ok: true, data: { enabled: true, tasks: [] } });
     await inRoom(() => Testing({ params, searchParams: Promise.resolve({}) }));
-    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/test-reports?limit=50", "/api/v1/workspaces/ws_1/testing/settings"].toSorted());
+    expect(calls.toSorted()).toEqual(["/api/orgs", "/api/v1/me", "/api/v1/workspaces/ws_1", "/api/v1/workspaces/ws_1/test-reports?limit=50", "/api/v1/workspaces/ws_1/testing/named-tasks", "/api/v1/workspaces/ws_1/testing/settings"].toSorted());
   });
 
   it("Design: the switch, one page of the Demo, the grant holders, for who may change its access the room's visibility and main's head, and for the owner the custom Demo hostname (issue 979)", async () => {

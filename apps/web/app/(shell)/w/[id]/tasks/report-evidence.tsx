@@ -6,8 +6,8 @@ import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { DownloadFile } from "@/components/files/file-bits";
 import { explainRemove, explainUpload, type RoomFile } from "@/components/files/model";
-import { useScanWatch } from "@/components/files/use-files";
-import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { readFile, useScanWatch } from "@/components/files/use-files";
+import { clientCommand } from "@/lib/gateway/client";
 import { fileSize } from "@/lib/files/files";
 import { uploadFile, type UploadProgress } from "@/lib/uploads/client";
 import { CLEARS_ITSELF, evidenceState, explainEvidenceUpload, filesWithReport, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, type EvidenceFile } from "../testing/model";
@@ -102,7 +102,8 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
         break;
       }
       if (result.ok) {
-        const read = await clientQuery<RoomFile>(`${filesPath(workspace)}/${encodeURIComponent(result.data.id)}`).catch(() => null);
+        // Bounded, so a lost answer falls back to the upload's own and never leaves the form busy.
+        const read = await readFile(workspace, result.data.id);
         const added: EvidenceFile = read?.ok ? { id: read.data.id, name: read.data.name, size: read.data.size, state: read.data.state } : { id: result.data.id, name: file.name, size: result.data.size, state: result.data.state };
         update((all) => [...all.filter((f) => f.id !== added.id), added]);
         if (filesWithReport([added]).length) {

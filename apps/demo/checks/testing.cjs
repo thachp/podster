@@ -5,7 +5,7 @@ module.exports = ({ src, indexHtml, views, section }) => {
 // Testing (issue 976; docs/spec/TESTING.md, ruling 71): off by default and owner or human admin only; a report names exactly one known
 // version, gives a result for every item of Done when, and never moves the task; agents report on commits only; guests only as named
 // testers; the status is the newest report on the current build and never carries a pass to a new one; notes and links stay text.
-{ const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.trouble.tstNewBuild = false; S.trouble.tstStale = false; S.trouble.featureFail = false;
+{ const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false; S.trouble.tstNewBuild = false; S.trouble.tstStale = false; S.trouble.tstNamedMore = false; S.trouble.featureFail = false;
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
   const change = (act, value) => { for (const fn of global.__on.change) fn({ target: { dataset: { actChange: act }, value } }); };
   const input = (k, value, i) => { for (const fn of global.__on.input) fn({ target: { dataset: { input: k, i: i === undefined ? undefined : String(i) }, value } }); };
@@ -93,6 +93,10 @@ module.exports = ({ src, indexHtml, views, section }) => {
   page('marco'); h = open(18); none('member testers', h, 'data-act="tst-tester-pick"', 'data-act="tst-tester-rm"'); want('member report', h, 'data-act="tst-new"'); S.drawer = null;
   page('elena'); open(18); click({ act: 'tst-tester-rm', v: 'rosa' }); if ((S.testing.testers[18] || []).length) throw new Error('testing: remove tester');
   page('rosa'); want('guest unnamed', html, 'You aren\'t a named tester'); none('guest unnamed', html, 'data-id="18"');
+  // Podster lists only so many of a named tester's untested tasks and says when there were more (the web's PR 1366 line).
+  const MORE = 'More tasks are waiting on you as a named tester than are shown here.';
+  none('not truncated', html, MORE); S.trouble.tstNamedMore = true; page('rosa'); want('truncated', html, MORE); none('truncated', html, 'You aren\'t a named tester');
+  page('marco'); none('truncated for Rosa only', html, MORE); S.trouble.tstNamedMore = false;
   page('elena'); open(18); click({ act: 'tst-tester-pick' }); click({ act: 'tst-tester-add', v: 'rosa' }); if (S.testing.testers[18][0] !== 'rosa') throw new Error('testing: name tester'); S.drawer = null;
 
   // Edited criteria: a report on the current build with other criteria is stale, never a pass.

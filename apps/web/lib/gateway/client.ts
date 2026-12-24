@@ -2,9 +2,14 @@
 
 import { toResult, type GatewayResult } from "./result";
 
-/** A read from browser code. It goes to this host's `/api`, which forwards to the gateway, never to the Rust API. */
+/**
+ * A read from browser code. It goes to this host's `/api`, which forwards to the gateway, never to the Rust API.
+ * `no-store` skips the browser's HTTP cache, which keeps nothing from `/api` anyway (every answer says `no-store`). Without
+ * it, Chromium holds a read behind an unanswered read of the same address for about 20 s, so one lost answer delays every
+ * later poll of that file.
+ */
 export async function clientQuery<T>(path: string, init: { signal?: AbortSignal } = {}): Promise<GatewayResult<T>> {
-  return toResult<T>(await fetch(path, { signal: init.signal, headers: { accept: "application/json" } }));
+  return toResult<T>(await fetch(path, { signal: init.signal, cache: "no-store", headers: { accept: "application/json" } }));
 }
 
 /**

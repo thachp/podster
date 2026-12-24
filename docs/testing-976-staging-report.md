@@ -379,3 +379,61 @@ The clean run, run 3, was **36 passed, 0 failed, 0 not run**, clean-up and the o
 - Removal when the uploader may no longer report (a departure, a role change or a tester taken off). Only a canceled task was tried.
 - The web's Remove and Cancel on the report form, its refusal wording, phone widths and dark mode.
 - Room deletion purging evidence files, beyond the room reading 404 afterwards.
+
+## Evidence files, the rest of slice T5 (2026-12-24)
+
+What the first T5 run left was run on 2026-12-24, between about 03:40 and 06:30 UTC, with `e2e/testing-976-evidence-rest-staging.mjs`. Staging was deployed at `d4160ee2`: the merge of [PR 1356](https://github.com/thachp/podster/pull/1356) (unfinished evidence reservations end at once) for the API and gateway, with the web current since [PR 1353](https://github.com/thachp/podster/pull/1353). Every report named a commit a submission recorded, and no repository or preview was used. The files were one-line text files, plus the EICAR antivirus test string for the blocked case, which `e2e/m2-staging.mjs` already uses on staging. The large sizes were reservations whose bytes were never sent, so no large file was made. File names and notes carried random markers. The output carried no file content, upload token, upload path or download path, and the run checked at the end that each was absent.
+
+**There was no clean run.** Every check below passed in run 3 or run 5, but neither run passed everything. A web check failed intermittently, and that looks like a fault in the web app (see the finding below). So the run stopped there, as the brief says to when a product bug shows.
+
+**Setup.** Four people from staging's test sign-up, all of the owner's new organization. The owner made a private room, switched Testing on, linked one member agent, M, and brought in R and S as members and Q as a guest. T2 was assigned to M, accepted and submitted with a commit. T3 was left open. "Used" below is `listFiles`' `quota.used`, read by the owner: the bytes of every file kept and every open reservation.
+
+### Unfinished reservations end at once
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| 100 MB an uploader holds | PASS (runs 2, 3, 5) | R reserved 60 MB for T3's next report. 50 MB more got 409 `limit_exceeded`, 40 MB more fit (100 MB together), and one more byte got 409 `limit_exceeded`. |
+| Reservations count at once | PASS (runs 2, 3, 5) | Used grew by exactly 100,000,000 bytes. |
+| A cancel frees them | PASS (runs 2, 3, 5) | The owner canceled T3, and used dropped by the same 100,000,000 bytes at once. |
+| They're gone | PASS (runs 2, 3, 5) | Both read `file_not_found` to R, and sending their bytes got 404 `upload_not_found`. |
+| An uploader who leaves | PASS (runs 2, 3) | S reserved 9 MB for T2 and uploaded a text file that was checked and stayed unfiled. S left on their own (the **Leave workroom** route), and used dropped at once by both together, to the byte. In run 5 a request in this step timed out on the client under a load average above 20, so the step didn't finish there. |
+| After they left | PASS (runs 2, 3) | The reservation's send got 404 `upload_not_found`, and the file was `file_not_found` to the owner. |
+| A tester taken off | PASS (runs 2, 3, 5) | The owner named Q T2's tester. Q reserved 5 MB and uploaded a checked text file, and R reserved for T2 too. Then the owner took Q off, and used dropped at once by Q's two uploads, to the byte, but not by R's. |
+| After that | PASS (runs 2, 3, 5) | Q's reservation send got 404 `upload_not_found`, and Q's file read `file_not_found` to Q. |
+| Someone who may still report keeps theirs | PASS (runs 3, 5) | R, a member, sent the bytes of their reservation afterwards, and they arrived (200). Run 2's failure here was the script's: it had declared the wrong hash. |
+
+### A blocked file and room deletion
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| A blocked evidence file | PASS (runs 2, 3, 5) | R uploaded the EICAR test string as evidence for T2. The scan blocked it, and it had no download path. |
+| Filing it | PASS (runs 2, 3, 5) | A report naming it got 409 `file_not_available`, and nothing was filed. Then R removed it (200). |
+| Before deletion | PASS (runs 3, 5) | R filed a report on T2 with one file and kept another unfiled. Both downloaded (200) with their bytes. |
+| After deletion | PASS (runs 3, 5) | Once the owner deleted the room, R's `getFile` on both answered 404 `workspace_not_found`, and both downloads answered 404. That shows they're unreachable. It can't show from outside that the stored bytes were purged, since a deleted room hides everything in it. |
+
+### Web
+
+As R, in Playwright's Chromium started with `e2e/child-env.mjs`'s environment, on T2's Sheet.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Blocked wording | PASS (runs 2, 3, 5) | An attached EICAR file read "blocked by its scan, so it won't be filed" on the report form. Then Cancel removed it. |
+| Remove before filing | PASS (runs 3, 5); FAIL (run 2) | At 1440×900, R attached a text file, saw it checked, and **Remove** took it off the form. It then read `removed`. In run 2 the file was removed on the server, but its row stayed on the form for 30 seconds. |
+| A definite refusal | PASS (runs 2, 5); FAIL (run 3) | R attached two files, and one was removed through the API behind the form's back. **Submit report** was refused with the form's `file_not_available` words ("…Nothing was filed. Remove it, then submit again."), and no report was added. In run 3 the refusal and its words were the same, but the two rows never showed "checked" first (the finding below). |
+| Cancel after it | PASS (runs 2, 3, 5) | **Cancel** closed the form and removed the other attached file, with no "weren't removed" note. |
+| 375px, the filed report's files | PASS (runs 2, 3, 5), light and dark | The filed report's file list and the Testing section fit the width, and nothing scrolled sideways. |
+| 375px, the form | PASS (run 3 light; runs 2, 3, 5 dark); FAIL (runs 2, 5 light) | With a file attached, the form, its Attached files list, **Remove** and **Submit report** fit the width, with no sideways scroll, every time. The failures were only that the row never showed "checked" (the finding below). |
+| Dark mode | PASS (runs 2, 3, 5) | At 375px the page painted a dark background (luminance 0.005), and the Testing heading was light (0.830). |
+| Cancel with nothing sent | PASS (runs 2, 3, 5) | In each 375px case, Cancel removed the attached file. |
+
+**Finding for the web (not fixed here).** Now and then, the report form's attached-file row stays "checking before anyone can open it" after the scan has finished. Out of nine attach attempts across runs 2, 3 and 5, this happened in three. In run 5's case the API read the file `ready`, but in 240 seconds the page made only one read of the file, the one right after the upload, and got its answer (200). The page reported itself `visible`, and no alert showed. `useScanWatch` (in `apps/web/components/files/use-files.ts`) should read it every 10 seconds while it shows scanning, so its polling seems not to have started or to have stopped. The script counts the page's answers, not its requests, so a request that never got an answer can't be ruled out. Run 2's Remove case, where a file removed on the server stayed on the form, may be related. A person would see a file stuck on "checking" until they reopen the form. Filing still works, because the server takes a file that is still scanning.
+
+**Runs.** Run 1 hit staging's daily test sign-up limit before it started. Run 2 found a hash mistake in the script, which is now fixed, and the web finding. Runs 3 and 5 are described above. Run 4 timed out on the client before its room was made, at a load average of about 22. Clean-up after each run deleted the room (then 404), disconnected the agent and signed the people out. The output check passed every time. The test organizations were left behind, as earlier runs leave theirs. The five runs used 19 test sign-ups.
+
+**Still not covered.**
+
+- A failed scan ("couldn't be checked"). There's no safe way to make the scanner fail a file.
+- The 7-day removal of an unfiled file.
+- `submitTestReport`'s own 100 MB check. `createUpload`'s per-uploader limit is the same 100 MB, so a report can't reach it.
+- That room deletion purges the stored bytes, beyond the files being unreachable afterwards.
+- A departure by removal (only **Leave workroom** was tried) and a role change.

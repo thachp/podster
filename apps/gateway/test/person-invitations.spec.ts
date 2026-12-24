@@ -1,6 +1,7 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
 import worker, { verifiedEmailFor, type Env } from "../src/index";
+import { CONFIGURED_BASE_URL, testPeopleAdmitted } from "../src/test-people";
 
 // A person invitation (decision 241, CROSS-ORG-PEOPLE.md), through the real gateway and API: the gateway states the
 // signed-in person's email on the preview and accept routes only when Better Auth's row marks it verified, and the API
@@ -111,8 +112,8 @@ describe("a test person's invitation through either host", () => {
     const me = await (await send(staging, `${APP}/api/v1/me`, { headers: { cookie } })).json<any>();
     return { cookie, email, id: me.id as string, personal: me.org_id as string };
   }
-  async function ask(env: object, host: string, who: { cookie: string }, method: string, path: string, body?: unknown) {
-    const res = await send(env, `${host}/api${path}`, { method, headers: { cookie: who.cookie, origin: host, "content-type": "application/json", "idempotency-key": unique("k") }, body: body === undefined ? undefined : JSON.stringify(body) });
+  async function ask(env: object, host: string, who: { cookie: string }, method: string, path: string, body?: unknown, origin = host) {
+    const res = await send(env, `${host}/api${path}`, { method, headers: { cookie: who.cookie, origin, "content-type": "application/json", "idempotency-key": unique("k") }, body: body === undefined ? undefined : JSON.stringify(body) });
     const parsed = await res.json<any>().catch(() => null);
     return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined };
   }
@@ -142,26 +143,67 @@ describe("a test person's invitation through either host", () => {
     expect(preview.body).toMatchObject({ workspace_id: room });
   });
 
+  /** The env with its directory database recording each statement, to see that a request reached `verifiedEmailFor`. */
+  function recording(env: typeof staging) {
+    const statements: string[] = [];
+    const DB = new Proxy(e.DB, {
+      get(target, key) {
+        if (key === "prepare") return (sql: string) => (statements.push(sql), target.prepare(sql));
+        const value = Reflect.get(target, key, target);
+        return typeof value === "function" ? value.bind(target) : value;
+      },
+    });
+    return { env: { ...env, DB }, statements };
+  }
+  const EMAIL_READ = `SELECT email, emailVerified FROM "user" WHERE id = ?`;
+
   it("is never admitted on production's config, whichever host a request names", async () => {
     const { invitee, token } = await invitedTestPerson();
     const tries = [["/v1/invitations/preview", { token }], ["/v1/invitations/accept", { token, org_id: invitee.personal }]] as const;
-    // Production's application host reaches the API, which finds no stated address to match.
-    for (const [path, body] of tries) {
-      const refused = await ask(production, PRODUCTION.APP_URL, invitee, "POST", path, body);
-      expect([refused.status, refused.code], path).toEqual([404, "invitation_not_found"]);
-    }
-    // Production's gateway host, and staging's two names sent to production's deployment as a forged Host would arrive.
-    for (const host of [PRODUCTION.BASE_URL, APP, GATEWAY]) {
+    /** Each try passes the origin check and reaches `verifiedEmailFor`, so the refusal is admission's, not anything before it. */
+    async function refusedByAdmission(env: typeof staging, host: string, origin: string) {
+      const watched = recording(env);
       for (const [path, body] of tries) {
-        const refused = await ask(production, host, invitee, "POST", path, body);
-        expect(refused.status, `${host}${path}`).not.toBe(200);
+        watched.statements.length = 0;
+        const refused = await ask(watched.env, host, invitee, "POST", path, body, origin);
+        expect([refused.status, refused.code], `${host}${path}`).toEqual([404, "invitation_not_found"]);
+        expect(watched.statements, `${host}${path}`).toContain(EMAIL_READ);
       }
     }
-    // An application host configured as staging's name doesn't make a production gateway admit them either.
-    const lookalike = { ...production, APP_URL: GATEWAY };
-    for (const [path, body] of tries) {
-      const refused = await ask(lookalike, GATEWAY, invitee, "POST", path, body);
-      expect([refused.status, refused.code], path).toEqual([404, "invitation_not_found"]);
+    // Production's application host.
+    await refusedByAdmission(production, PRODUCTION.APP_URL, PRODUCTION.APP_URL);
+    // Production's gateway host, and staging's two names sent to production's deployment as a forged Host would arrive,
+    // each with the origin production's gateway accepts.
+    for (const host of [PRODUCTION.BASE_URL, APP, GATEWAY]) await refusedByAdmission(production, host, PRODUCTION.BASE_URL);
+    // An application host configured as staging's gateway name doesn't make a production gateway admit them either.
+    await refusedByAdmission({ ...production, APP_URL: GATEWAY }, GATEWAY, GATEWAY);
+  });
+});
+
+describe("testPeopleAdmitted", () => {
+  const STAGING = "https://gateway-staging.podster.dev";
+  const admitted = { ...e, ENABLE_E2E_SIGNUP: "true", BASE_URL: STAGING, E2E_SIGNUP_SECRET: "s".repeat(32) } as Env;
+
+  it("reads the configured origin when it's kept, and BASE_URL when it isn't", () => {
+    expect(testPeopleAdmitted(admitted)).toBe(true);
+    // The application host's env: APP_URL in BASE_URL, staging's gateway kept under the symbol.
+    expect(testPeopleAdmitted({ ...admitted, BASE_URL: "https://app-staging.podster.dev", [CONFIGURED_BASE_URL]: STAGING })).toBe(true);
+    // The symbol wins over BASE_URL either way it mismatches.
+    expect(testPeopleAdmitted({ ...admitted, [CONFIGURED_BASE_URL]: "https://gateway.podster.dev" })).toBe(false);
+    expect(testPeopleAdmitted({ ...admitted, BASE_URL: "https://app.podster.dev", [CONFIGURED_BASE_URL]: "https://gateway.podster.dev" })).toBe(false);
+  });
+
+  it("needs the switch, staging's exact origin and a long enough secret", () => {
+    expect(testPeopleAdmitted({ ...admitted, ENABLE_E2E_SIGNUP: undefined })).toBe(false);
+    expect(testPeopleAdmitted({ ...admitted, ENABLE_E2E_SIGNUP: "1" })).toBe(false);
+    for (const origin of ["https://gateway.podster.dev", `${STAGING}.evil.test`, "http://gateway-staging.podster.dev", "https://gateway.test"]) {
+      expect(testPeopleAdmitted({ ...admitted, BASE_URL: origin }), origin).toBe(false);
+      expect(testPeopleAdmitted({ ...admitted, BASE_URL: "https://app-staging.podster.dev", [CONFIGURED_BASE_URL]: origin }), origin).toBe(false);
     }
+    // The path doesn't matter, only the origin.
+    expect(testPeopleAdmitted({ ...admitted, BASE_URL: `${STAGING}/` })).toBe(true);
+    expect(testPeopleAdmitted({ ...admitted, E2E_SIGNUP_SECRET: undefined })).toBe(false);
+    expect(testPeopleAdmitted({ ...admitted, E2E_SIGNUP_SECRET: "" })).toBe(false);
+    expect(testPeopleAdmitted({ ...admitted, E2E_SIGNUP_SECRET: "s".repeat(31) })).toBe(false);
   });
 });

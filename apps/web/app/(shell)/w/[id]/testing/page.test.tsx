@@ -7,6 +7,7 @@ import { setUrl } from "@/test/next-navigation";
 const replies = new Map<string, GatewayResult<unknown>>();
 const asked: string[] = [];
 
+let role = "guest";
 vi.mock("@/lib/gateway/server", () => ({
   gatewayQuery: async (path: string) => {
     asked.push(path);
@@ -15,7 +16,7 @@ vi.mock("@/lib/gateway/server", () => ({
   getIdentity: async () => ({ ok: true, data: { id: "per_Rosa", orgs: ["org_b"], admin_orgs: [] } }),
 }));
 vi.mock("@/lib/workroom", () => ({
-  loadWorkroom: async () => ({ id: "ws_1", name: "Order tracker", owner: "per_Owner", status: "active", policy_version: null, members: [{ principal_id: "per_Rosa", kind: "person", org_id: "org_b", role: "guest", name: "Rosa Kim" }] }),
+  loadWorkroom: async () => ({ id: "ws_1", name: "Order tracker", owner: "per_Owner", status: "active", policy_version: null, members: [{ principal_id: "per_Rosa", kind: "person", org_id: "org_b", role, name: "Rosa Kim" }] }),
 }));
 
 const { default: Testing } = await import("./page");
@@ -27,6 +28,7 @@ beforeEach(() => {
   setUrl("/w/ws_1/testing");
   replies.clear();
   asked.length = 0;
+  role = "guest";
   replies.set(`${BASE}/testing/settings`, { ok: true, data: { enabled: true, can: { change: false } } });
   replies.set(`${BASE}/test-reports?limit=50`, { ok: true, data: { enabled: true, tasks: [] } });
   replies.set(`${BASE}/testing/named-tasks`, { ok: true, data: { tasks: [{ task_id: "tsk_18", key: "ORD-18", title: "Checkout <b>flow</b>", testing: untested }], truncated: false } });
@@ -57,5 +59,32 @@ describe("Testing: the tasks waiting on a named tester (listNamedTesterTasks)", 
     await show();
     expect(screen.getByText("Couldn't load the tasks where you're a named tester.")).toBeInTheDocument();
     expect(screen.getByText(/No reports yet/)).toBeInTheDocument();
+  });
+
+  it("keeps them under every filter, as the demo does", async () => {
+    replies.set(`${BASE}/test-reports?limit=50&status=failed`, { ok: true, data: { enabled: true, tasks: [] } });
+    await show({ show: "fail" });
+    expect(screen.getByRole("list", { name: "Tested tasks" })).toHaveTextContent("Checkout <b>flow</b>");
+  });
+
+  it("says more are waiting when the list was cut short, and then never also says there are no reports", async () => {
+    replies.set(`${BASE}/testing/named-tasks`, { ok: true, data: { tasks: [{ task_id: "tsk_18", key: "ORD-18", title: "Checkout", testing: untested }], truncated: true } });
+    await show();
+    expect(screen.getByText("More tasks are waiting on you as a named tester than are shown here.")).toBeInTheDocument();
+    document.body.innerHTML = "";
+    replies.set(`${BASE}/testing/named-tasks`, { ok: true, data: { tasks: [], truncated: true } });
+    await show();
+    expect(screen.getByText("More tasks are waiting on you as a named tester than are shown here.")).toBeInTheDocument();
+    expect(screen.queryByText(/No reports yet|aren't a named tester/)).toBeNull();
+  });
+
+  it("tells a guest with nothing listed that they aren't a named tester, and anyone else that there are no reports", async () => {
+    replies.set(`${BASE}/testing/named-tasks`, { ok: true, data: { tasks: [], truncated: false } });
+    await show();
+    expect(screen.getByText("You aren't a named tester on any task here. Whoever asked for a task can name you.")).toBeInTheDocument();
+    document.body.innerHTML = "";
+    role = "member";
+    await show();
+    expect(screen.getByText("No reports yet. Open a task and choose Report a test.")).toBeInTheDocument();
   });
 });

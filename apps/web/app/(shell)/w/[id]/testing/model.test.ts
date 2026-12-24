@@ -40,8 +40,8 @@ describe("the versions a reporter may name", () => {
     const versions = versionsFromRead(read);
     expect(versions.map((v) => [v.label, v.sub, v.current])).toEqual([
       ["Preview build bld_2d8f61c4", "commit c3c3c3c", true],
-      ["Release", "commit b2b2b2b · released to customers", false],
-      ["Release", "commit a1a1a1a · released to customers, without this task's change", false],
+      ["Release rel_3", "commit b2b2b2b · released to customers", false],
+      ["Release rel_2", "commit a1a1a1a · released to customers, without this task's change", false],
       ["Commit a1a1a1a", "submission 1", false],
       ["Commit b2b2b2b", "this task's merge", false],
       ["Submission 2", "no commit", false],
@@ -67,11 +67,25 @@ describe("the versions a reporter may name", () => {
     expect(versionsFromRead({ versions: [{ kind: "preview", release_id: "rel_x", current: false }, { kind: "commit", commit_sha: "nope", current: false }, { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false }, { kind: "commit", commit_sha: SHA, commit_match: "merge", current: false }] }).map((v) => v.key)).toEqual([`commit:${SHA}`]);
   });
 
-  it("starts a draft on the task's current version where the read lists it, else the first", () => {
-    const versions = versionsFromRead(read);
-    expect(newDraft(1, versions).version).toBe("preview:rel_p2");
+  it("tells two releases of the same commit apart by their short IDs", () => {
+    const two = versionsFromRead({ versions: [{ kind: "release", release_id: `rel_${"1a".repeat(16)}`, commit_sha: MERGE, contains_task: true, current: false }, { kind: "release", release_id: `rel_${"2b".repeat(16)}`, commit_sha: MERGE, contains_task: true, current: false }] });
+    expect(two.map((v) => v.label)).toEqual(["Release rel_1a1a1a1a", "Release rel_2b2b2b2b"]);
+  });
+
+  it("starts a draft on the task's current version where the read lists it", () => {
+    expect(newDraft(1, versionsFromRead(read)).version).toBe("preview:rel_p2");
     expect(newDraft(1, versionsFromRead({ versions: [read.versions[1], { ...read.versions[3], current: true }] })).version).toBe(`commit:${SHA}`);
-    expect(newDraft(1, versionsFromRead({ versions: [read.versions[1]] })).version).toBe("release:rel_3");
+  });
+
+  it("with no current version, starts on the first commit or submission, never a release, and else picks nothing", () => {
+    const noCurrent = { versions: read.versions.map((v) => ({ ...v, current: false })) };
+    expect(newDraft(1, versionsFromRead(noCurrent)).version).toBe(`commit:${SHA}`);
+    expect(newDraft(1, versionsFromRead({ versions: [read.versions[2], read.versions[1], read.versions[6]] })).version).toBe("submission:1");
+    // Only releases, one without this task's change: nothing is picked, so the person chooses.
+    const releases = versionsFromRead({ versions: [read.versions[2], read.versions[1]] });
+    const draft = newDraft(0, releases);
+    expect(draft.version).toBe("");
+    expect(draftProblem({ ...draft, overall: "fail" }, releases)).toBe("Pick the version you tested.");
   });
 });
 

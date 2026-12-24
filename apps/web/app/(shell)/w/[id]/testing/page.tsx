@@ -6,6 +6,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getIdentity } from "@/lib/gateway/server";
 import { loadWorkroom } from "@/lib/workroom";
 import { settingsHref } from "../settings/settings-model";
+import { roleOf } from "../tasks/task-model";
 import { roomPeopleNamesOf } from "../team/model";
 import { statusMeaning, testingRows, type NamedTesterTasks, type TestingPage as Page, type TestingSettings } from "./model";
 import { showOf, statusFor, testingHref } from "./page-model";
@@ -52,6 +53,9 @@ export default async function Testing({ params, searchParams }: { params: Promis
   const rows = testingRows(page, named, first);
   const me = identity.ok ? identity.data.id : "";
   const names = roomPeopleNamesOf(room);
+  // A guest sees only the tasks they're a named tester on, so their empty list says that (the demo's words). From the room
+  // read already here: no other read.
+  const guest = roleOf(room as Parameters<typeof roleOf>[0], me) === "guest";
   const who = (principal: string | null | undefined) => (!principal ? "someone" : principal === me ? "you" : plainName(names[principal] ?? (principal.startsWith("agt_") ? "an agent in this workroom" : "a person in this workroom")));
 
   if (!settings.enabled && rows.length === 0 && show === "all" && first && namedRead?.ok !== false) {
@@ -118,9 +122,10 @@ export default async function Testing({ params, searchParams }: { params: Promis
             ))}
           </ul>
         </Panel>
-      ) : (
-        <EmptyState>{show === "all" ? "No reports yet. Open a task and choose Report a test." : "Nothing here."}</EmptyState>
+      ) : named?.truncated ? null : (
+        <EmptyState>{guest && named ? "You aren't a named tester on any task here. Whoever asked for a task can name you." : show === "all" ? "No reports yet. Open a task and choose Report a test." : "Nothing here."}</EmptyState>
       )}
+      {/* With nothing else listed, this is the page's one line, never beside "No reports yet". */}
       {named?.truncated ? <p className="text-sm text-muted-foreground">More tasks are waiting on you as a named tester than are shown here.</p> : null}
       {page.next_before !== undefined ? (
         <Link href={testingHref(id, show, page.next_before)} prefetch={false} className="text-sm underline">

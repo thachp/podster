@@ -173,6 +173,12 @@ export type KnownVersion = { key: string; label: string; sub: string; current: b
 export type TestVersionRow = { kind: TargetKind; release_id?: string; build_id?: string; commit_sha?: string; commit_match?: "submission" | "merge"; submission_no?: number; contains_task?: boolean; current: boolean };
 export type TaskTestVersions = { versions: TestVersionRow[] };
 
+/**
+ * A release's short ID, so two releases of the same commit tell apart: the read gives no number, name or date (an API
+ * follow-up). `rel_` and the first 8 characters after it.
+ */
+export const shortRelease = (id: string) => (id.startsWith("rel_") ? id.slice(0, 12) : id.slice(0, 8));
+
 const isSha = (sha: string | undefined): sha is string => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha);
 
 /**
@@ -199,7 +205,7 @@ export function versionsFromRead(read: TaskTestVersions): KnownVersion[] {
         if (row.release_id && row.build_id) add({ key: `preview:${row.release_id}`, label: `Preview build ${row.build_id}`, sub: commit ?? "a preview build", current, target: { kind: "preview", release_id: row.release_id } });
         break;
       case "release":
-        if (row.release_id) add({ key: `release:${row.release_id}`, label: "Release", sub: [commit, row.contains_task === false ? "released to customers, without this task's change" : "released to customers"].filter(Boolean).join(" · "), current, target: { kind: "release", release_id: row.release_id } });
+        if (row.release_id) add({ key: `release:${row.release_id}`, label: `Release ${shortRelease(row.release_id)}`, sub: [commit, row.contains_task === false ? "released to customers, without this task's change" : "released to customers"].filter(Boolean).join(" · "), current, target: { kind: "release", release_id: row.release_id } });
         break;
       case "commit":
         if (isSha(row.commit_sha)) add({ key: `commit:${row.commit_sha}`, label: `Commit ${shortSha(row.commit_sha)}`, sub: row.commit_match === "merge" ? "this task's merge" : row.submission_no !== undefined ? `submission ${row.submission_no}` : "a commit for this task", current, target: { kind: "commit", commit_sha: row.commit_sha } });
@@ -258,8 +264,14 @@ export function evidenceState(state: string, filed = false): string {
   }
 }
 
-/** A new draft, with the task's current version picked where the read lists it, else the first. */
-export const newDraft = (items: number, versions: KnownVersion[]): ReportDraft => ({ results: Array(items).fill(""), notes: Array(items).fill(""), method: "manual", tool: "", run: "", overall: "", version: (versions.find((v) => v.current) ?? versions[0])?.key ?? "", text: "", links: [], files: [] });
+/**
+ * The version a new draft starts on: the task's current target where the read lists it, else its first commit or
+ * submission. Never a release (which may not hold this task's change) or a preview that isn't current: with no commit or
+ * submission either, nothing is picked and the person chooses.
+ */
+export const defaultVersion = (versions: KnownVersion[]) => (versions.find((v) => v.current) ?? versions.find((v) => v.target.kind === "commit" || v.target.kind === "submission"))?.key ?? "";
+
+export const newDraft = (items: number, versions: KnownVersion[]): ReportDraft => ({ results: Array(items).fill(""), notes: Array(items).fill(""), method: "manual", tool: "", run: "", overall: "", version: defaultVersion(versions), text: "", links: [], files: [] });
 
 export const isLink = (link: string) => /^https:\/\/\S+$/.test(link) && bytes(link) <= 2048;
 

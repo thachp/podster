@@ -230,6 +230,15 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const reports = testing?.reports ?? 0;
   const updateFiles = useCallback((change: (files: EvidenceFile[]) => EvidenceFile[]) => setForm((now) => (now ? { ...now, files: change(now.files) } : now)), []);
   const sender = useSender(api);
+  /**
+   * Reads the versions again after the server refused one as `version_unknown`, so the dead row goes from the picker, an open
+   * form's and the next one's alike. A failed read keeps the list the server gave last; the server checks the target again.
+   */
+  const rereadVersions = useCallback(() => {
+    void clientQuery<TaskTestVersions>(`${base}/tasks/${encodeURIComponent(task.id)}/test-versions`).then((named) => {
+      if (named.ok) setVersions(versionsFromRead(named.data));
+    });
+  }, [base, task.id]);
   useEffect(() => {
     if (!testing) return;
     const controller = new AbortController();
@@ -266,6 +275,8 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
     if (result?.ok) {
       setForm(null);
       setOpen((result.data as TestReport).id);
+    } else if (result && !result.ok && result.code === "version_unknown") {
+      rereadVersions();
     } else if (form && result && (result.code === "file_not_available" || result.code === "file_not_found")) {
       // Say what each file is now, so the one to remove shows which it is.
       for (const file of form.files) {
@@ -302,11 +313,11 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
     <p className="text-sm text-muted-foreground">You can&apos;t report on this task.</p>
   ) : items.length > 50 ? (
     <p className="text-sm text-muted-foreground">This task&apos;s acceptance criteria have more than 50 items, so it can&apos;t be reported on.</p>
-  ) : versions === null ? null : versions === "failed" ? (
+  ) : form ? null : versions === null ? null : versions === "failed" ? (
     <p className="text-sm">Couldn&apos;t load the versions you can report on. Reload to try again.</p>
   ) : versions.length === 0 ? (
     <p className="text-sm text-muted-foreground">Nothing to test yet. Podster knows no version of this task you can name until it&apos;s submitted.</p>
-  ) : form ? null : sender.held("report") ? (
+  ) : sender.held("report") ? (
     // A new draft would go under the held key and could be answered with the earlier report, so it waits for the outcome.
     // A reload or closing the Sheet starts afresh, which is safe: no file was removed, and the list shows the report if filed.
     <p role="status" className="flex flex-wrap items-center gap-2 text-sm">

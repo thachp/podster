@@ -51,6 +51,28 @@ export type TestReportList = { status: TestingSummary; reports: TestReport[]; ne
 export type TestingPageRow = { task_id: string; key?: string | null; title: string; reports: number; latest_report_id?: string | null; latest_reporter_id?: string | null; latest_at?: number | null; testing: TestingSummary };
 export type TestingPage = { enabled: boolean; tasks: TestingPageRow[]; next_before?: number };
 
+/** `listNamedTesterTasks`: the tasks the viewer is a named tester on that have no report yet, newest naming first. Only theirs. */
+export type NamedTesterTasks = { tasks: { task_id: string; key?: string | null; title: string; testing: TestingSummary }[]; truncated: boolean };
+
+/** A Testing page row: a task with reports, or (`named`) one waiting on the viewer as its named tester, with no report yet. */
+export type TestingListRow = TestingPageRow & { named?: boolean };
+
+/**
+ * The Testing page's list, as the demo's `testingPage` lays it out: the tasks with reports the server returned, then the tasks
+ * waiting on the viewer as a named tester (on the first page only), each once. Both lists are the server's; nothing is added.
+ */
+export function testingRows(page: TestingPage, named: NamedTesterTasks | null, first: boolean): TestingListRow[] {
+  const rows: TestingListRow[] = [...page.tasks];
+  if (!first || !named) return rows;
+  const seen = new Set(rows.map((row) => row.task_id));
+  for (const task of named.tasks) {
+    if (seen.has(task.task_id)) continue;
+    seen.add(task.task_id);
+    rows.push({ task_id: task.task_id, key: task.key, title: task.title, reports: 0, testing: task.testing, named: true });
+  }
+  return rows;
+}
+
 export const RESULT_LABELS: Record<ItemResult, string> = { passed: "Passed", failed: "Failed", not_tested: "Not tested" };
 export const OVERALL_LABELS: Record<Overall, string> = { pass: "Pass", fail: "Fail", blocked: "Blocked" };
 const PAST: Record<Overall, string> = { pass: "Passed", fail: "Failed", blocked: "Blocked" };
@@ -144,32 +166,52 @@ export function statusText(summary: TestingSummary | undefined, latest?: Pick<Te
 /** What a status means for the shared `Status`: a pass is done, a failure a failure, anything else neutral. Never orange. */
 export const statusMeaning = (status: TestingStatus | undefined) => (status === "passed" ? "done" : status === "failed" ? "failed" : status === "blocked" ? "planned" : "neutral");
 
-/** A version the reporter may name: what the task read shows the room knows. */
-export type KnownVersion = { key: string; label: string; sub: string; target: { kind: TargetKind; commit_sha?: string; submission_no?: number; release_id?: string } };
+/** A version the reporter may name, as the server's read of the task's reportable versions listed it to this viewer. */
+export type KnownVersion = { key: string; label: string; sub: string; current: boolean; target: { kind: TargetKind; commit_sha?: string; submission_no?: number; release_id?: string } };
 
-type DetailForVersions = { submissions: { submission_no: number; commit_sha: string | null }[]; change?: { merge_state?: string; merge_sha?: string | null } | null };
+/** One row of `listTaskTestVersions`: a report's `target` as `submitTestReport` takes it, with what the picker shows of it. */
+export type TestVersionRow = { kind: TargetKind; release_id?: string; build_id?: string; commit_sha?: string; commit_match?: "submission" | "merge"; submission_no?: number; contains_task?: boolean; current: boolean };
+export type TaskTestVersions = { versions: TestVersionRow[] };
+
+const isSha = (sha: string | undefined): sha is string => typeof sha === "string" && /^[0-9a-f]{40}$/.test(sha);
 
 /**
- * The versions the form offers, newest first, from what the task read already shows this viewer: each submission's commit,
- * the task's merge commit, and each submission by number. Nothing typed in: a free-text version doesn't exist. Preview
- * builds and releases aren't offered here yet (a follow-up, with a read of the room's builds); the server matches any target.
+ * The versions the form offers, in the server's order (previews, then releases, then commits, then submissions, each newest
+ * first), from `listTaskTestVersions` alone. The server lists each only to whoever an existing read already shows it to: a
+ * viewer who may not name previews gets none, and nothing here adds one. Nothing is typed in. A row missing what its kind's
+ * target needs is left out, as is a second row for the same target.
  */
-export function knownVersions(detail: DetailForVersions): KnownVersion[] {
+export function versionsFromRead(read: TaskTestVersions): KnownVersion[] {
   const out: KnownVersion[] = [];
   const seen = new Set<string>();
-  const subs = [...detail.submissions].sort((a, b) => b.submission_no - a.submission_no);
-  const merge = detail.change?.merge_state === "succeeded" ? (detail.change.merge_sha ?? null) : null;
-  if (merge && /^[0-9a-f]{40}$/.test(merge)) {
-    seen.add(merge);
-    out.push({ key: `commit:${merge}`, label: `Commit ${shortSha(merge)}`, sub: "this task's merge", target: { kind: "commit", commit_sha: merge } });
-  }
-  for (const s of subs) {
-    if (s.commit_sha && /^[0-9a-f]{40}$/.test(s.commit_sha) && !seen.has(s.commit_sha)) {
-      seen.add(s.commit_sha);
-      out.push({ key: `commit:${s.commit_sha}`, label: `Commit ${shortSha(s.commit_sha)}`, sub: `submission ${s.submission_no}`, target: { kind: "commit", commit_sha: s.commit_sha } });
+  const commitOf = new Map<number, string>();
+  for (const row of read.versions) if (row.kind === "commit" && row.commit_match === "submission" && isSha(row.commit_sha) && row.submission_no !== undefined) commitOf.set(row.submission_no, row.commit_sha);
+  const add = (version: KnownVersion) => {
+    if (seen.has(version.key)) return;
+    seen.add(version.key);
+    out.push(version);
+  };
+  for (const row of read.versions) {
+    const current = row.current === true;
+    const commit = isSha(row.commit_sha) ? `commit ${shortSha(row.commit_sha)}` : null;
+    switch (row.kind) {
+      case "preview":
+        if (row.release_id && row.build_id) add({ key: `preview:${row.release_id}`, label: `Preview build ${row.build_id}`, sub: commit ?? "a preview build", current, target: { kind: "preview", release_id: row.release_id } });
+        break;
+      case "release":
+        if (row.release_id) add({ key: `release:${row.release_id}`, label: "Release", sub: [commit, row.contains_task === false ? "released to customers, without this task's change" : "released to customers"].filter(Boolean).join(" · "), current, target: { kind: "release", release_id: row.release_id } });
+        break;
+      case "commit":
+        if (isSha(row.commit_sha)) add({ key: `commit:${row.commit_sha}`, label: `Commit ${shortSha(row.commit_sha)}`, sub: row.commit_match === "merge" ? "this task's merge" : row.submission_no !== undefined ? `submission ${row.submission_no}` : "a commit for this task", current, target: { kind: "commit", commit_sha: row.commit_sha } });
+        break;
+      case "submission":
+        if (row.submission_no !== undefined) {
+          const sha = commitOf.get(row.submission_no);
+          add({ key: `submission:${row.submission_no}`, label: `Submission ${row.submission_no}`, sub: sha ? `commit ${shortSha(sha)}` : "no commit", current, target: { kind: "submission", submission_no: row.submission_no } });
+        }
+        break;
     }
   }
-  for (const s of subs) out.push({ key: `submission:${s.submission_no}`, label: `Submission ${s.submission_no}`, sub: s.commit_sha ? `commit ${shortSha(s.commit_sha)}` : "no commit", target: { kind: "submission", submission_no: s.submission_no } });
   return out;
 }
 
@@ -216,7 +258,8 @@ export function evidenceState(state: string, filed = false): string {
   }
 }
 
-export const newDraft = (items: number, versions: KnownVersion[]): ReportDraft => ({ results: Array(items).fill(""), notes: Array(items).fill(""), method: "manual", tool: "", run: "", overall: "", version: versions[0]?.key ?? "", text: "", links: [], files: [] });
+/** A new draft, with the task's current version picked where the read lists it, else the first. */
+export const newDraft = (items: number, versions: KnownVersion[]): ReportDraft => ({ results: Array(items).fill(""), notes: Array(items).fill(""), method: "manual", tool: "", run: "", overall: "", version: (versions.find((v) => v.current) ?? versions[0])?.key ?? "", text: "", links: [], files: [] });
 
 export const isLink = (link: string) => /^https:\/\/\S+$/.test(link) && bytes(link) <= 2048;
 

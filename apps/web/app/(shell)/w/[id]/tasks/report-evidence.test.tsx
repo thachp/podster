@@ -19,6 +19,8 @@ vi.mock("@/lib/gateway/client", () => ({
     if (typeof read === "function") return read(init.signal);
     if (path.endsWith("/testing/settings")) return { ok: true, data: { enabled: true, can: { change: false } } };
     if (path.includes("/test-reports")) return state.list;
+    // The versions the server lists this viewer: the submission's commit, the task's current target.
+    if (path.endsWith("/test-versions")) return { ok: true, data: { versions: [{ kind: "commit", commit_sha: "a1".repeat(20), commit_match: "submission", submission_no: 1, current: true }, { kind: "submission", submission_no: 1, current: false }] } };
     return state.reads[path] ?? { ok: false, status: 404, code: "file_not_found" };
   },
   clientCommand: async (path: string, body: unknown, init: { idempotencyKey?: string } = {}) => {

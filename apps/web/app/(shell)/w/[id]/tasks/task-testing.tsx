@@ -18,7 +18,6 @@ import {
   explainTesting,
   followUpTemplate,
   isLink,
-  knownVersions,
   MAX_LINKED,
   MAX_LINKS,
   MAX_TESTERS,
@@ -33,11 +32,14 @@ import {
   type ItemResult,
   type Overall,
   type EvidenceFile,
+  type KnownVersion,
   type ReportDraft,
   type TestingSettings,
   type TestingSummary,
   type TestReport,
+  type TaskTestVersions,
   type TestReportList,
+  versionsFromRead,
 } from "../testing/model";
 import { isArchivedRoom, kindOf, nameOf, roleOf, type Names, type Room, type Submission, type Task } from "./task-model";
 import type { PullRequestChange } from "./task-change";
@@ -223,17 +225,22 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const [problem, setProblem] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
   const [leftNote, setLeftNote] = useState<string | null>(null);
+  // What the server lists this viewer may name; null until read, "failed" when the read failed. Never built here.
+  const [versions, setVersions] = useState<KnownVersion[] | null | "failed">(null);
   const reports = testing?.reports ?? 0;
   const updateFiles = useCallback((change: (files: EvidenceFile[]) => EvidenceFile[]) => setForm((now) => (now ? { ...now, files: change(now.files) } : now)), []);
   const sender = useSender(api);
   useEffect(() => {
     if (!testing) return;
     const controller = new AbortController();
-    void Promise.all([clientQuery<TestReportList>(`${base}/tasks/${encodeURIComponent(task.id)}/test-reports?limit=50`, { signal: controller.signal }), clientQuery<TestingSettings>(`${base}/testing/settings`, { signal: controller.signal })]).then(([read, switched]) => {
+    const at = `${base}/tasks/${encodeURIComponent(task.id)}`;
+    void Promise.all([clientQuery<TestReportList>(`${at}/test-reports?limit=50`, { signal: controller.signal }), clientQuery<TestingSettings>(`${base}/testing/settings`, { signal: controller.signal }), clientQuery<TaskTestVersions>(`${at}/test-versions`, { signal: controller.signal })]).then(([read, switched, named]) => {
       if (controller.signal.aborted) return;
       setFailed(!read.ok);
       if (read.ok) setList(read.data);
       if (switched.ok) setSettings(switched.data);
+      // A failed read again keeps the list the server gave last, so an open form keeps its picker; the server checks the target.
+      setVersions((now) => (named.ok ? versionsFromRead(named.data) : Array.isArray(now) ? now : "failed"));
     });
     return () => controller.abort();
   }, [base, task.id, task.version, reports, testing]);
@@ -243,15 +250,15 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const archived = isArchivedRoom(room);
   const on = settings?.enabled === true;
   const items = splitCriteria(task.acceptance_criteria);
-  const versions = knownVersions(api.data);
+  const offered = Array.isArray(versions) ? versions : [];
   const may = reportsBroadly(room, role) || task.assignee === me || (testing.tester_ids ?? []).includes(me);
   const latest = list?.reports.find((r) => r.id === testing.report_id) ?? null;
   const send = () => {
     if (!form) return;
-    const missing = draftProblem(form, versions);
+    const missing = draftProblem(form, offered);
     setProblem(missing);
     if (missing) return;
-    const body = reportBody(form, task.version, versions);
+    const body = reportBody(form, task.version, offered);
     void sender.send<TestReport>("report", `${base}/tasks/${encodeURIComponent(task.id)}/test-reports`, body).then(afterReport);
   };
   /** A report send's answer, from Submit or Try again, also Try again after the form was cancelled. */
@@ -295,8 +302,10 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
     <p className="text-sm text-muted-foreground">You can&apos;t report on this task.</p>
   ) : items.length > 50 ? (
     <p className="text-sm text-muted-foreground">This task&apos;s acceptance criteria have more than 50 items, so it can&apos;t be reported on.</p>
+  ) : versions === null ? null : versions === "failed" ? (
+    <p className="text-sm">Couldn&apos;t load the versions you can report on. Reload to try again.</p>
   ) : versions.length === 0 ? (
-    <p className="text-sm text-muted-foreground">Nothing to test yet. Podster knows no commit or submission for this task until it&apos;s submitted.</p>
+    <p className="text-sm text-muted-foreground">Nothing to test yet. Podster knows no version of this task you can name until it&apos;s submitted.</p>
   ) : form ? null : sender.held("report") ? (
     // A new draft would go under the held key and could be answered with the earlier report, so it waits for the outcome.
     // A reload or closing the Sheet starts afresh, which is safe: no file was removed, and the list shows the report if filed.
@@ -307,7 +316,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       </Button>
     </p>
   ) : (
-    <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setLeftNote(null); setForm(newDraft(items.length, versions)); }}>
+    <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setLeftNote(null); setForm(newDraft(items.length, offered)); }}>
       Report a test
     </Button>
   );
@@ -324,7 +333,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
         </span>
       </h3>
       {button}
-      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy || sender.held("report")} />} /> : null}
+      {form ? <ReportForm task={task} items={items} versions={offered} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy || sender.held("report")} />} /> : null}
       {form ? <TryAgain sender={sender} intent="report" onAnswer={afterReport} /> : null}
       {leftNote ? (
         <p role="status" className="text-sm">
@@ -356,7 +365,7 @@ function Segments<V extends string>({ label, value, items, onChange }: { label: 
 }
 
 /** Report a test (the demo's `tstForm`): a result for every item, how, the overall result, the version tested, notes and links. */
-function ReportForm({ task, items, versions, draft, setDraft, problem, saving, uploading, onSend, onCancel, me, evidence }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (change: (draft: ReportDraft) => ReportDraft) => void; problem: string | null; saving: boolean; uploading: boolean; onSend: () => void; onCancel: () => void; me: string; evidence: React.ReactNode }) {
+function ReportForm({ task, items, versions, draft, setDraft, problem, saving, uploading, onSend, onCancel, me, evidence }: { task: Task; items: string[]; versions: KnownVersion[]; draft: ReportDraft; setDraft: (change: (draft: ReportDraft) => ReportDraft) => void; problem: string | null; saving: boolean; uploading: boolean; onSend: () => void; onCancel: () => void; me: string; evidence: React.ReactNode }) {
   const [link, setLink] = useState("");
   // From the draft as it is when the change lands, so an upload or a scan answering meanwhile isn't undone by typing.
   const set = (patch: Partial<ReportDraft>) => setDraft((now) => ({ ...now, ...patch }));
@@ -381,6 +390,7 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, u
             <input type="radio" name="tst-version" checked={draft.version === v.key} onChange={() => set({ version: v.key })} />
             <span>
               <span className="font-mono">{v.label}</span>
+              {v.current ? <span className="text-faint"> · current</span> : null}
               <br />
               <span className="text-[12.5px] text-faint">{v.sub}</span>
             </span>

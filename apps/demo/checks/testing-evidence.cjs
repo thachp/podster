@@ -116,7 +116,7 @@ module.exports = () => {
   // Submit off: the button, and the handler too. ready() first, so only the hold can stop a filing.
   const submitOff = (what) => { if (!/data-act="tst-submit" disabled>Submit report/.test(sheet())) throw new Error('testing evidence ' + what + ': Submit not off'); ready(); S.toast = ''; const nn = S.testing.reports.length; click({ act: 'tst-submit' }); if (S.testing.reports.length !== nn || !F()) throw new Error('testing evidence ' + what + ': filed while a Remove is out or unknown'); if (S.toast) throw new Error('testing evidence ' + what + ': stopped by "' + S.toast + '", not the hold'); };
   const submitOn = (what) => { if (/data-act="tst-submit" disabled/.test(sheet())) throw new Error('testing evidence ' + what + ': Submit still off'); };
-  const rmOff = (name) => /aria-label="Remove [^"]+" disabled/.test(sheet()) && new RegExp('aria-label="Remove ' + name.replace(/\./g, '\\.') + '" disabled').test(sheet());
+  const rmOff = (name) => sheet().indexOf('aria-label="Remove ' + name + '" disabled') >= 0;
   // Refused outright: the file stays, the web's refusal wording, Submit isn't held.
   S.trouble.tstRmRefused = true; S.trouble.tstRmUnknown = true; click({ act: 'tst-file-rm', v: '0' }); h = sheet();
   if (!F().files.some((x) => x.id === 0) || F().files[0].rm) throw new Error('testing evidence: a refused Remove dropped or held the file');

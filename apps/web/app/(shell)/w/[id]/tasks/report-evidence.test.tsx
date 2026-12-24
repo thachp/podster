@@ -401,9 +401,28 @@ describe("a test report's evidence files (testing slice T5)", () => {
       expect(region).not.toHaveTextContent("can't tell");
     });
 
-    it("says a file couldn't be removed when its re-read shows it still there", async () => {
+    it("says a file is still there for now when its re-read shows it, since the lost remove may still land", async () => {
       const region = await cancelWith({ ok: true, data: file({ id: "obj_1", name: "one.png", state: "ready" }) });
-      expect(region).toHaveTextContent("A file you attached couldn't be removed. A file no report names clears itself within 7 days of its upload.");
+      expect(region).toHaveTextContent("A file you attached is still there for now. A file no report names clears itself within 7 days of its upload.");
+      expect(region).not.toHaveTextContent("couldn't be removed");
+    });
+
+    it("says each outcome in one note when a Cancel's removals end differently, with plurals", async () => {
+      await show();
+      openForm();
+      await choose(new File(["a"], "a.png"), new File(["b"], "b.png"), new File(["c"], "c.png"), new File(["d"], "d.png"), new File(["e"], "e.png"));
+      const at = (id: string) => `/api/v1/workspaces/ws_1/files/${id}`;
+      state.reads[at("obj_3")] = { ok: true, data: file({ id: "obj_3", state: "ready" }) };
+      state.reads[at("obj_4")] = { ok: false, status: 503, code: "unavailable" };
+      state.reads[at("obj_5")] = { ok: false, status: 503, code: "unavailable" };
+      const refused = async () => ({ ok: false, status: 403, code: "not_allowed" });
+      state.answers.push(refused, refused, lost, lost, lost);
+      await act(async () => {
+        fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+      });
+      expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent(
+        "2 files you attached couldn't be removed. A file you attached is still there for now. We can't tell whether 2 files you attached were removed. A file no report names clears itself within 7 days of its upload.",
+      );
     });
 
     it("claims nothing either way when the re-read fails too", async () => {
@@ -454,9 +473,9 @@ describe("a test report's evidence files (testing slice T5)", () => {
       expect(within(form).queryByRole("list", { name: "Attached files" })).toBeNull();
     });
 
-    it("says it wasn't removed, and offers Remove again, when the re-read says it's still there", async () => {
+    it("says it's still there for now, and offers Remove again, when the re-read says so", async () => {
       const form = await removeWith(lost, { ok: true, data: file({ id: "obj_1", name: "one.png", state: "ready" }) });
-      expect(within(form).getByRole("alert")).toHaveTextContent("That file wasn't removed. Try again. A file no report names clears itself within 7 days of its upload.");
+      expect(within(form).getByRole("alert")).toHaveTextContent("That file is still there for now. Try again. A file no report names clears itself within 7 days of its upload.");
       expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("one.png · checked");
       expect(within(form).getByRole("button", { name: "Remove one.png" })).toBeEnabled();
     });
@@ -468,6 +487,42 @@ describe("a test report's evidence files (testing slice T5)", () => {
       expect(alert).not.toHaveTextContent("nothing was removed");
       expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("one.png");
       expect(within(form).getByRole("button", { name: "Remove one.png" })).toBeEnabled();
+    });
+
+    it("holds Submit while a Remove is out, and frees it once the outcome is known", async () => {
+      let answer: (value: unknown) => void = () => undefined;
+      const form = await removeWith(() => new Promise((resolve) => (answer = resolve)), { ok: true, data: file({ id: "obj_1", name: "one.png", state: "ready" }) });
+      const submitButton = within(form).getByRole("button", { name: "Submit report" });
+      expect(submitButton).toBeDisabled();
+      await submit(form);
+      expect(state.sent).toHaveLength(1);
+      await act(async () => answer({ ok: true, data: {} }));
+      expect(submitButton).toBeEnabled();
+    });
+
+    it("holds Submit after a Remove whose outcome is unknown, until a later Remove settles it", async () => {
+      const form = await removeWith(lost, { ok: false, status: 503, code: "unavailable" });
+      const submitButton = within(form).getByRole("button", { name: "Submit report" });
+      expect(submitButton).toBeDisabled();
+      await submit(form);
+      expect(state.sent.filter((s) => s.path.endsWith("/test-reports"))).toHaveLength(0);
+      state.reads[path] = { ok: true, data: file({ id: "obj_1", name: "one.png", state: "ready" }) };
+      state.answers.push(lost);
+      await act(async () => {
+        fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
+      });
+      expect(within(form).getByRole("alert")).toHaveTextContent("still there for now");
+      expect(submitButton).toBeEnabled();
+    });
+
+    it("frees Submit once a file whose Remove was unknown leaves the list", async () => {
+      const form = await removeWith(lost, { ok: false, status: 503, code: "unavailable" });
+      expect(within(form).getByRole("button", { name: "Submit report" })).toBeDisabled();
+      state.answers.push(async () => ({ ok: true, data: {} }));
+      await act(async () => {
+        fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
+      });
+      expect(within(form).getByRole("button", { name: "Submit report" })).toBeEnabled();
     });
 
     it("gives up a remove whose answer never comes after 9 s, then reads the file again", async () => {

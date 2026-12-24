@@ -222,6 +222,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const [form, setForm] = useState<ReportDraft | null>(null);
   const [problem, setProblem] = useState<string | null>(null);
   const [uploading, setUploading] = useState(false);
+  const [removeHeld, setRemoveHeld] = useState(false);
   const [leftNote, setLeftNote] = useState<string | null>(null);
   const reports = testing?.reports ?? 0;
   const updateFiles = useCallback((change: (files: EvidenceFile[]) => EvidenceFile[]) => setForm((now) => (now ? { ...now, files: change(now.files) } : now)), []);
@@ -284,9 +285,11 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       setLeftNote(`The files you attached weren't removed, because the report may already have been filed with them. ${CLEARS_ITSELF}`);
       return;
     }
-    void removeUnfiled(workspace, files).then(({ failed, unknown }) => {
+    void removeUnfiled(workspace, files).then(({ failed, kept, unknown }) => {
       const said = [
         failed === 0 ? "" : failed === 1 ? "A file you attached couldn't be removed." : `${failed} files you attached couldn't be removed.`,
+        // Read again after a lost answer: the lost remove may still land, so this is only how things stand now.
+        kept === 0 ? "" : kept === 1 ? "A file you attached is still there for now." : `${kept} files you attached are still there for now.`,
         unknown === 0 ? "" : unknown === 1 ? "We can't tell whether a file you attached was removed." : `We can't tell whether ${unknown} files you attached were removed.`,
       ].filter(Boolean);
       if (said.length) setLeftNote(`${said.join(" ")} ${CLEARS_ITSELF}`);
@@ -328,7 +331,7 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
         </span>
       </h3>
       {button}
-      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy || sender.held("report")} />} /> : null}
+      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} removeHeld={removeHeld} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} onRemoveHeld={setRemoveHeld} disabled={api.saving || sender.busy || sender.held("report")} />} /> : null}
       {form ? <TryAgain sender={sender} intent="report" onAnswer={afterReport} /> : null}
       {leftNote ? (
         <p role="status" className="text-sm">
@@ -360,7 +363,7 @@ function Segments<V extends string>({ label, value, items, onChange }: { label: 
 }
 
 /** Report a test (the demo's `tstForm`): a result for every item, how, the overall result, the version tested, notes and links. */
-function ReportForm({ task, items, versions, draft, setDraft, problem, saving, uploading, onSend, onCancel, me, evidence }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (change: (draft: ReportDraft) => ReportDraft) => void; problem: string | null; saving: boolean; uploading: boolean; onSend: () => void; onCancel: () => void; me: string; evidence: React.ReactNode }) {
+function ReportForm({ task, items, versions, draft, setDraft, problem, saving, uploading, removeHeld, onSend, onCancel, me, evidence }: { task: Task; items: string[]; versions: ReturnType<typeof knownVersions>; draft: ReportDraft; setDraft: (change: (draft: ReportDraft) => ReportDraft) => void; problem: string | null; saving: boolean; uploading: boolean; removeHeld: boolean; onSend: () => void; onCancel: () => void; me: string; evidence: React.ReactNode }) {
   const [link, setLink] = useState("");
   // From the draft as it is when the change lands, so an upload or a scan answering meanwhile isn't undone by typing.
   const set = (patch: Partial<ReportDraft>) => setDraft((now) => ({ ...now, ...patch }));
@@ -372,6 +375,7 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, u
       className="flex flex-col gap-3.5 rounded-[11px] border bg-surface p-4"
       onSubmit={(event) => {
         event.preventDefault();
+        if (saving || uploading || removeHeld) return;
         onSend();
       }}
     >
@@ -477,7 +481,8 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, u
       </div>
       {problem ? <Notice tone="warning">{problem}</Notice> : null}
       <div className="flex gap-2">
-        <Button type="submit" disabled={saving || uploading}>
+        {/* Not while a Remove is out or its outcome is unknown: a late remove could land after filing and take a filed file. */}
+        <Button type="submit" disabled={saving || uploading || removeHeld}>
           {saving ? "Submitting…" : uploading ? "Uploading…" : "Submit report"}
         </Button>
         {/* Not while a file is uploading: its ID isn't known yet, so Cancel couldn't remove it. */}

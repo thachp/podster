@@ -25,7 +25,10 @@ const filesPath = (workspace: string) => `/api/v1/workspaces/${encodeURIComponen
 /** How long one Remove may take before its answer counts as lost, as a file read does (`FILE_READ_TIMEOUT_MS`). */
 export const FILE_REMOVE_TIMEOUT_MS = 9_000;
 
-/** What became of one Remove: a refusal is definite, and so is a re-read after a lost answer; `unknown` claims nothing. */
+/**
+ * What became of one Remove. `removed` and `refused` are definite. `kept` is only where the file stood when it was read again
+ * after a lost answer: giving up stops only the page, so the lost request may still commit later. `unknown` claims nothing.
+ */
 type Removal = { kind: "removed" } | { kind: "kept"; file: RoomFile } | { kind: "refused"; code: string; status: number; retryAfter?: number } | { kind: "unknown" };
 
 /**
@@ -48,18 +51,22 @@ async function removeEvidence(workspace: string, id: string): Promise<Removal> {
   if (result && result.status < 500) return { kind: "refused", code: result.code, status: result.status, retryAfter: result.retryAfter };
   const read = await readFile(workspace, id);
   if (read?.ok) return read.data.state === "removed" ? { kind: "removed" } : { kind: "kept", file: read.data };
+  // Not found may also mean the file is only hidden from this viewer. Dropping the row is still right: an unfiled file no
+  // one can see clears itself in the server's sweep, and the form could do nothing more with it.
   if (read?.status === 404) return { kind: "removed" };
   return { kind: "unknown" };
 }
 
 /**
  * Takes the reporter's own unfiled evidence files off the room (`removeFile`), as Cancel does, and answers how many were
- * definitely not removed and how many may or may not have been. The caller must only call it when no report can hold these
- * files: an owner or admin may remove a filed one too.
+ * refused (`failed`), how many were still there when read again after a lost answer (`kept`, which may still go), and how many
+ * may or may not have gone (`unknown`). The caller must only call it when no report can hold these files: an owner or admin
+ * may remove a filed one too.
  */
-export async function removeUnfiled(workspace: string, files: EvidenceFile[]): Promise<{ failed: number; unknown: number }> {
+export async function removeUnfiled(workspace: string, files: EvidenceFile[]): Promise<{ failed: number; kept: number; unknown: number }> {
   const removals = await Promise.all(files.filter((file) => file.state !== "removed").map((file) => removeEvidence(workspace, file.id)));
-  return { failed: removals.filter((r) => r.kind === "kept" || r.kind === "refused").length, unknown: removals.filter((r) => r.kind === "unknown").length };
+  const count = (kind: Removal["kind"]) => removals.filter((r) => r.kind === kind).length;
+  return { failed: count("refused"), kept: count("kept"), unknown: count("unknown") };
 }
 
 type Props = {
@@ -69,6 +76,11 @@ type Props = {
   /** Changes the form's files from what they are when the change lands, since uploads and scans answer later. */
   update: (change: (files: EvidenceFile[]) => EvidenceFile[]) => void;
   onBusy: (busy: boolean) => void;
+  /**
+   * True while a Remove is out, and while a Remove's outcome is still unknown. A report filed then could name a file whose
+   * late remove lands after filing, and an owner or admin reporter may remove a filed file, so the caller holds Submit.
+   */
+  onRemoveHeld: (held: boolean) => void;
   /** Remove and Attach a file are off: a send is out, or the report may already have been filed with these files. */
   disabled: boolean;
 };
@@ -79,13 +91,18 @@ type Props = {
  * uploader may remove it before filing. The 5 files and 100 MB are said here only to save a wasted upload: the API decides,
  * and its refusal is shown as it comes. File names are what the uploader called them: plain text, never followed.
  */
-export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabled }: Props) {
+export function EvidenceFiles({ workspace, taskId, files, update, onBusy, onRemoveHeld, disabled }: Props) {
   const input = useRef<HTMLInputElement>(null);
   const abort = useRef<AbortController | null>(null);
   const [current, setCurrent] = useState<{ name: string; progress: UploadProgress } | null>(null);
   const [problems, setProblems] = useState<string[]>([]);
   const [removing, setRemoving] = useState<string | null>(null);
+  // Files whose last Remove ended unknown. A later Remove with any other outcome settles one; so does it leaving the list.
+  const [unsettled, setUnsettled] = useState<string[]>([]);
   const busy = current !== null;
+  const removeHeld = removing !== null || unsettled.some((id) => files.some((f) => f.id === id));
+  useEffect(() => onRemoveHeld(removeHeld), [removeHeld, onRemoveHeld]);
+  useEffect(() => () => onRemoveHeld(false), [onRemoveHeld]);
   // Unmounted mid-upload (the sheet closed): the upload is aborted, and a file that still arrives is removed, never orphaned.
   const gone = useRef(false);
   useEffect(() => {
@@ -155,6 +172,7 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
     setRemoving(file.id);
     setProblems([]);
     const removal = await removeEvidence(workspace, file.id);
+    setUnsettled((all) => (removal.kind === "unknown" ? [...all.filter((id) => id !== file.id), file.id] : all.filter((id) => id !== file.id)));
     setRemoving(null);
     if (removal.kind === "removed") {
       update((all) => all.filter((f) => f.id !== file.id));
@@ -165,7 +183,7 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, disabl
       removal.kind === "refused"
         ? explainRemove(removal.code, removal.status, removal.retryAfter)
         : removal.kind === "kept"
-          ? "That file wasn't removed. Try again."
+          ? "That file is still there for now. Try again."
           : "We can't tell whether it was removed. Try again.";
     setProblems([`${text} ${CLEARS_ITSELF}`]);
   };

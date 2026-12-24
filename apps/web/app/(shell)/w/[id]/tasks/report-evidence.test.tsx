@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetApi } from "@/components/sheet/target-sheet";
 
 const state = vi.hoisted(() => ({
@@ -10,9 +10,13 @@ const state = vi.hoisted(() => ({
   uploads: [] as { name: string; options: { reportTaskId?: string; taskId?: string } }[],
   uploadAnswers: [] as unknown[],
   list: null as unknown,
+  queries: [] as string[],
 }));
 vi.mock("@/lib/gateway/client", () => ({
-  clientQuery: async (path: string) => {
+  clientQuery: async (path: string, init: { signal?: AbortSignal } = {}) => {
+    state.queries.push(path);
+    const read = state.reads[path];
+    if (typeof read === "function") return read(init.signal);
     if (path.endsWith("/testing/settings")) return { ok: true, data: { enabled: true, can: { change: false } } };
     if (path.includes("/test-reports")) return state.list;
     return state.reads[path] ?? { ok: false, status: 404, code: "file_not_found" };
@@ -85,6 +89,7 @@ beforeEach(() => {
   state.reads = {};
   state.uploads.length = 0;
   state.uploadAnswers.length = 0;
+  state.queries.length = 0;
   state.list = { ok: true, data: { status: { status: "passed", report_id: "trp_1", reports: 1 }, reports: [report] } };
 });
 
@@ -100,6 +105,90 @@ describe("a test report's evidence files (testing slice T5)", () => {
     await submit(form);
     expect(state.sent).toHaveLength(1);
     expect(state.sent[0]).toMatchObject({ path: "/api/v1/workspaces/ws_1/tasks/tsk_1/test-reports", body: { asset_ids: ["obj_1"] } });
+  });
+
+  describe("while a file is checking", () => {
+    const path = (id: string) => `/api/v1/workspaces/ws_1/files/${id}`;
+    const readsOf = (id: string) => state.queries.filter((q) => q === path(id)).length;
+    /** Answers each read of `id` with the next state, then keeps the last. */
+    const states = (id: string, ...seq: string[]) => {
+      state.reads[path(id)] = () => ({ ok: true, data: file({ id, name: `${id}.txt`, state: seq.length > 1 ? seq.shift() : seq[0] }) });
+    };
+    /** A read that never answers until it's aborted, as a lost answer looks to the page. */
+    const never = (signal?: AbortSignal) => new Promise((_, fail) => signal?.addEventListener("abort", () => fail(new DOMException("aborted", "AbortError"))));
+    const wait = async (ms: number) => {
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(ms);
+      });
+    };
+    const rows = (form: HTMLElement) => within(form).getByRole("list", { name: "Attached files" });
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+    });
+    afterEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("reads it again every 10 s until the read says it's checked", async () => {
+      states("obj_1", "scanning", "scanning", "ready");
+      await show();
+      const form = openForm();
+      await choose(new File(["abc"], "a.txt"));
+      expect(readsOf("obj_1")).toBe(1);
+      expect(rows(form)).toHaveTextContent("obj_1.txt · checking before anyone can open it");
+      await wait(10_000);
+      expect(readsOf("obj_1")).toBe(2);
+      expect(rows(form)).toHaveTextContent("obj_1.txt · checking");
+      await wait(10_000);
+      expect(readsOf("obj_1")).toBe(3);
+      expect(rows(form)).toHaveTextContent("obj_1.txt · checked");
+      await wait(30_000);
+      expect(readsOf("obj_1")).toBe(3);
+    });
+
+    it("watches a file attached later as well as the first", async () => {
+      states("obj_1", "scanning", "scanning", "ready");
+      states("obj_2", "scanning", "scanning", "ready");
+      await show();
+      const form = openForm();
+      await choose(new File(["abc"], "a.txt"));
+      await wait(4_000);
+      await choose(new File(["abcd"], "b.txt"));
+      expect(readsOf("obj_2")).toBe(1);
+      await wait(10_000);
+      expect(readsOf("obj_1")).toBe(2);
+      expect(readsOf("obj_2")).toBe(2);
+      await wait(10_000);
+      expect(rows(form)).toHaveTextContent("obj_1.txt · checked");
+      expect(rows(form)).toHaveTextContent("obj_2.txt · checked");
+    });
+
+    it("gives up a read whose answer never comes, and reads again at the next 10 s", async () => {
+      const answers = [() => ({ ok: true, data: file({ id: "obj_1", name: "a.txt", state: "scanning" }) }), never, () => ({ ok: true, data: file({ id: "obj_1", name: "a.txt", state: "ready" }) })];
+      state.reads[path("obj_1")] = (signal?: AbortSignal) => (answers.length > 1 ? answers.shift()! : answers[0])(signal);
+      await show();
+      const form = openForm();
+      await choose(new File(["abc"], "a.txt"));
+      await wait(10_000);
+      expect(readsOf("obj_1")).toBe(2);
+      await wait(10_000);
+      expect(readsOf("obj_1")).toBe(3);
+      expect(rows(form)).toHaveTextContent("a.txt · checked");
+    });
+
+    it("shows the upload's own answer when the read after it never answers, and frees the form", async () => {
+      const answers = [never, () => ({ ok: true, data: file({ id: "obj_1", name: "a.txt", state: "ready" }) })];
+      state.reads[path("obj_1")] = (signal?: AbortSignal) => (answers.length > 1 ? answers.shift()! : answers[0])(signal);
+      await show();
+      const form = openForm();
+      await choose(new File(["abc"], "a.txt"));
+      await wait(9_000);
+      expect(rows(form)).toHaveTextContent("a.txt · checking before anyone can open it");
+      expect(within(form).getByRole("button", { name: "Remove a.txt" })).toBeEnabled();
+      await wait(10_000);
+      expect(rows(form)).toHaveTextContent("a.txt · checked");
+    });
   });
 
   it("says what the file read says once it's there, and names a file as text only", async () => {

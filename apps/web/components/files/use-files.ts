@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import type { GatewayResult } from "@/lib/gateway/result";
 import { goToSignIn } from "@/app/(shell)/w/[id]/tasks/go-to-sign-in";
 import { explainLink, explainRemove, type FilePage, type Quota, type RoomFile } from "./model";
 
@@ -96,6 +97,30 @@ function validQuota(quota: Quota | undefined): Quota | null {
 const POLL_MS = 10_000;
 /** A room's reads are limited per person, so a long list of scanning files is checked a few at a time. */
 const PER_TICK = 5;
+/**
+ * How long one read of a file may take. A read whose answer never comes is given up before the next poll would read it
+ * again, so lost answers don't pile up behind each other.
+ */
+export const FILE_READ_TIMEOUT_MS = 9_000;
+
+/**
+ * One file's read, given up after FILE_READ_TIMEOUT_MS or when `stop` aborts. Answers null for a read that failed or was
+ * given up: the caller keeps what it shows.
+ */
+export async function readFile(workspace: string, id: string, stop?: AbortSignal): Promise<GatewayResult<RoomFile> | null> {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  const timer = setTimeout(abort, FILE_READ_TIMEOUT_MS);
+  stop?.addEventListener("abort", abort);
+  try {
+    return await clientQuery<RoomFile>(`${base(workspace)}/files/${encodeURIComponent(id)}`, { signal: controller.signal });
+  } catch {
+    return null;
+  } finally {
+    clearTimeout(timer);
+    stop?.removeEventListener("abort", abort);
+  }
+}
 
 /**
  * Re-reads files that are scanning until each has a verdict, so the screen says Scanning only while it's true. It shows only
@@ -110,15 +135,16 @@ export function useScanWatch(workspace: string, files: RoomFile[], replace: (id:
   useEffect(() => {
     if (!key) return;
     const ids = key.split(",");
-    let stopped = false;
+    const stop = new AbortController();
     const timer = setInterval(async () => {
       if (document.hidden) return;
       const start = (turn.current * PER_TICK) % ids.length;
       turn.current += 1;
       const batch = [...ids.slice(start), ...ids.slice(0, start)].slice(0, PER_TICK);
       for (const id of batch) {
-        const read = await clientQuery<RoomFile>(`${base(workspace)}/files/${encodeURIComponent(id)}`).catch(() => null);
-        if (stopped || !read) continue;
+        if (stop.signal.aborted) return;
+        const read = await readFile(workspace, id, stop.signal);
+        if (stop.signal.aborted || !read) continue;
         if (read.ok) {
           replace(id, read.data);
           if (read.data.state !== "scanning" && read.data.state !== "uploading") verdict.current?.(read.data);
@@ -130,7 +156,7 @@ export function useScanWatch(workspace: string, files: RoomFile[], replace: (id:
       }
     }, POLL_MS);
     return () => {
-      stopped = true;
+      stop.abort();
       clearInterval(timer);
     };
   }, [key, workspace, replace]);

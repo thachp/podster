@@ -14,11 +14,13 @@ export async function clientQuery<T>(path: string, init: { signal?: AbortSignal 
 
 /**
  * A command from browser code. The key is made once per intent, so pass the same one when retrying the same intent.
- * Show the server's result, not a guess: lifecycle and access changes are never optimistic.
+ * Show the server's result, not a guess: lifecycle and access changes are never optimistic. `signal` gives up waiting for the
+ * answer, which never takes back a command the server may already have received: the outcome is then unknown.
  */
-export async function clientCommand<T>(path: string, body: unknown, init: { method?: "POST" | "PUT" | "DELETE"; idempotencyKey?: string } = {}): Promise<GatewayResult<T>> {
+export async function clientCommand<T>(path: string, body: unknown, init: { method?: "POST" | "PUT" | "DELETE"; idempotencyKey?: string; signal?: AbortSignal } = {}): Promise<GatewayResult<T>> {
   const response = await fetch(path, {
     method: init.method ?? "POST",
+    signal: init.signal,
     headers: { "content-type": "application/json", "idempotency-key": init.idempotencyKey ?? crypto.randomUUID() },
     body: body === undefined ? undefined : JSON.stringify(body),
   });

@@ -7,7 +7,7 @@ module.exports = () => {
 // Submit is off while a Remove is out or unknown. Cancel's notes split the same way, with the 7-day sentence. A filed report shows each file's state, with Download only when it's checked.
 // Podster's refusals (upload limit_exceeded; filing limit_exceeded, file_not_available, file_not_found) use the web's words.
 { const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false;
-  const SWITCHES = ['tstStale', 'tstScanBad', 'tstFileGone', 'tstRmGone', 'tstRmKept', 'tstRmUnknown', 'tstNoAnswer', 'tstEarlier', 'tstFileTaken', 'tstFileOver', 'featureFail'];
+  const SWITCHES = ['tstStale', 'tstScanBad', 'tstFileGone', 'tstRmGone', 'tstRmKept', 'tstRmRefused', 'tstRmUnknown', 'tstNoAnswer', 'tstEarlier', 'tstFileTaken', 'tstFileOver', 'featureFail'];
   SWITCHES.forEach((k) => { S.trouble[k] = false; });
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
   const want = (what, h, ...xs) => { for (const x of xs) if (h.indexOf(x) < 0) throw new Error('testing evidence ' + what + ': missing ' + x); };
@@ -113,12 +113,20 @@ module.exports = () => {
 
   // A Remove that gets no answer re-reads the file (the web's PR 1364), and claims nothing it doesn't know. A fresh form on #18.
   click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); attach('order-list.mp4', 'checked'); attach('console.txt', 'checked');
-  const submitOff = (what) => { const hh = sheet(); if (!/data-act="tst-submit" disabled title="[^"]+">Submit report/.test(hh)) throw new Error('testing evidence ' + what + ': Submit not off'); const nn = S.testing.reports.length; click({ act: 'tst-submit' }); if (S.testing.reports.length !== nn || !F()) throw new Error('testing evidence ' + what + ': filed while a Remove is out or unknown'); };
+  // Submit off: the button, and the handler too. ready() first, so only the hold can stop a filing.
+  const submitOff = (what) => { if (!/data-act="tst-submit" disabled>Submit report/.test(sheet())) throw new Error('testing evidence ' + what + ': Submit not off'); ready(); S.toast = ''; const nn = S.testing.reports.length; click({ act: 'tst-submit' }); if (S.testing.reports.length !== nn || !F()) throw new Error('testing evidence ' + what + ': filed while a Remove is out or unknown'); if (S.toast) throw new Error('testing evidence ' + what + ': stopped by "' + S.toast + '", not the hold'); };
   const submitOn = (what) => { if (/data-act="tst-submit" disabled/.test(sheet())) throw new Error('testing evidence ' + what + ': Submit still off'); };
-  // In flight: the row says removing, its Remove and Submit are off.
+  const rmOff = (name) => /aria-label="Remove [^"]+" disabled/.test(sheet()) && new RegExp('aria-label="Remove ' + name.replace(/\./g, '\\.') + '" disabled').test(sheet());
+  // Refused outright: the file stays, the web's refusal wording, Submit isn't held.
+  S.trouble.tstRmRefused = true; S.trouble.tstRmUnknown = true; click({ act: 'tst-file-rm', v: '0' }); h = sheet();
+  if (!F().files.some((x) => x.id === 0) || F().files[0].rm) throw new Error('testing evidence: a refused Remove dropped or held the file');
+  want('remove refused', h, 'That didn\'t work, and nothing changed. Try again. ' + LINE); none('remove refused', h, 'can\'t tell'); submitOn('remove refused');
+  S.trouble.tstRmRefused = false; S.trouble.tstRmUnknown = false;
+  // In flight: every Remove is off, not just that row's, and so is Submit; a Remove of another file does nothing.
   S.trouble.tstRmGone = true; click({ act: 'tst-file-rm', v: '0' }); h = sheet();
-  want('remove in flight', h, 'ready-button-phone.png <span class="faint">· removing\u2026', 'data-act="tst-submit" disabled title="Wait for Remove to get an answer"');
-  if (!/aria-label="Remove ready-button-phone.png" disabled/.test(h)) throw new Error('testing evidence: Remove offered while it is out');
+  none('remove in flight', h, 'removing\u2026', 'That didn\'t work');
+  ['ready-button-phone.png', 'order-list.mp4', 'console.txt'].forEach((n) => { if (!rmOff(n)) throw new Error('testing evidence: Remove ' + n + ' offered while a Remove is out'); });
+  click({ act: 'tst-file-rm', v: '1' }); if (F().files.find((x) => x.id === 1).rm) throw new Error('testing evidence: a second Remove went out');
   submitOff('remove in flight');
   // The re-read says removed: the row goes, Submit is back.
   tick(); h = sheet(); if (F().files.some((x) => x.id === 0)) throw new Error('testing evidence: a re-read removed file stayed');
@@ -127,19 +135,22 @@ module.exports = () => {
   S.trouble.tstRmKept = true; click({ act: 'tst-file-rm', v: '1' }); tick(); h = sheet();
   if (!F().files.some((x) => x.id === 1)) throw new Error('testing evidence: a file still there dropped');
   want('remove kept', h, 'That file is still there for now. Try again. ' + LINE); none('remove kept', h, 'nothing was removed', 'Couldn\'t reach');
-  if (/aria-label="Remove order-list.mp4" disabled/.test(h)) throw new Error('testing evidence: Remove not offered again'); submitOn('remove kept'); S.trouble.tstRmKept = false;
+  if (rmOff('order-list.mp4')) throw new Error('testing evidence: Remove not offered again'); submitOn('remove kept'); S.trouble.tstRmKept = false;
   // The re-read fails too: can't tell, and Submit stays off until another Remove of that file gets an answer.
   S.trouble.tstRmUnknown = true; S.trouble.tstRmKept = true; click({ act: 'tst-file-rm', v: '1' }); tick(); h = sheet();
-  want('remove unknown', h, 'We can\'t tell whether it was removed. Try again. ' + LINE, 'data-act="tst-submit" disabled title="Remove that file again first"'); none('remove unknown', h, 'still there');
+  want('remove unknown', h, 'We can\'t tell whether it was removed. Try again. ' + LINE); none('remove unknown', h, 'still there');
   submitOff('remove unknown'); S.trouble.tstRmUnknown = false;
-  // Another Remove of it that ends "still there" frees Submit (the web's rule); so does a plain Remove taking it off the list.
+  // Another Remove of it that ends "still there" frees Submit (the web's rule).
   click({ act: 'tst-file-rm', v: '1' }); tick(); want('unknown then kept', sheet(), 'That file is still there for now.'); submitOn('unknown then kept'); S.trouble.tstRmKept = false;
-  S.trouble.tstRmUnknown = true; click({ act: 'tst-file-rm', v: '1' }); tick(); submitOff('unknown again'); S.trouble.tstRmUnknown = false;
-  F().files.find((x) => x.id === 1).rm = 'unknown'; __t.render(); submitOff('still unknown');
-  // A late answer for a closed form changes nothing: Remove is out when the form goes.
-  S.trouble.tstRmGone = true; click({ act: 'tst-file-rm', v: '2' }); S.trouble.tstRmGone = false;
-  const late = F(); S.testing.form = null; tick(); S.testing.form = late; if (!late.files.some((x) => x.id === 2) || late.files.find((x) => x.id === 2).rm !== 'removing') throw new Error('testing evidence: a late Remove answer changed a closed form');
-  late.files.find((x) => x.id === 2).rm = ''; __t.render();
+  // Removing a different file doesn't free it.
+  S.trouble.tstRmUnknown = true; click({ act: 'tst-file-rm', v: '1' }); tick(); S.trouble.tstRmUnknown = false;
+  click({ act: 'tst-file-rm', v: '2' }); if (F().files.some((x) => x.id === 2)) throw new Error('testing evidence: plain Remove'); submitOff('another file removed');
+  // A late answer for a closed form changes nothing.
+  F().seq = 4; attach('small-screen.png', 'checked');
+  S.trouble.tstRmGone = true; click({ act: 'tst-file-rm', v: '4' }); S.trouble.tstRmGone = false;
+  const late = F(); S.testing.form = null; tick(); S.testing.form = late; if (!late.files.some((x) => x.id === 4) || late.files.find((x) => x.id === 4).rm !== 'removing') throw new Error('testing evidence: a late Remove answer changed a closed form');
+  late.files.find((x) => x.id === 4).rm = ''; __t.render();
+  // The unknown file leaving the list frees Submit.
   click({ act: 'tst-file-rm', v: '1' }); if (F().files.some((x) => x.id === 1)) throw new Error('testing evidence: Remove after unknown'); submitOn('unknown then removed');
   click({ act: 'tst-cancel' }); S.testing.left = null; if (F()) throw new Error('testing evidence: Cancel after the Remove outcomes');
 
@@ -153,6 +164,8 @@ module.exports = () => {
   want('cancel kept', h, '2 files you attached are still there for now. ' + LINE); none('cancel kept', h, 'couldn\'t be removed', 'Try again. A file'); S.trouble.tstRmKept = false;
   click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); attach('order-list.mp4', 'checked'); S.trouble.tstRmUnknown = true; click({ act: 'tst-cancel' }); h = sheet();
   want('cancel unknown', h, 'We can\'t tell whether 2 files you attached were removed. ' + LINE); S.trouble.tstRmUnknown = false;
+  click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); attach('order-list.mp4', 'checked'); S.trouble.tstRmRefused = true; S.trouble.tstRmUnknown = true; click({ act: 'tst-cancel' }); h = sheet();
+  want('cancel refused', h, '2 files you attached couldn\'t be removed. ' + LINE); none('cancel refused', h, 'We can\'t tell'); S.trouble.tstRmRefused = false; S.trouble.tstRmUnknown = false;
   click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); const gone2 = F().files.slice(); S.trouble.tstRmGone = true; click({ act: 'tst-cancel' }); h = sheet();
   if (F() || S.testing.left || gone2.some((x) => x.st !== 'removed')) throw new Error('testing evidence: Cancel whose re-reads say removed'); S.trouble.tstRmGone = false;
   click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); attach('order-list.mp4', 'checked'); S.trouble.tstRmKept = true; click({ act: 'tst-cancel' }); S.trouble.tstRmKept = false;
@@ -220,10 +233,10 @@ module.exports = () => {
 
   // The switches are in "What can go wrong".
   S.drawer = null; S.modal = 'trouble'; __t.render();
-  want('trouble', html, 'aria-label="An evidence file doesn\'t pass its scan"', 'aria-label="A file you attached is removed elsewhere"', 'aria-label="Remove gets no answer, but the file went"', 'aria-label="Remove gets no answer, and the file is still there"', 'aria-label="Remove gets no answer, and neither does the re-read"', 'aria-label="Podster doesn\'t answer when you submit a report"',
+  want('trouble', html, 'aria-label="An evidence file doesn\'t pass its scan"', 'aria-label="A file you attached is removed elsewhere"', 'aria-label="Remove gets no answer, but the file went"', 'aria-label="Remove gets no answer, and the file is still there"', 'aria-label="Remove gets no answer, and neither does the re-read"', 'aria-label="Podster refuses a Remove"', 'aria-label="Podster doesn\'t answer when you submit a report"',
     'aria-label="You still hold files from a form you closed"', 'aria-label="Another report holds a file you attached"', 'aria-label="Podster counts the files as over the limit"');
   // Testing's switches read off, not undefined.
-  ['An evidence file doesn\'t pass its scan', 'A file you attached is removed elsewhere', 'Remove gets no answer, but the file went', 'Remove gets no answer, and the file is still there', 'Remove gets no answer, and neither does the re-read', 'Podster doesn\'t answer when you submit a report', 'You still hold files from a form you closed', 'Another report holds a file you attached', 'Podster counts the files as over the limit', 'A task changes while you report', 'Marco becomes #18\'s requester', 'A new preview build replaces the tested one', 'More tasks wait on Rosa than Testing shows']
+  ['An evidence file doesn\'t pass its scan', 'A file you attached is removed elsewhere', 'Remove gets no answer, but the file went', 'Remove gets no answer, and the file is still there', 'Remove gets no answer, and neither does the re-read', 'Podster refuses a Remove', 'Podster doesn\'t answer when you submit a report', 'You still hold files from a form you closed', 'Another report holds a file you attached', 'Podster counts the files as over the limit', 'A task changes while you report', 'Marco becomes #18\'s requester', 'A new preview build replaces the tested one', 'More tasks wait on Rosa than Testing shows']
     .forEach((l) => want('trouble default', html, 'aria-checked="false" aria-label="' + l + '"'));
 
   // Leave things as found: Testing off, no added reports, switches off, real timers back.

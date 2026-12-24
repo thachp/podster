@@ -985,6 +985,7 @@ const S = {
     tstReqMoved: false,
     tstRmGone: false,
     tstRmKept: false,
+    tstRmRefused: false,
     tstRmUnknown: false,
     tstScanBad: false,
     tstStale: false,
@@ -3021,6 +3022,7 @@ function overlays() {
       ['tstRmGone', 'Remove gets no answer, but the file went', 'Remove on a file you attached gets no answer, so the form reads the file again. It reads removed, so the row goes. Cancel\'s removals do the same and leave no note.', 'testing', 'Try it in Testing'],
       ['tstRmKept', 'Remove gets no answer, and the file is still there', 'Remove on a file you attached gets no answer. The form reads the file again and finds it there, so it says the file is still there for now and offers Remove again; the lost remove may still land. Cancel says the same about the files it couldn\'t confirm, with the 7-day sentence.', 'testing', 'Try it in Testing'],
       ['tstRmUnknown', 'Remove gets no answer, and neither does the re-read', 'Remove on a file you attached gets no answer, and reading the file again fails too, so the form says it can\'t tell whether the file was removed. Submit stays off until another Remove of that file gets an answer, or the file leaves the list. Cancel says it can\'t tell, with the 7-day sentence.', 'testing', 'Try it in Testing'],
+      ['tstRmRefused', 'Podster refuses a Remove', 'Remove on a file you attached is refused. The file stays listed and the form says nothing changed, with the 7-day sentence. Cancel says the files it couldn\'t remove couldn\'t be removed.', 'testing', 'Try it in Testing'],
       ['tstNoAnswer', 'Podster doesn\'t answer when you submit a report', 'The report may already have been filed. The form says so and offers Try again, which can\'t file it twice. Cancel then leaves the files you attached, because the report may hold them.', 'testing', 'Try it in Testing'],
       ['tstNamedMore', 'More tasks wait on Rosa than Testing shows', 'Rosa, a guest, is a named tester on more untested tasks than Podster lists at once. Her Testing page shows the ones it has and says more are waiting on her than are shown here.', 'testing', 'Try it in Testing'],
       ['irwShort', 'Someone promises the last of the reward money first', 'While you raise a reward on an idea you accept, another acceptance uses what was left in the round. Your accept is refused and nothing changes; the reward shown when it was sent is still set aside.', 'ideas', 'Try it in Ideas'],
@@ -5985,19 +5987,22 @@ function tstAttach(f) {
 /* Remove, like the web's PR 1364: a Remove that gets no answer (a lost answer, a time-out or a 5xx) doesn't claim anything. The form
    reads the file again: removed (or not found) and the row goes; any other state and the file "is still there for now", since the
    lost remove may still land; a failed re-read too and "We can't tell whether it was removed". The demo's three "What can go wrong"
-   switches pick that re-read's answer, the strongest first (can't tell, then still there, then removed). Submit is off while a Remove
+   switches pick that re-read's answer, the strongest first (can't tell, then still there, then removed). A fourth switch has Podster
+   refuse the Remove outright: the web's explainRemove wording (here its general refusal), and Cancel's "couldn't be removed", which
+   wins over the lost answers since Podster answered. Every Remove is off while one is out, as in the web. Submit is off while a Remove
    or its re-read is out, and while any listed file's last Remove ended unknown; another Remove of that file, or the file leaving the
    list, frees it. The web gives up waiting after 9 s; the demo after 1.4 s. */
-const tstRmLost = () => S.trouble.tstRmUnknown ? 'unknown' : S.trouble.tstRmKept ? 'kept' : S.trouble.tstRmGone ? 'gone' : '';
+const tstRmLost = () => S.trouble.tstRmRefused ? 'refused' : S.trouble.tstRmUnknown ? 'unknown' : S.trouble.tstRmKept ? 'kept' : S.trouble.tstRmGone ? 'gone' : '';
 const tstRmHeld = (f) => f.files.some((x) => x.rm === 'removing' || x.rm === 'unknown');
 function tstRemove(f, v) {
-  const x = f.files.find((y) => String(y.id) === v); if (!x || x.st === 'uploading' || x.rm === 'removing' || f.unknown) return;
+  const x = f.files.find((y) => String(y.id) === v); if (!x || x.st === 'uploading' || f.files.some((y) => y.rm === 'removing') || f.unknown) return;
   const lost = tstRmLost(); f.problem = '';
   if (!lost) { f.files.splice(f.files.indexOf(x), 1); x.st = 'removed'; x.rm = ''; return; }
+  if (lost === 'refused') { x.rm = ''; f.problem = 'That didn\'t work, and nothing changed. Try again. ' + TST_FILE_LINE; return; }
   x.rm = 'removing';
   setTimeout(() => {
     if (S.testing.form !== f || x.rm !== 'removing') return;
-    if (lost === 'gone') { const i = f.files.indexOf(x); if (i >= 0) f.files.splice(i, 1); x.st = 'removed'; x.rm = ''; f.problem = ''; }
+    if (lost === 'gone') { const i = f.files.indexOf(x); if (i >= 0) f.files.splice(i, 1); x.st = 'removed'; x.rm = ''; }
     else if (lost === 'kept') { x.rm = ''; f.problem = 'That file is still there for now. Try again. ' + TST_FILE_LINE; }
     else { x.rm = 'unknown'; f.problem = 'We can\'t tell whether it was removed. Try again. ' + TST_FILE_LINE; }
     render();
@@ -6014,7 +6019,8 @@ function tstCancel(f) {
   if (f.unknown) { if (mine.length) X.left = { tid: f.tid, text: 'The files you attached weren\'t removed, because the report may already have been filed with them. ' + TST_FILE_LINE }; X.held[f.tid] = f.sent; X.form = null; return; }
   // Cancel checks each removal the same way as Remove. It closes the form, so its note has no "Try again".
   const lost = tstRmLost(); const n = mine.length;
-  if (n && lost === 'kept') X.left = { tid: f.tid, text: (n === 1 ? 'A file you attached is still there for now.' : n + ' files you attached are still there for now.') + ' ' + TST_FILE_LINE };
+  if (n && lost === 'refused') X.left = { tid: f.tid, text: (n === 1 ? 'A file you attached couldn\'t be removed.' : n + ' files you attached couldn\'t be removed.') + ' ' + TST_FILE_LINE };
+  else if (n && lost === 'kept') X.left = { tid: f.tid, text: (n === 1 ? 'A file you attached is still there for now.' : n + ' files you attached are still there for now.') + ' ' + TST_FILE_LINE };
   else if (n && lost === 'unknown') X.left = { tid: f.tid, text: (n === 1 ? 'We can\'t tell whether a file you attached was removed.' : 'We can\'t tell whether ' + n + ' files you attached were removed.') + ' ' + TST_FILE_LINE };
   else mine.forEach((x) => { x.st = 'removed'; x.rm = ''; });
   X.form = null;
@@ -6034,10 +6040,10 @@ function tstForm(t) {
   const overall = '<div class="field"><span style="font-weight:600;font-size:13.5px">Overall</span>' + seg('Overall', 'tst-overall', null, f.overall, [['pass', 'Pass', anyFail ? 'Can\'t pass while an item failed' : ''], ['fail', 'Fail'], ['blocked', 'Blocked']]) +
     (f.overall === 'blocked' ? '<span class="faint" style="font-size:12.5px">Say what blocked you in the notes.</span>' : '') + '</div>';
   const notes = '<div class="field"><label for="tst-notes" style="font-weight:600;font-size:13.5px">Notes <span class="faint" style="font-weight:400">· Markdown, optional</span></label><textarea class="in mdta" id="tst-notes" rows="3" maxlength="4096" data-input="tst-notes">' + esc(f.notes) + '</textarea></div>';
-  const up = tstUploading(f); const rmHeld = tstRmHeld(f); const full = tstCounted(f.files).length >= 5 || tstBytes(f.files) >= TST_MB100;
+  const up = tstUploading(f); const rmHeld = tstRmHeld(f); const rmOut = f.files.some((x) => x.rm === 'removing'); const full = tstCounted(f.files).length >= 5 || tstBytes(f.files) >= TST_MB100;
   const ev = '<div class="field"><span style="font-weight:600;font-size:13.5px">Evidence <span class="faint" style="font-weight:400">· up to 5 files and 10 links</span></span>' +
-    (f.files.length ? '<ul aria-label="Attached files" style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">' + f.files.map((x) => '<li style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mono" style="font-size:12.5px;word-break:break-all">' + esc(x.n) + ' <span class="faint">· ' + (x.rm === 'removing' ? 'removing\u2026' : tstFileState(x)) + '</span></span>' +
-      (x.st === 'uploading' ? '' : '<button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-file-rm" data-v="' + x.id + '" aria-label="Remove ' + esc(x.n) + '"' + (up || f.unknown || x.rm === 'removing' ? ' disabled' : '') + '>Remove</button>') + '</li>').join('') + '</ul>' : '') +
+    (f.files.length ? '<ul aria-label="Attached files" style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">' + f.files.map((x) => '<li style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mono" style="font-size:12.5px;word-break:break-all">' + esc(x.n) + ' <span class="faint">· ' + tstFileState(x) + '</span></span>' +
+      (x.st === 'uploading' ? '' : '<button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-file-rm" data-v="' + x.id + '" aria-label="Remove ' + esc(x.n) + '"' + (up || f.unknown || rmOut ? ' disabled' : '') + '>Remove</button>') + '</li>').join('') + '</ul>' : '') +
     (up ? '<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span role="status" class="mono" style="font-size:12.5px;word-break:break-all">' + esc(up.n) + ': Sending\u2026</span><button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-file-abort" data-v="' + up.id + '">Cancel upload</button></span>' : '') +
     (f.links.length ? '<span style="display:flex;flex-direction:column;gap:2px">' + f.links.map((l) => '<span class="mono faint" style="font-size:12.5px">' + esc(l) + '</span>').join('') + '</span>' : '') +
     '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn ghost" data-act="tst-file"' + (full || up || f.unknown ? ' disabled' : '') + '>Attach a file</button><input class="in mono" style="flex:1;min-width:180px;height:32px" data-input="tst-link" value="' + esc(f.link) + '" placeholder="https:// a link, shown as text" aria-label="Add a link"><button type="button" class="btn ghost" data-act="tst-link-add"' + (f.links.length >= 10 ? ' disabled' : '') + '>Add link</button></span>' +
@@ -6049,7 +6055,7 @@ function tstForm(t) {
     '<span class="muted" style="font-size:13px">Reporting as ' + TST_PEOPLE[w][1] + (TST_PEOPLE[w][1] === t.who ? ', the assignee. Your report says “by the assignee”.' : '.') + ' A test report isn\'t an approval: it doesn\'t move the task, approve, merge or release anything.</span>' +
     stale + ver + crit + method + overall + notes + ev +
     (f.unknown ? '<div class="confirm" role="status"><span class="muted">We can\'t tell whether this saved. Try again: if it did, you\'ll get that answer and it won\'t happen twice.</span><button class="btn ghost" style="align-self:flex-start" data-act="tst-retry">Try again</button></div>' : '') +
-    '<div style="display:flex;gap:8px"><button class="btn primary" data-act="tst-submit"' + (up ? ' disabled' : rmHeld ? ' disabled title="' + (f.files.some((x) => x.rm === 'removing') ? 'Wait for Remove to get an answer' : 'Remove that file again first') + '"' : '') + '>' + (up ? 'Uploading\u2026' : 'Submit report') + '</button><button class="btn ghost" data-act="tst-cancel"' + (up ? ' disabled title="Wait for the upload, or cancel it"' : '') + '>Cancel</button></div></div>';
+    '<div style="display:flex;gap:8px"><button class="btn primary" data-act="tst-submit"' + (up || rmHeld ? ' disabled' : '') + '>' + (up ? 'Uploading\u2026' : 'Submit report') + '</button><button class="btn ghost" data-act="tst-cancel"' + (up ? ' disabled title="Wait for the upload, or cancel it"' : '') + '>Cancel</button></div></div>';
 }
 function testingSection(t) {
   const X = S.testing; if (!X.ever) return '';

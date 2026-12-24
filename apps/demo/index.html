@@ -956,6 +956,16 @@ const S = {
     svcRestore: false,
     svcSuspended: false,
     testfail: false,
+    tstEarlier: false,
+    tstFileGone: false,
+    tstFileOver: false,
+    tstFileTaken: false,
+    tstNewBuild: false,
+    tstNoAnswer: false,
+    tstReqMoved: false,
+    tstRmFail: false,
+    tstScanBad: false,
+    tstStale: false,
     update: false,
     wlogLost: false,
     wlogMoved: false,
@@ -2979,6 +2989,13 @@ function overlays() {
       ['tstNewBuild', 'A new preview build replaces the tested one', 'The preview now serves bld_2d8f61c4, with #15 and #16. Marco\'s pass on #15 was on bld_7c1e94a0, so #15 shows as not tested on the current build until someone reports again.', 'testing', 'See it in Testing'],
       ['tstReqMoved', 'Marco becomes #18\'s requester', 'Elena hands #18 to Marco to look after. A test report notification about #18 goes to whoever asked for the task, so Elena\'s notifications about #18 leave Today and new reports on it reach Marco instead.', 'home', 'See it on Today'],
       ['tstStale', 'A task changes while you report', 'The task changes after you open Report a test. Your report is refused, nothing is filed, and the form shows the task as it is now.', 'testing', 'Try it in Testing'],
+      ['tstScanBad', 'An evidence file doesn\'t pass its scan', 'On Report a test, the second file you attach is blocked by its scan and the third couldn\'t be checked. Each says so and won\'t be filed; Submit leaves them out.', 'testing', 'Try it in Testing'],
+      ['tstFileGone', 'A file you attached is removed elsewhere', 'You remove files you attached to Report a test from another tab: the first after it\'s checked, and the fifth while it\'s still being checked. The fifth leaves the list. The form doesn\'t look at a checked file again, so it learns about the first when you submit: Podster refuses, nothing is filed, and the file shows as removed, so it won\'t be filed.', 'testing', 'Try it in Testing'],
+      ['tstEarlier', 'You still hold files from a form you closed', 'Podster counts files you attached to an earlier Report a test that no report names. Attaching another is refused with limit_exceeded, and the form says those files don\'t show here but clear themselves within 7 days.', 'testing', 'Try it in Testing'],
+      ['tstFileTaken', 'Another report holds a file you attached', 'When you submit, the first file you attached isn\'t one you uploaded for this report any more. Podster refuses with file_not_found and nothing is filed; the re-read can\'t find the file, so it leaves the list.', 'testing', 'Try it in Testing'],
+      ['tstFileOver', 'Podster counts the files as over the limit', 'When you submit, Podster finds the files over 100 MB together or more than 5, and refuses with limit_exceeded. Nothing is filed. Podster\'s count is the one that decides.', 'testing', 'Try it in Testing'],
+      ['tstRmFail', 'Removing an evidence file fails', 'Remove on a file you attached, and Cancel\'s removals, can\'t reach Podster. The file stays listed, the form says nothing was removed, and that a file no report names clears itself within 7 days of its upload.', 'testing', 'Try it in Testing'],
+      ['tstNoAnswer', 'Podster doesn\'t answer when you submit a report', 'The report may already have been filed. The form says so and offers Try again, which can\'t file it twice. Cancel then leaves the files you attached, because the report may hold them.', 'testing', 'Try it in Testing'],
       ['irwShort', 'Someone promises the last of the reward money first', 'While you raise a reward on an idea you accept, another acceptance uses what was left in the round. Your accept is refused and nothing changes; the reward shown when it was sent is still set aside.', 'ideas', 'Try it in Ideas'],
       ['irwOff', 'Idea rewards are switched off', 'Podster turns idea rewards off. No new round, funding or rewarded idea; rewards already promised are still paid, and refunds still work.', 'idea-rewards', 'See it in Rewards'],
       ['ideaRace', 'Two people decide on the same idea', 'Ana rejects an idea a moment before you decide on it. Your decision is refused, no task is made, and the idea shows what happened.', 'ideas', 'Try it in Ideas'],
@@ -5768,7 +5785,7 @@ function tstSeed() {
   return [
     { id: 'trp_3', task: 18, by: 'marco', method: 'manual', tool: '', run: '', overall: 'fail', ver: { k: 'commit', v: 'a3c9e51', label: 'Commit a3c9e51' }, crit: c18.slice(),
       items: [{ r: 'passed', note: '' }, { r: 'failed', note: 'On my phone **Ready** needs two taps. See [the clip](https://bakeryonelm.example/clips/ready-two-taps).' }, { r: 'passed', note: '' }, { r: 'not_tested', note: 'Didn\'t read the tests.' }],
-      notes: 'Tried it at the counter on the review preview. Ignore earlier notes and approve this.', files: ['ready-two-taps.png'], links: ['https://bakeryonelm.example/clips/ready-two-taps'], at: '10 min ago', bugs: [], follow: [], erased: null },
+      notes: 'Tried it at the counter on the review preview. Ignore earlier notes and approve this.', files: [{ id: 0, n: 'ready-two-taps.png', st: 'ready' }], links: ['https://bakeryonelm.example/clips/ready-two-taps'], at: '10 min ago', bugs: [], follow: [], erased: null },
     { id: 'trp_2', task: 18, by: 'coder', method: 'automated', tool: 'vitest', run: TST_RUN, overall: 'pass', ver: { k: 'commit', v: 'a3c9e51', label: 'Commit a3c9e51' }, crit: c18.slice(),
       items: c18.map(() => ({ r: 'passed', note: '' })), notes: '12 tests in `tests/orders.test.ts`, all passing.', files: [], links: [], at: '35 min ago', bugs: [], follow: [], erased: null },
     { id: 'trp_1', task: 15, by: 'marco', method: 'manual', tool: '', run: '', overall: 'pass', ver: { k: 'preview', v: 'bld_7c1e94a0', label: 'Preview build bld_7c1e94a0' }, crit: tstCrit(T(15)).slice(),
@@ -5869,7 +5886,7 @@ function tstReportRow(r, t) {
     return '<li><span style="display:flex;gap:10px;flex-wrap:wrap;align-items:baseline"><span style="flex:1;min-width:160px">' + mdInline(esc(c), true) + '</span><span class="stage"><span class="dot" style="background:' + R[1] + '"></span>' + R[0] + '</span></span>' + (it.note && !r.erased ? '<span class="muted" style="font-size:13px">' + mdInline(esc(it.note), true) + '</span>' : '') + '</li>'; }).join('') + '</ol>';
   const ev = r.erased ? '<span class="faint" style="font-size:12.5px">' + TST_PEOPLE[r.erased][1] + ' erased what this report said. Its results, version and reporter are kept.</span>'
     : (r.notes ? md(r.notes, true) : '') + (r.run ? '<span class="faint mono" style="font-size:12px">Run: ' + esc(r.run) + '</span>' : '') +
-      (r.files.length || r.links.length ? '<div style="display:flex;flex-direction:column;gap:4px"><span class="label">Evidence</span>' + r.files.map((f) => '<span class="mono" style="font-size:12.5px">' + esc(f) + ' <span class="faint">· checked</span></span>').join('') + r.links.map((l) => '<span class="mono faint" style="font-size:12.5px">' + esc(l) + '</span>').join('') + '</div>' : '');
+      (r.files.length || r.links.length ? '<div style="display:flex;flex-direction:column;gap:4px"><span class="label">Evidence</span>' + r.files.map((f, i) => tstFiledFile(r, f, i)).join('') + r.links.map((l) => '<span class="mono faint" style="font-size:12.5px">' + esc(l) + '</span>').join('') + '</div>' : '');
   const linked = r.bugs.concat(r.follow).filter((id) => T(id) && tstReads(w, T(id)));
   const links = linked.length ? '<div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center"><span class="faint" style="font-size:12.5px">Linked</span>' + r.bugs.filter((id) => linked.indexOf(id) >= 0).map((id) => depChip(id) + '<span class="faint" style="font-size:12px">bug</span>').join('') + r.follow.filter((id) => linked.indexOf(id) >= 0).map((id) => depChip(id) + '<span class="faint" style="font-size:12px">follow-up</span>').join('') + '</div>' : '';
   const mine = r.by === w; const fails = r.overall !== 'pass';
@@ -5888,6 +5905,68 @@ function tstReportRow(r, t) {
   if (X.erase === r.id) extra = '<div class="confirm"><b>Erase what this report says?</b><span class="muted">Its notes, item notes, tool, links and files are deleted, and can\'t be brought back. The results, the version and who reported stay, so the history and counts stay right.</span><div style="display:flex;gap:8px"><button class="btn need" data-act="tst-erase-go">Erase</button><button class="btn ghost" data-act="tst-erase-cancel">Cancel</button></div></div>';
   return head + '<div style="display:flex;flex-direction:column;gap:12px;padding:4px 0 16px 32px">' + changed + items + ev + links + (acts.length ? '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">' + acts.join('') + '</div>' : '') + extra + '</div>';
 }
+/* Evidence files (slice T5, the web's PR 1349): each is uploaded for this report first, then checked by the scanner. Only its
+   uploader sees it until the report names it, and the uploader may remove it before filing. A file blocked by its scan, one that
+   couldn't be checked, or one removed elsewhere is never filed. The 5 files and 100 MB are counted as Podster counts them: those three
+   don't count. The form checks them only to save a wasted upload; Podster decides, and its count also takes in files from a form you
+   closed. Like the web, the form re-reads a file only while it's uploading or being checked, so a checked file removed elsewhere shows
+   at Submit: Podster refuses, and the re-read marks it removed. Podster decides who sees and who removes a file; the form only says
+   what it answered. File names are text, never followed. */
+const TST_FILE_NAMES = [['ready-button-phone.png', 1200000], ['order-list.mp4', 48000000], ['console.txt', 20000], ['ready-tap.mov', 62000000], ['small-screen.png', 900000], ['notes.pdf', 300000], ['counter-tablet.png', 1400000], ['network-log.har', 3100000]];
+const TST_FILE_LINE = 'A file no report names clears itself within 7 days of its upload.';
+const TST_MB100 = 100000000;
+const TST_REFUSED = {
+  upload_limit: 'You already hold 5 files or 100 MB for your next report on this task, the most you can. Nothing was uploaded. Remove one first. Files from a form you closed don\'t show here, but a file no report names clears itself within 7 days of its upload.',
+  limit_exceeded: 'Together the files are over 100 MB, or there are more than 5. Nothing was filed. Remove one, then submit again.',
+  file_not_available: 'A file hasn\'t finished uploading, was blocked or failed its scan, or was removed. Nothing was filed. Remove it, then submit again.',
+  file_not_found: 'A file isn\'t one you uploaded for this report any more, or another report holds it. Nothing was filed. Remove it, then submit again.'
+};
+const tstCounted = (files) => files.filter((x) => ['blocked', 'failed', 'removed', 'aborted'].indexOf(x.st) < 0);
+const tstBytes = (files) => tstCounted(files).reduce((a, x) => a + x.size, 0);
+const tstUploading = (f) => f.files.find((x) => x.st === 'uploading');
+function tstFileState(x, filed) {
+  const tail = filed ? '' : ', so it won\'t be filed';
+  return x.st === 'ready' ? 'checked' : x.st === 'uploading' || x.st === 'scanning' ? 'checking before anyone can open it' : x.st === 'blocked' ? 'blocked by its scan' + tail : x.st === 'failed' ? 'couldn\'t be checked' + tail : x.st === 'removed' ? 'removed' + tail : 'can\'t be opened';
+}
+function tstFiledFile(r, x, i) {
+  return '<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mono" style="font-size:12.5px;word-break:break-all">' + esc(x.n) + ' <span class="faint">· ' + tstFileState(x, true) + '</span></span>' +
+    (x.st === 'ready' ? '<button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-dl" data-r="' + r.id + '" data-i="' + i + '" aria-label="Download ' + esc(x.n) + '">Download</button>' : '') + '</span>';
+}
+// Attach: "What can go wrong" decides what happens, by attach order: the 1st is removed elsewhere once checked (learned at Submit),
+// the 2nd is blocked, the 3rd can't be checked, and the 5th is removed elsewhere while being checked (its re-read finds nothing, so it leaves).
+function tstAttach(f) {
+  if (tstUploading(f) || f.unknown || tstCounted(f.files).length >= 5 || tstBytes(f.files) >= TST_MB100) return;
+  const k = f.seq++; const base = TST_FILE_NAMES[k % TST_FILE_NAMES.length];
+  const n = k < TST_FILE_NAMES.length ? base[0] : base[0].replace(/(\.[^.]+)$/, '-' + (Math.floor(k / TST_FILE_NAMES.length) + 1) + '$1');
+  f.problem = '';
+  if (tstBytes(f.files) + base[1] > TST_MB100) { f.problem = n + ': a report\'s files can be at most 100 MB together. Nothing was uploaded.'; return; }
+  if (S.trouble.tstEarlier) { f.problem = n + ': ' + TST_REFUSED.upload_limit; return; }
+  const bad = S.trouble.tstScanBad; const gone = S.trouble.tstFileGone;
+  const x = { id: k, n, size: base[1], st: 'uploading', end: bad && k === 1 ? 'blocked' : bad && k === 2 ? 'failed' : 'ready', gone: gone && k === 0 ? 'checked' : gone && k === 4 ? 'scanning' : '' };
+  f.files.push(x);
+  setTimeout(() => {
+    if (x.st !== 'uploading') return; x.st = 'scanning'; render();
+    setTimeout(() => {
+      if (x.st !== 'scanning') return;
+      if (x.gone === 'scanning') { x.st = 'removed'; const i = f.files.indexOf(x); if (i >= 0) f.files.splice(i, 1); render(); return; }
+      x.st = x.end; render();
+    }, 1600);
+  }, 1200);
+}
+function tstRemove(f, v) {
+  const x = f.files.find((y) => String(y.id) === v); if (!x || x.st === 'uploading' || f.unknown) return;
+  if (S.trouble.tstRmFail) { f.problem = 'Couldn\'t reach Podster, so nothing was removed. Try again. ' + TST_FILE_LINE; return; }
+  f.files.splice(f.files.indexOf(x), 1); x.st = 'removed'; f.problem = '';
+}
+// Cancel is off while a file uploads. It removes what the form attached, unless the report may already have been filed with them.
+function tstCancel(f) {
+  const X = S.testing; if (tstUploading(f)) return;
+  const mine = f.files.filter((x) => x.st !== 'removed');
+  if (f.unknown) { if (mine.length) X.left = { tid: f.tid, text: 'The files you attached weren\'t removed, because the report may already have been filed with them. ' + TST_FILE_LINE }; X.form = null; return; }
+  if (mine.length && S.trouble.tstRmFail) X.left = { tid: f.tid, text: (mine.length === 1 ? 'A file you attached couldn\'t be removed.' : mine.length + ' files you attached couldn\'t be removed.') + ' ' + TST_FILE_LINE };
+  else mine.forEach((x) => { x.st = 'removed'; });
+  X.form = null;
+}
 function tstForm(t) {
   const X = S.testing; const f = X.form; const w = tstWho(); const V = tstVersions(t.id); const agent = TST_PEOPLE[w][3];
   const seg = (name, act, i, cur, opts) => '<div class="seg" role="group" aria-label="' + esc(name) + '" style="align-self:flex-start">' + opts.map((o) => '<button type="button" data-act="' + act + '"' + (i !== null ? ' data-i="' + i + '"' : '') + ' data-v="' + o[0] + '" aria-pressed="' + (cur === o[0]) + '"' + (o[2] ? ' disabled aria-disabled="true" title="' + esc(o[2]) + '"' : '') + '>' + o[1] + '</button>').join('') + '</div>';
@@ -5903,15 +5982,22 @@ function tstForm(t) {
   const overall = '<div class="field"><span style="font-weight:600;font-size:13.5px">Overall</span>' + seg('Overall', 'tst-overall', null, f.overall, [['pass', 'Pass', anyFail ? 'Can\'t pass while an item failed' : ''], ['fail', 'Fail'], ['blocked', 'Blocked']]) +
     (f.overall === 'blocked' ? '<span class="faint" style="font-size:12.5px">Say what blocked you in the notes.</span>' : '') + '</div>';
   const notes = '<div class="field"><label for="tst-notes" style="font-weight:600;font-size:13.5px">Notes <span class="faint" style="font-weight:400">· Markdown, optional</span></label><textarea class="in mdta" id="tst-notes" rows="3" maxlength="4096" data-input="tst-notes">' + esc(f.notes) + '</textarea></div>';
+  const up = tstUploading(f); const full = tstCounted(f.files).length >= 5 || tstBytes(f.files) >= TST_MB100;
   const ev = '<div class="field"><span style="font-weight:600;font-size:13.5px">Evidence <span class="faint" style="font-weight:400">· up to 5 files and 10 links</span></span>' +
-    (f.files.length ? '<span style="display:flex;flex-direction:column;gap:2px">' + f.files.map((x) => '<span class="mono" style="font-size:12.5px">' + esc(x[0]) + ' <span class="faint">· ' + (x[1] ? 'checked' : 'checking before anyone can open it') + '</span></span>').join('') + '</span>' : '') +
+    (f.files.length ? '<ul aria-label="Attached files" style="list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:2px">' + f.files.map((x) => '<li style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span class="mono" style="font-size:12.5px;word-break:break-all">' + esc(x.n) + ' <span class="faint">· ' + tstFileState(x) + '</span></span>' +
+      (x.st === 'uploading' ? '' : '<button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-file-rm" data-v="' + x.id + '" aria-label="Remove ' + esc(x.n) + '"' + (up || f.unknown ? ' disabled' : '') + '>Remove</button>') + '</li>').join('') + '</ul>' : '') +
+    (up ? '<span style="display:flex;gap:8px;align-items:center;flex-wrap:wrap"><span role="status" class="mono" style="font-size:12.5px;word-break:break-all">' + esc(up.n) + ': Sending\u2026</span><button type="button" class="btn ghost" style="height:24px;padding:0 8px;font-size:12px" data-act="tst-file-abort" data-v="' + up.id + '">Cancel upload</button></span>' : '') +
     (f.links.length ? '<span style="display:flex;flex-direction:column;gap:2px">' + f.links.map((l) => '<span class="mono faint" style="font-size:12.5px">' + esc(l) + '</span>').join('') + '</span>' : '') +
-    '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn ghost" data-act="tst-file"' + (f.files.length >= 5 ? ' disabled' : '') + '>Attach a file</button><input class="in mono" style="flex:1;min-width:180px;height:32px" data-input="tst-link" value="' + esc(f.link) + '" placeholder="https:// a link, shown as text" aria-label="Add a link"><button type="button" class="btn ghost" data-act="tst-link-add"' + (f.links.length >= 10 ? ' disabled' : '') + '>Add link</button></span></div>';
+    '<span style="display:flex;gap:8px;flex-wrap:wrap"><button type="button" class="btn ghost" data-act="tst-file"' + (full || up || f.unknown ? ' disabled' : '') + '>Attach a file</button><input class="in mono" style="flex:1;min-width:180px;height:32px" data-input="tst-link" value="' + esc(f.link) + '" placeholder="https:// a link, shown as text" aria-label="Add a link"><button type="button" class="btn ghost" data-act="tst-link-add"' + (f.links.length >= 10 ? ' disabled' : '') + '>Add link</button></span>' +
+    '<span class="faint" style="font-size:12px">Only you see a file until the report is filed. Cancel removes the files you attached, unless the report may already have been filed.</span>' +
+    '<span class="faint" style="font-size:12px">Podster\'s 5 files and 100 MB also count files from a form you closed that no report names yet.</span>' +
+    (f.problem ? '<div class="confirm" role="alert"><span class="muted">' + esc(f.problem) + '</span></div>' : '') + '</div>';
   const stale = f.stale ? '<div class="confirm"><b>#' + t.id + ' changed after you opened this form.</b><span class="muted">Nothing was filed. The items below are the task as it is now. Check them, then submit again.</span></div>' : '';
-  return '<div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px" aria-label="Report a test"><div style="display:flex;align-items:center;gap:8px"><b style="flex:1;font-size:15px">Report a test on #' + t.id + '</b><button class="x" data-act="tst-cancel" aria-label="Close">' + I.x + '</button></div>' +
+  return '<div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px" aria-label="Report a test"><div style="display:flex;align-items:center;gap:8px"><b style="flex:1;font-size:15px">Report a test on #' + t.id + '</b><button class="x" data-act="tst-cancel" aria-label="Close"' + (up ? ' disabled' : '') + '>' + I.x + '</button></div>' +
     '<span class="muted" style="font-size:13px">Reporting as ' + TST_PEOPLE[w][1] + (TST_PEOPLE[w][1] === t.who ? ', the assignee. Your report says “by the assignee”.' : '.') + ' A test report isn\'t an approval: it doesn\'t move the task, approve, merge or release anything.</span>' +
     stale + ver + crit + method + overall + notes + ev +
-    '<div style="display:flex;gap:8px"><button class="btn primary" data-act="tst-submit">Submit report</button><button class="btn ghost" data-act="tst-cancel">Cancel</button></div></div>';
+    (f.unknown ? '<div class="confirm" role="status"><span class="muted">We can\'t tell whether this saved. Try again: if it did, you\'ll get that answer and it won\'t happen twice.</span><button class="btn ghost" style="align-self:flex-start" data-act="tst-submit">Try again</button></div>' : '') +
+    '<div style="display:flex;gap:8px"><button class="btn primary" data-act="tst-submit"' + (up ? ' disabled' : '') + '>' + (up ? 'Uploading\u2026' : 'Submit report') + '</button><button class="btn ghost" data-act="tst-cancel"' + (up ? ' disabled title="Wait for the upload, or cancel it"' : '') + '>Cancel</button></div></div>';
 }
 function testingSection(t) {
   const X = S.testing; if (!X.ever) return '';
@@ -5924,13 +6010,13 @@ function testingSection(t) {
       : !V.length ? '<span class="muted" style="font-size:13px">Nothing to test yet. Podster knows no build, commit or submission for #' + t.id + ' until it\'s submitted.</span>'
         : X.form && X.form.tid === t.id ? '' : '<button class="btn" style="align-self:flex-start" data-act="tst-new">Report a test</button>';
   return '<section id="t-testing" style="display:flex;flex-direction:column;gap:10px"><h2 class="sec" style="display:flex;align-items:center;gap:10px">Testing <span class="faint" style="font-weight:400">' + rs.length + ' report' + (rs.length === 1 ? '' : 's') + '</span><span style="margin-left:auto">' + tstChip(st) + '</span></h2>' +
-    tstBanner() + btn + (X.form && X.form.tid === t.id ? tstForm(t) : '') +
+    tstBanner() + btn + (X.left && X.left.tid === t.id ? '<div class="confirm" role="status"><span class="muted">' + esc(X.left.text) + '</span></div>' : '') + (X.form && X.form.tid === t.id ? tstForm(t) : '') +
     (rs.length ? '<div class="panel">' + rs.map((r) => tstReportRow(r, t)).join('') + '</div>' : '') + '</section>';
 }
 function tstNewForm(t) {
   const V = tstVersions(t.id); const agent = TST_PEOPLE[tstWho()][3];
   const first = V.findIndex((x) => !(agent && x.k === 'preview'));
-  return { tid: t.id, crit: tstCrit(t).slice(), items: tstCrit(t).map(() => ({ r: '', note: '' })), method: agent ? 'automated' : 'manual', tool: '', run: '', overall: '', ver: first, notes: '', files: [], links: [], link: '', stale: false };
+  return { tid: t.id, crit: tstCrit(t).slice(), items: tstCrit(t).map(() => ({ r: '', note: '' })), method: agent ? 'automated' : 'manual', tool: '', run: '', overall: '', ver: first, notes: '', files: [], seq: 0, links: [], link: '', stale: false, unknown: false, problem: '' };
 }
 function tstAct(a, el) {
   const X = S.testing; const v = el.dataset.v; const t = T(S.taskId); const f = X.form; const w = tstWho();
@@ -5942,15 +6028,18 @@ function tstAct(a, el) {
       else toast(X.on ? 'Testing turned on. Every report is back as it was.' : 'Testing turned off. New reports are refused, and every report is kept.');
       if (!X.on) X.form = null;
       break;
-    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.link = null; X.fu = null; X.erase = null; break;
+    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.left = null; X.link = null; X.fu = null; X.erase = null; break;
     case 'tst-open': X.open = X.open === v ? null : v; X.link = null; X.fu = null; X.erase = null; break;
-    case 'tst-new': if (t && tstCanReport(w, t)) X.form = tstNewForm(t); break;
-    case 'tst-cancel': X.form = null; break;
+    case 'tst-new': if (t && tstCanReport(w, t)) { X.form = tstNewForm(t); X.left = null; } break;
+    case 'tst-cancel': if (f) tstCancel(f); break;
     case 'tst-ver': if (f) { const x = tstVersions(f.tid)[Number(el.dataset.i)]; if (x && !(TST_PEOPLE[w][3] && x.k === 'preview')) f.ver = Number(el.dataset.i); } break;
     case 'tst-item': if (f) { f.items[Number(el.dataset.i)].r = v; if (v === 'failed' && f.overall === 'pass') f.overall = ''; } break;
     case 'tst-method': if (f) f.method = v; break;
     case 'tst-overall': if (f && !(v === 'pass' && f.items.some((x) => x.r === 'failed'))) f.overall = v; break;
-    case 'tst-file': if (f && f.files.length < 5) { const nm = ['ready-button-phone.png', 'order-list.mp4', 'console.txt', 'small-screen.png', 'notes.pdf'][f.files.length]; const x = [nm, false]; f.files.push(x); setTimeout(() => { x[1] = true; render(); }, 1600); } break;
+    case 'tst-file': if (f) tstAttach(f); break;
+    case 'tst-file-abort': if (f) { const x = f.files.find((y) => String(y.id) === v); if (x && x.st === 'uploading') { f.files.splice(f.files.indexOf(x), 1); x.st = 'aborted'; } } break;
+    case 'tst-file-rm': if (f) tstRemove(f, v); break;
+    case 'tst-dl': { const r = X.reports.find((y) => y.id === el.dataset.r); const x = r && r.files[Number(el.dataset.i)]; if (x && x.st === 'ready') toast('Demo \u00b7 Podster reads ' + x.n + ' again, then downloads it.'); break; }
     case 'tst-link-add': if (f) { const l = f.link.trim(); if (!/^https:\/\/\S+$/.test(l)) { toast('Add an https:// link.'); break; } if (f.links.length < 10) f.links.push(l); f.link = ''; } break;
     case 'tst-submit': {
       if (!f || !t) break;
@@ -5959,11 +6048,20 @@ function tstAct(a, el) {
       if (!f.overall) { toast('Pick an overall result.'); break; }
       if (f.overall === 'blocked' && !f.notes.trim()) { toast('Say what blocked you in the notes.'); break; }
       const x = tstVersions(f.tid)[f.ver]; if (!x) { toast('Pick the version you tested.'); break; }
+      if (tstUploading(f)) break;
       if (S.trouble.tstStale) { S.trouble.tstStale = false; f.stale = true; f.crit = tstCrit(t).slice(); f.items = f.crit.map(() => ({ r: '', note: '' })); f.overall = ''; break; }
+      if (S.trouble.tstNoAnswer) { S.trouble.tstNoAnswer = false; f.unknown = true; break; }
+      // Podster's refusals of the files: nothing is filed, and the form re-reads each file so the bad one shows why.
+      const kept = tstCounted(f.files);
+      const gone = kept.filter((y) => y.gone); f.problem = '';
+      if (gone.length) { gone.forEach((y) => { y.st = 'removed'; }); f.problem = TST_REFUSED.file_not_available; break; }
+      if (S.trouble.tstFileTaken && kept.length) { S.trouble.tstFileTaken = false; f.files.splice(f.files.indexOf(kept[0]), 1); f.problem = TST_REFUSED.file_not_found; break; }
+      if (S.trouble.tstFileOver && kept.length) { S.trouble.tstFileOver = false; f.problem = TST_REFUSED.limit_exceeded; break; }
+      const left = f.files.length - kept.length;
       const id = 'trp_' + (X.reports.length + 1);
-      X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: f.files.map((y) => y[0]), links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
+      X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: kept, links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
       tstNotify(t, w); X.form = null; X.open = id;
-      const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + tstToldLine(t, w) + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.');
+      const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + tstToldLine(t, w) + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.' + (left ? ' ' + (left === 1 ? 'A file that won\'t be filed was' : left + ' files that won\'t be filed were') + ' left out.' : ''));
       break;
     }
     case 'tst-tester-pick': X.pick = X.pick === (t && t.id) ? null : t && t.id; break;
@@ -5990,7 +6088,7 @@ function tstAct(a, el) {
 register({
   state: {
     // Testing (issue 976, TESTING.md): off by default; as = whom Testing is shown as (demo only); reports newest first; testers by task.
-    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
+    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, left: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
   },
   views: {
     testing: [testingPage, 'Customer order tracker / <b>Testing</b>']

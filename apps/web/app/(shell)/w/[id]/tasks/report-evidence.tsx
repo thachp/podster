@@ -40,6 +40,7 @@ type Props = {
   /** Changes the form's files from what they are when the change lands, since uploads and scans answer later. */
   update: (change: (files: EvidenceFile[]) => EvidenceFile[]) => void;
   onBusy: (busy: boolean) => void;
+  /** Remove and Attach a file are off: a send is out, or the report may already have been filed with these files. */
   disabled: boolean;
 };
 

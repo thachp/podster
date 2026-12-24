@@ -4,6 +4,7 @@ import type { SheetApi } from "@/components/sheet/target-sheet";
 
 const state = vi.hoisted(() => ({
   sent: [] as { path: string; body: unknown }[],
+  keys: [] as (string | undefined)[],
   answers: [] as (() => Promise<unknown>)[],
   reads: {} as Record<string, unknown>,
   uploads: [] as { name: string; options: { reportTaskId?: string; taskId?: string } }[],
@@ -16,8 +17,9 @@ vi.mock("@/lib/gateway/client", () => ({
     if (path.includes("/test-reports")) return state.list;
     return state.reads[path] ?? { ok: false, status: 404, code: "file_not_found" };
   },
-  clientCommand: async (path: string, body: unknown) => {
+  clientCommand: async (path: string, body: unknown, init: { idempotencyKey?: string } = {}) => {
     state.sent.push({ path, body });
+    state.keys.push(init.idempotencyKey);
     const next = state.answers.shift();
     return next ? next() : { ok: true, data: { id: "trp_new" } };
   },
@@ -78,6 +80,7 @@ const submit = async (form: HTMLElement) => {
 beforeEach(() => {
   document.body.innerHTML = "";
   state.sent.length = 0;
+  state.keys.length = 0;
   state.answers.length = 0;
   state.reads = {};
   state.uploads.length = 0;
@@ -168,6 +171,111 @@ describe("a test report's evidence files (testing slice T5)", () => {
       fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
     });
     expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {} }]);
+  });
+
+  it.each([
+    [409, "version_conflict"],
+    [429, "report_limit"],
+    [409, "limit_exceeded"],
+  ])("removes them on Cancel after a %i %s, a definite refusal", async (status, code) => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status, code }));
+    await submit(form);
+    await act(async () => undefined);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([{ path: "/api/v1/workspaces/ws_1/files/obj_1/remove", body: {} }]);
+    expect(screen.getByRole("region", { name: /Testing/ })).not.toHaveTextContent("may already have been filed with them");
+  });
+
+  it.each([
+    ["a 503", () => ({ ok: false, status: 503, code: "unavailable" })],
+    ["a network error", () => ({ ok: false, status: 0, code: "network_error" })],
+    ["an idempotency_mismatch", () => ({ ok: false, status: 422, code: "idempotency_mismatch" })],
+  ])("keeps the files on Cancel after %s, since the report may hold them", async (_name, answer) => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => answer());
+    await submit(form);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([]);
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("The files you attached weren't removed, because the report may already have been filed with them.");
+  });
+
+  it("keeps the files on Cancel when the send got no answer at all", async () => {
+    const a = await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    a.run.mockImplementationOnce(async () => null);
+    await submit(form);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([]);
+  });
+
+  it("turns Remove and Attach a file off while the report is out and while its outcome is unknown", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    let answer: (value: unknown) => void = () => undefined;
+    state.answers.push(() => new Promise((resolve) => (answer = resolve)));
+    await submit(form);
+    expect(within(form).getByRole("button", { name: "Remove one.png" })).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeDisabled();
+    await act(async () => answer({ ok: false, status: 503, code: "unavailable" }));
+    expect(within(form).getByRole("button", { name: "Remove one.png" })).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeDisabled();
+    // Nothing is removed even if clicked: the API would let an owner or admin remove a file the filed report holds.
+    state.sent.length = 0;
+    fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
+    expect(state.sent).toEqual([]);
+  });
+
+  it.each([
+    [429, "rate_limited"],
+    [401, "unauthorized"],
+    [403, "not_allowed"],
+    [404, "not_found"],
+  ])("stays held when Try again after an unknown outcome gets a %i %s: Remove, Attach and Cancel keep the files", async (status, code) => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: false, status, code }), async () => ({ ok: false, status, code }));
+    await submit(form);
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+    expect(within(form).getByRole("button", { name: "Remove one.png" })).toBeDisabled();
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeDisabled();
+    await submit(form);
+    expect(state.keys).toHaveLength(3);
+    expect(new Set(state.keys).size).toBe(1);
+    state.sent.length = 0;
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    });
+    expect(state.sent).toEqual([]);
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("The files you attached weren't removed, because the report may already have been filed with them.");
+  });
+
+  it("turns Remove and Attach a file on again after a definite refusal", async () => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status: 409, code: "version_conflict" }));
+    await submit(form);
+    expect(within(form).getByRole("button", { name: "Remove one.png" })).toBeEnabled();
+    expect(within(form).getByRole("button", { name: "Attach a file" })).toBeEnabled();
   });
 
   it("says plainly when Cancel couldn't remove a file, and that it clears itself", async () => {

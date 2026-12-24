@@ -31,7 +31,16 @@ module.exports = () => {
   // Testing on, the form open on #18.
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash(); click({ act: 'tst-toggle' }); if (!S.testing.on) throw new Error('testing evidence: not on');
   const seeded = S.testing.reports.map((r) => r.id);
-  open(18);
+
+  // Report a test opens its form on the full #task page too, when the page was opened with no task chosen and shows #18
+  // (it used to look for S.taskId, which was unset, and did nothing), and from the page the sheet expands to.
+  S.drawer = null; S.taskId = undefined; location.hash = '#task'; __t.fromHash();
+  want('task page', html, 'data-act="tst-new"'); click({ act: 'tst-new' });
+  if (!F() || F().tid !== 18) throw new Error('testing evidence: Report a test did nothing on the #task page');
+  want('task page form', html, 'Report a test on #18'); click({ act: 'tst-cancel' }); if (F()) throw new Error('testing evidence: Cancel on the #task page');
+  open(15); click({ act: 'expand' }); click({ act: 'tst-new' }); if (!F() || F().tid !== 15) throw new Error('testing evidence: Report a test after expanding the sheet');
+  want('expanded form', html, 'Report a test on #15'); click({ act: 'tst-cancel' });
+  open(18); click({ act: 'tst-new' }); if (!F() || F().tid !== 18) throw new Error('testing evidence: Report a test on the Board\'s sheet'); click({ act: 'tst-cancel' });
 
   // The seeded filed report: its file is checked and offers Download.
   click({ act: 'tst-open', v: 'trp_3' }); let h = sheet(); want('seed filed', h, 'ready-two-taps.png <span class="faint">· checked</span>', 'data-act="tst-dl"', 'aria-label="Download ready-two-taps.png"');
@@ -126,10 +135,46 @@ module.exports = () => {
   click({ act: 'tst-cancel' }); h = sheet();
   if (F() || held.some((x) => x.st === 'removed')) throw new Error('testing evidence: Cancel removed files the report may hold');
   want('maybe filed', h, 'The files you attached weren\'t removed, because the report may already have been filed with them. ' + LINE);
-  // Try again files it once.
+  // Held (the web's PR 1353): no new draft until the held report's Try again gets an answer. Its own Try again sends the same report.
+  const HELD = 'We can\'t tell whether your last report was filed, so you can\'t start another yet. Try again: if it was, you\'ll get that answer and it won\'t happen twice. Or reload: the list shows it if it was filed.';
+  want('held', h, HELD, 'data-act="tst-held-retry">Try again</button>'); none('held', h, 'data-act="tst-new"');
+  click({ act: 'tst-new' }); if (F()) throw new Error('testing evidence: a new draft while a report is held');
+  S.trouble.tstNoAnswer = true; click({ act: 'tst-held-retry' }); h = sheet();
+  if (F() || S.testing.reports.length !== n2) throw new Error('testing evidence: Try again with no answer');
+  want('still held', h, HELD); none('still held', h, 'data-act="tst-new"');
+  click({ act: 'tst-held-retry' }); h = sheet();
+  if (S.testing.reports.length !== n2 + 1 || F() || S.testing.held[18]) throw new Error('testing evidence: held Try again files once');
+  want('held filed', h, 'data-act="tst-new">Report a test</button>', 'The files you attached weren\'t removed, because the report may already have been filed with them.'); none('held filed', h, 'can\'t start another yet');
+  if (held.some((x) => x.st === 'removed') || S.testing.reports[0].files.length !== held.length) throw new Error('testing evidence: the held report lost its files');
+  click({ act: 'tst-held-retry' }); if (S.testing.reports.length !== n2 + 1) throw new Error('testing evidence: filed twice from held');
+  // Try again resends the held attempt unchanged: switches about a new submit (a task change, a file refusal) don't touch it.
+  const holdOn = (id) => { open(id); click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); ready(); S.trouble.tstNoAnswer = true; click({ act: 'tst-submit' }); click({ act: 'tst-cancel' }); if (!S.testing.held[id]) throw new Error('testing evidence: #' + id + ' not held'); };
+  const filedAsHeld = (what, id) => { const r = S.testing.reports[0]; if (r.task !== id || r.items.some((y) => y.r !== 'passed') || r.overall !== 'pass' || r.files.length !== 1 || r.files[0].st !== 'ready') throw new Error('testing evidence: held Try again with ' + what + ' sent a different report'); };
+  for (const k of ['tstStale', 'tstFileTaken', 'tstFileOver']) {
+    holdOn(18); S.trouble[k] = true; const nk = S.testing.reports.length; click({ act: 'tst-held-retry' });
+    if (S.testing.reports.length !== nk + 1 || S.testing.held[18]) throw new Error('testing evidence: held Try again with ' + k + ' on'); filedAsHeld(k, 18);
+    if (!S.trouble[k]) throw new Error('testing evidence: held Try again went through the submit path (' + k + ')'); S.trouble[k] = false;
+  }
+  // The hold is per task: holding #15 too, then filing #15, leaves #18 held.
+  holdOn(18); holdOn(15); click({ act: 'tst-held-retry' }); if (S.testing.held[15] || !S.testing.held[18]) throw new Error('testing evidence: hold is not per task');
+  none('#15 filed', sheet(), 'can\'t start another yet'); want('#18 still held', open(18), HELD);
+  // Closing the sheet drops the hold, the demo's stand-in for the web's reload: no file was removed.
+  click({ act: 'close' }); if (Object.keys(S.testing.held).length) throw new Error('testing evidence: hold kept after the sheet closed');
+  want('after close', open(18), 'data-act="tst-new">Report a test</button>');
+  // Report a test on another task while a report's outcome is unknown holds it, never drops it.
+  click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); ready(); S.trouble.tstNoAnswer = true; click({ act: 'tst-submit' });
+  open(15); click({ act: 'tst-new' }); if (!F() || F().tid !== 15 || !S.testing.held[18]) throw new Error('testing evidence: an unknown report dropped by Report a test elsewhere');
+  click({ act: 'tst-cancel' }); want('#18 held from elsewhere', open(18), HELD); click({ act: 'tst-held-retry' }); if (S.testing.held[18]) throw new Error('testing evidence: release');
+  // Held follows the person: another persona or turning Testing off drops it.
+  holdOn(18);
+  h = open(15); none('held on another task', h, 'can\'t start another yet'); open(18);
+  click({ act: 'tst-as', v: 'marco' }); if (Object.keys(S.testing.held).length) throw new Error('testing evidence: held followed a persona switch'); click({ act: 'tst-as', v: 'elena' });
+  S.testing.left = null; open(18);
+  // The form's own Try again resends the attempt that got no answer, once, even if a task change would refuse a new submit.
   click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); ready(); S.trouble.tstNoAnswer = true; click({ act: 'tst-submit' }); const n3 = S.testing.reports.length;
-  click({ act: 'tst-submit' }); if (S.testing.reports.length !== n3 + 1 || F()) throw new Error('testing evidence: Try again');
-  click({ act: 'tst-submit' }); if (S.testing.reports.length !== n3 + 1) throw new Error('testing evidence: filed twice');
+  want('form retry', sheet(), 'data-act="tst-retry">Try again</button>'); S.trouble.tstStale = true;
+  click({ act: 'tst-retry' }); if (S.testing.reports.length !== n3 + 1 || F()) throw new Error('testing evidence: Try again'); filedAsHeld('the form\'s Try again', 18); S.trouble.tstStale = false;
+  click({ act: 'tst-retry' }); click({ act: 'tst-submit' }); if (S.testing.reports.length !== n3 + 1) throw new Error('testing evidence: filed twice');
 
   // File names are text, never markup.
   click({ act: 'tst-new' }); attach('ready-button-phone.png', 'checked'); F().files[0].n = '<img src=x onerror=alert(1)>[a](https://x.example)'; __t.render(); h = sheet();
@@ -140,12 +185,12 @@ module.exports = () => {
   S.drawer = null; S.modal = 'trouble'; __t.render();
   want('trouble', html, 'aria-label="An evidence file doesn\'t pass its scan"', 'aria-label="A file you attached is removed elsewhere"', 'aria-label="Removing an evidence file fails"', 'aria-label="Podster doesn\'t answer when you submit a report"',
     'aria-label="You still hold files from a form you closed"', 'aria-label="Another report holds a file you attached"', 'aria-label="Podster counts the files as over the limit"');
-  // Testing's switches read off, not undefined (other features' switches without defaults are theirs to fix).
+  // Testing's switches read off, not undefined.
   ['An evidence file doesn\'t pass its scan', 'A file you attached is removed elsewhere', 'Removing an evidence file fails', 'Podster doesn\'t answer when you submit a report', 'You still hold files from a form you closed', 'Another report holds a file you attached', 'Podster counts the files as over the limit', 'A task changes while you report', 'Marco becomes #18\'s requester', 'A new preview build replaces the tested one']
     .forEach((l) => want('trouble default', html, 'aria-checked="false" aria-label="' + l + '"'));
 
   // Leave things as found: Testing off, no added reports, switches off, real timers back.
-  S.modal = null; S.testing.reports = S.testing.reports.filter((x) => seeded.indexOf(x.id) >= 0); S.testing.left = null; S.testing.form = null; S.testing.open = null;
+  S.modal = null; S.testing.reports = S.testing.reports.filter((x) => seeded.indexOf(x.id) >= 0); S.testing.left = null; S.testing.form = null; S.testing.held = {}; S.testing.open = null;
   location.hash = '#settings'; __t.fromHash(); click({ act: 'tst-toggle' }); if (S.testing.on) throw new Error('testing evidence: not off at the end');
   SWITCHES.forEach((k) => { S.trouble[k] = false; }); global.setTimeout = realTimeout;
   S.drawer = null; S.as = 'elena'; S.testing.as = 'elena'; S.toast = '';

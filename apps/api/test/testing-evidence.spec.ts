@@ -1,6 +1,6 @@
 import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
-import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
 import { rewindTo, schemaVersionOf, step } from "./schema-steps.ts";
 
@@ -438,8 +438,12 @@ describe("the sweep of unfiled evidence files (the security review of PR 1345)",
     const guests = await evidenceFile(r, r.guest, t.id);
     expect((await testers(r, t.id, [])).status).toBe(200);
     expect(await fileState(r, guests)).toEqual(removedBySystem);
-    // Lost access found only by the alarm (here, a grant narrowed behind the room's back) is swept there.
+    // Lost access the room didn't see happen (here, a grant narrowed behind its back) isn't among the alarm's candidates,
+    // which are read from the room's rows alone, so it waits for the week's window.
     await inRoom(r.id, (sql) => sql.exec("UPDATE access_grant SET tasks = 'own' WHERE principal_id = ?", r.member.id));
+    await alarmPass(stub(r.id));
+    expect((await fileState(r, members))[0].state).toBe("ready");
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET created_at = ? WHERE id = ?", Date.now() - 8 * 24 * 60 * 60 * 1000, members));
     await alarmPass(stub(r.id));
     expect(await fileState(r, members)).toEqual(removedBySystem);
   });
@@ -456,6 +460,41 @@ describe("the sweep of unfiled evidence files (the security review of PR 1345)",
     await alarmPass(stub(r.id));
     expect(await fileState(r, old)).toEqual(removedBySystem);
     expect((await fileState(r, fresh))[0].state).toBe("ready");
+  });
+
+  it("has the alarm pick only files already due, so one not yet due isn't judged again each pass", async () => {
+    const { r, t } = await ready();
+    const day = 24 * 60 * 60 * 1000;
+    const old = await evidenceFile(r, r.member, t.id);
+    const fresh = await evidenceFile(r, r.member, t.id);
+    // A test build fails any rule removal of a file whose ID holds `failrule` (removal.rs), so the alarm trying the fresh
+    // file at all would log `storage.rule_removal_failed` for it.
+    const trap = "obj_failrule_tev_fresh";
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE stored_object SET created_at = ? WHERE id = ?", Date.now() - 8 * day, old);
+      sql.exec("UPDATE stored_object SET id = ?, created_at = ? WHERE id = ?", trap, Date.now() - 6 * day, fresh);
+      sql.exec("UPDATE qa_report_file SET asset_id = ? WHERE asset_id = ?", trap, fresh);
+    });
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    try {
+      await alarmPass(stub(r.id));
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(lines.filter((l) => l.includes("storage.rule_removal_failed"))).toEqual([]);
+    expect(await fileState(r, old)).toEqual(removedBySystem);
+    expect((await fileState(r, trap))[0].state).toBe("ready");
+    // Once it's due, the alarm does try it, and the test build's failure shows that.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET created_at = ? WHERE id = ?", Date.now() - 8 * day, trap));
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    try {
+      await alarmPass(stub(r.id));
+    } finally {
+      vi.restoreAllMocks();
+    }
+    expect(lines.filter((l) => l.includes("storage.rule_removal_failed")).map((l) => JSON.parse(l).object)).toEqual([trap]);
+    expect((await fileState(r, trap))[0].state).toBe("ready");
   });
 });
 

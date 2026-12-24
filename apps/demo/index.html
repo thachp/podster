@@ -916,12 +916,18 @@ const S = {
     check: false,
     cmFail: false,
     cmStale: false,
+    demoCode: false,
+    demoCompareBig: false,
+    demoPathOutside: false,
+    demoPubRoom: false,
     dlvHw18: false,
     dlvRuleFail: false,
     dlvRuleWait: false,
     existingRepo: false,
     featureFail: false,
     ideaRace: false,
+    irwOff: false,
+    irwShort: false,
     limit: false,
     mmAsk: false,
     mmClick: false,
@@ -934,11 +940,24 @@ const S = {
     offline: false,
     ownerOnly: false,
     paused: false,
+    payAch: false,
+    payAgentMoved: false,
+    payAgentUnseen: false,
+    payDispute: false,
+    payLinkExpired: false,
+    payOff: false,
+    payOtherPayer: false,
+    payPreReview: false,
+    payTransferUnknown: false,
+    payeeRestricted: false,
+    payeeSetup: false,
+    payeeUninvited: false,
     prevOff: false,
     prevPriv: false,
     preview: false,
     release: false,
     removed: false,
+    rmvInvite: false,
     rpFail: false,
     rpRepo: false,
     siteMany: false,
@@ -1237,7 +1256,9 @@ function reviewerPicker(t) {
 }
 function openTask(id) { S.inl = null; S.dlv.ed = null; if (S.modal === 'idea') S.modal = null; S.drawerEnter = S.drawer !== id; S.taskId = id; S.drawer = id; S.draft = ''; S.mentionOpen = false; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.palette = false; S.modal = null; }
 function taskPage(sheet) {
-  const t = T(S.taskId) || T(18);
+  // A #task page opened with no task chosen shows #18; record that, so handlers that read S.taskId act on the task shown.
+  if (!T(S.taskId)) S.taskId = 18;
+  const t = T(S.taskId);
   const qOpen = t.id === 19 && S.q.state === 'open';
   const act = t.blocked ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>'
     : t.stage === 'review' && !t.design ? '<a class="btn need" href="#review">Review it</a>'
@@ -5959,10 +5980,12 @@ function tstRemove(f, v) {
   f.files.splice(f.files.indexOf(x), 1); x.st = 'removed'; f.problem = '';
 }
 // Cancel is off while a file uploads. It removes what the form attached, unless the report may already have been filed with them.
+// Then the report is held (the web's PR 1353): no new draft on that task until its Try again gets an answer, because a new draft would
+// go under the held key and could be answered with the earlier report.
 function tstCancel(f) {
   const X = S.testing; if (tstUploading(f)) return;
   const mine = f.files.filter((x) => x.st !== 'removed');
-  if (f.unknown) { if (mine.length) X.left = { tid: f.tid, text: 'The files you attached weren\'t removed, because the report may already have been filed with them. ' + TST_FILE_LINE }; X.form = null; return; }
+  if (f.unknown) { if (mine.length) X.left = { tid: f.tid, text: 'The files you attached weren\'t removed, because the report may already have been filed with them. ' + TST_FILE_LINE }; X.held = f; X.form = null; return; }
   if (mine.length && S.trouble.tstRmFail) X.left = { tid: f.tid, text: (mine.length === 1 ? 'A file you attached couldn\'t be removed.' : mine.length + ' files you attached couldn\'t be removed.') + ' ' + TST_FILE_LINE };
   else mine.forEach((x) => { x.st = 'removed'; });
   X.form = null;
@@ -6008,7 +6031,9 @@ function testingSection(t) {
   const btn = !X.on ? '<span class="muted" style="font-size:13px">Testing is off, so new reports are refused. Every report stays readable.</span>'
     : !can ? '<span class="muted" style="font-size:13px">' + (w === 'rosa' ? 'Only named testers can report here.' : 'You can\'t report on this task.') + '</span>'
       : !V.length ? '<span class="muted" style="font-size:13px">Nothing to test yet. Podster knows no build, commit or submission for #' + t.id + ' until it\'s submitted.</span>'
-        : X.form && X.form.tid === t.id ? '' : '<button class="btn" style="align-self:flex-start" data-act="tst-new">Report a test</button>';
+        : X.form && X.form.tid === t.id ? ''
+          : X.held && X.held.tid === t.id ? '<div class="confirm" role="status"><span class="muted">We can\'t tell whether your last report was filed, so you can\'t start another yet. Try again: if it was, you\'ll get that answer and it won\'t happen twice. Or reload: the list shows it if it was filed.</span><button class="btn ghost" style="align-self:flex-start" data-act="tst-held-retry">Try again</button></div>'
+          : '<button class="btn" style="align-self:flex-start" data-act="tst-new">Report a test</button>';
   return '<section id="t-testing" style="display:flex;flex-direction:column;gap:10px"><h2 class="sec" style="display:flex;align-items:center;gap:10px">Testing <span class="faint" style="font-weight:400">' + rs.length + ' report' + (rs.length === 1 ? '' : 's') + '</span><span style="margin-left:auto">' + tstChip(st) + '</span></h2>' +
     tstBanner() + btn + (X.left && X.left.tid === t.id ? '<div class="confirm" role="status"><span class="muted">' + esc(X.left.text) + '</span></div>' : '') + (X.form && X.form.tid === t.id ? tstForm(t) : '') +
     (rs.length ? '<div class="panel">' + rs.map((r) => tstReportRow(r, t)).join('') + '</div>' : '') + '</section>';
@@ -6026,11 +6051,14 @@ function tstAct(a, el) {
       X.on = !X.on;
       if (X.on && !X.ever) { X.ever = true; X.reports = tstSeed(); X.testers = { 18: ['rosa'] }; toast('Testing turned on. Demo · sample reports on #15 and #18 are filled in, and Rosa is a named tester on #18.'); }
       else toast(X.on ? 'Testing turned on. Every report is back as it was.' : 'Testing turned off. New reports are refused, and every report is kept.');
-      if (!X.on) X.form = null;
+      if (!X.on) { X.form = null; X.held = null; }
       break;
-    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.left = null; X.link = null; X.fu = null; X.erase = null; break;
+    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.held = null; X.left = null; X.link = null; X.fu = null; X.erase = null; break;
     case 'tst-open': X.open = X.open === v ? null : v; X.link = null; X.fu = null; X.erase = null; break;
-    case 'tst-new': if (t && tstCanReport(w, t)) { X.form = tstNewForm(t); X.left = null; } break;
+    case 'tst-new': if (t && tstCanReport(w, t) && !(X.held && X.held.tid === t.id)) { X.form = tstNewForm(t); X.left = null; } break;
+    // Try again on a held report: the same report, sent again under its key. Only a filed answer releases it; anything else keeps it held.
+    case 'tst-held-retry': { const hf = X.held; if (!hf || !t || hf.tid !== t.id || X.form) break; X.held = null; X.form = hf; tstAct('tst-submit', el);
+      if (X.form === hf) { X.held = hf; X.form = null; if (hf.problem) toast(hf.problem); } else X.left = null; break; }
     case 'tst-cancel': if (f) tstCancel(f); break;
     case 'tst-ver': if (f) { const x = tstVersions(f.tid)[Number(el.dataset.i)]; if (x && !(TST_PEOPLE[w][3] && x.k === 'preview')) f.ver = Number(el.dataset.i); } break;
     case 'tst-item': if (f) { f.items[Number(el.dataset.i)].r = v; if (v === 'failed' && f.overall === 'pass') f.overall = ''; } break;
@@ -6088,7 +6116,7 @@ function tstAct(a, el) {
 register({
   state: {
     // Testing (issue 976, TESTING.md): off by default; as = whom Testing is shown as (demo only); reports newest first; testers by task.
-    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, left: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
+    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, held: null, left: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
   },
   views: {
     testing: [testingPage, 'Customer order tracker / <b>Testing</b>']

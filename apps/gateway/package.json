@@ -4,7 +4,7 @@
   "license": "MIT",
   "type": "module",
   "scripts": {
-    "pretest": "node ../../e2e/test-timing-check.mjs && ../../scripts/build-api-worker.mjs --out-dir ../gateway/build/api",
+    "pretest": "node ../../e2e/test-timing-check.mjs && node ../../e2e/override-pin-check.mjs --self-test && node ../../e2e/override-pin-check.mjs && ../../scripts/build-api-worker.mjs --out-dir ../gateway/build/api",
     "test": "vitest run",
     "typecheck": "tsc --noEmit"
   },
@@ -29,7 +29,7 @@
     "wrangler": "^4.157.0"
   },
   "overrides": {
-    "ws": "^8.23.0",
-    "vite": "~8.3.8"
+    "ws": "8.23.1",
+    "vite": "8.3.8"
   }
 }

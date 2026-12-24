@@ -916,12 +916,18 @@ const S = {
     check: false,
     cmFail: false,
     cmStale: false,
+    demoCode: false,
+    demoCompareBig: false,
+    demoPathOutside: false,
+    demoPubRoom: false,
     dlvHw18: false,
     dlvRuleFail: false,
     dlvRuleWait: false,
     existingRepo: false,
     featureFail: false,
     ideaRace: false,
+    irwOff: false,
+    irwShort: false,
     limit: false,
     mmAsk: false,
     mmClick: false,
@@ -934,11 +940,24 @@ const S = {
     offline: false,
     ownerOnly: false,
     paused: false,
+    payAch: false,
+    payAgentMoved: false,
+    payAgentUnseen: false,
+    payDispute: false,
+    payLinkExpired: false,
+    payOff: false,
+    payOtherPayer: false,
+    payPreReview: false,
+    payTransferUnknown: false,
+    payeeRestricted: false,
+    payeeSetup: false,
+    payeeUninvited: false,
     prevOff: false,
     prevPriv: false,
     preview: false,
     release: false,
     removed: false,
+    rmvInvite: false,
     rpFail: false,
     rpRepo: false,
     siteMany: false,
@@ -1237,7 +1256,9 @@ function reviewerPicker(t) {
 }
 function openTask(id) { S.inl = null; S.dlv.ed = null; if (S.modal === 'idea') S.modal = null; S.drawerEnter = S.drawer !== id; S.taskId = id; S.drawer = id; S.draft = ''; S.mentionOpen = false; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.palette = false; S.modal = null; }
 function taskPage(sheet) {
-  const t = T(S.taskId) || T(18);
+  // A #task page opened with no task chosen shows #18; record that, so handlers that read S.taskId act on the task shown.
+  if (!T(S.taskId)) S.taskId = 18;
+  const t = T(S.taskId);
   const qOpen = t.id === 19 && S.q.state === 'open';
   const act = t.blocked ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>'
     : t.stage === 'review' && !t.design ? '<a class="btn need" href="#review">Review it</a>'
@@ -5959,10 +5980,14 @@ function tstRemove(f, v) {
   f.files.splice(f.files.indexOf(x), 1); x.st = 'removed'; f.problem = '';
 }
 // Cancel is off while a file uploads. It removes what the form attached, unless the report may already have been filed with them.
+// Then the report is held, per task (the web's PR 1353): no new draft on that task until its Try again gets an answer, because a new
+// draft would go under the held key and could be answered with the earlier report. Closing the sheet or leaving the page drops the hold,
+// the demo's stand-in for the web's reload: no file was removed, and the list shows the report if it was filed.
+function tstLeave() { if (S.testing) S.testing.held = {}; }
 function tstCancel(f) {
   const X = S.testing; if (tstUploading(f)) return;
   const mine = f.files.filter((x) => x.st !== 'removed');
-  if (f.unknown) { if (mine.length) X.left = { tid: f.tid, text: 'The files you attached weren\'t removed, because the report may already have been filed with them. ' + TST_FILE_LINE }; X.form = null; return; }
+  if (f.unknown) { if (mine.length) X.left = { tid: f.tid, text: 'The files you attached weren\'t removed, because the report may already have been filed with them. ' + TST_FILE_LINE }; X.held[f.tid] = f.sent; X.form = null; return; }
   if (mine.length && S.trouble.tstRmFail) X.left = { tid: f.tid, text: (mine.length === 1 ? 'A file you attached couldn\'t be removed.' : mine.length + ' files you attached couldn\'t be removed.') + ' ' + TST_FILE_LINE };
   else mine.forEach((x) => { x.st = 'removed'; });
   X.form = null;
@@ -5996,7 +6021,7 @@ function tstForm(t) {
   return '<div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:14px" aria-label="Report a test"><div style="display:flex;align-items:center;gap:8px"><b style="flex:1;font-size:15px">Report a test on #' + t.id + '</b><button class="x" data-act="tst-cancel" aria-label="Close"' + (up ? ' disabled' : '') + '>' + I.x + '</button></div>' +
     '<span class="muted" style="font-size:13px">Reporting as ' + TST_PEOPLE[w][1] + (TST_PEOPLE[w][1] === t.who ? ', the assignee. Your report says “by the assignee”.' : '.') + ' A test report isn\'t an approval: it doesn\'t move the task, approve, merge or release anything.</span>' +
     stale + ver + crit + method + overall + notes + ev +
-    (f.unknown ? '<div class="confirm" role="status"><span class="muted">We can\'t tell whether this saved. Try again: if it did, you\'ll get that answer and it won\'t happen twice.</span><button class="btn ghost" style="align-self:flex-start" data-act="tst-submit">Try again</button></div>' : '') +
+    (f.unknown ? '<div class="confirm" role="status"><span class="muted">We can\'t tell whether this saved. Try again: if it did, you\'ll get that answer and it won\'t happen twice.</span><button class="btn ghost" style="align-self:flex-start" data-act="tst-retry">Try again</button></div>' : '') +
     '<div style="display:flex;gap:8px"><button class="btn primary" data-act="tst-submit"' + (up ? ' disabled' : '') + '>' + (up ? 'Uploading\u2026' : 'Submit report') + '</button><button class="btn ghost" data-act="tst-cancel"' + (up ? ' disabled title="Wait for the upload, or cancel it"' : '') + '>Cancel</button></div></div>';
 }
 function testingSection(t) {
@@ -6008,7 +6033,9 @@ function testingSection(t) {
   const btn = !X.on ? '<span class="muted" style="font-size:13px">Testing is off, so new reports are refused. Every report stays readable.</span>'
     : !can ? '<span class="muted" style="font-size:13px">' + (w === 'rosa' ? 'Only named testers can report here.' : 'You can\'t report on this task.') + '</span>'
       : !V.length ? '<span class="muted" style="font-size:13px">Nothing to test yet. Podster knows no build, commit or submission for #' + t.id + ' until it\'s submitted.</span>'
-        : X.form && X.form.tid === t.id ? '' : '<button class="btn" style="align-self:flex-start" data-act="tst-new">Report a test</button>';
+        : X.form && X.form.tid === t.id ? ''
+          : X.held[t.id] ? '<div class="confirm" role="status"><span class="muted">We can\'t tell whether your last report was filed, so you can\'t start another yet. Try again: if it was, you\'ll get that answer and it won\'t happen twice. Or reload: the list shows it if it was filed.</span><button class="btn ghost" style="align-self:flex-start" data-act="tst-held-retry">Try again</button></div>'
+          : '<button class="btn" style="align-self:flex-start" data-act="tst-new">Report a test</button>';
   return '<section id="t-testing" style="display:flex;flex-direction:column;gap:10px"><h2 class="sec" style="display:flex;align-items:center;gap:10px">Testing <span class="faint" style="font-weight:400">' + rs.length + ' report' + (rs.length === 1 ? '' : 's') + '</span><span style="margin-left:auto">' + tstChip(st) + '</span></h2>' +
     tstBanner() + btn + (X.left && X.left.tid === t.id ? '<div class="confirm" role="status"><span class="muted">' + esc(X.left.text) + '</span></div>' : '') + (X.form && X.form.tid === t.id ? tstForm(t) : '') +
     (rs.length ? '<div class="panel">' + rs.map((r) => tstReportRow(r, t)).join('') + '</div>' : '') + '</section>';
@@ -6018,6 +6045,19 @@ function tstNewForm(t) {
   const first = V.findIndex((x) => !(agent && x.k === 'preview'));
   return { tid: t.id, crit: tstCrit(t).slice(), items: tstCrit(t).map(() => ({ r: '', note: '' })), method: agent ? 'automated' : 'manual', tool: '', run: '', overall: '', ver: first, notes: '', files: [], seq: 0, links: [], link: '', stale: false, unknown: false, problem: '' };
 }
+// One report attempt: the exact body sent, kept so Try again resends it unchanged (the web's PR 1353), never re-read from the form.
+function tstAttempt(f, w, x) {
+  const kept = tstCounted(f.files);
+  return { body: { task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: kept, links: f.links.slice() }, v: x.v, left: f.files.length - kept.length };
+}
+// Podster files an attempt: from Submit, or from Try again answered with what Podster stored for the earlier attempt.
+function tstFile(a) {
+  const X = S.testing; const t = T(a.body.task); const w = a.body.by; const x = { v: a.v }; const left = a.left;
+  const id = 'trp_' + (X.reports.length + 1);
+  X.reports.unshift(Object.assign({ id }, a.body, { items: a.body.items.map((y) => Object.assign({}, y)), files: a.body.files.slice(), links: a.body.links.slice(), at: 'just now', bugs: [], follow: [], erased: null }));
+  tstNotify(t, w); X.open = id;
+  const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + tstToldLine(t, w) + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.' + (left ? ' ' + (left === 1 ? 'A file that won\'t be filed was' : left + ' files that won\'t be filed were') + ' left out.' : ''));
+}
 function tstAct(a, el) {
   const X = S.testing; const v = el.dataset.v; const t = T(S.taskId); const f = X.form; const w = tstWho();
   switch (a) {
@@ -6026,11 +6066,19 @@ function tstAct(a, el) {
       X.on = !X.on;
       if (X.on && !X.ever) { X.ever = true; X.reports = tstSeed(); X.testers = { 18: ['rosa'] }; toast('Testing turned on. Demo · sample reports on #15 and #18 are filled in, and Rosa is a named tester on #18.'); }
       else toast(X.on ? 'Testing turned on. Every report is back as it was.' : 'Testing turned off. New reports are refused, and every report is kept.');
-      if (!X.on) X.form = null;
+      if (!X.on) { X.form = null; X.held = {}; }
       break;
-    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.left = null; X.link = null; X.fu = null; X.erase = null; break;
+    case 'tst-as': X.as = v; S.as = v === 'marco' ? 'marco' : 'elena'; X.form = null; X.held = {}; X.left = null; X.link = null; X.fu = null; X.erase = null; break;
     case 'tst-open': X.open = X.open === v ? null : v; X.link = null; X.fu = null; X.erase = null; break;
-    case 'tst-new': if (t && tstCanReport(w, t)) { X.form = tstNewForm(t); X.left = null; } break;
+    case 'tst-new': if (t && tstCanReport(w, t) && !X.held[t.id]) {
+      // A report still waiting on an unknown outcome on another task is held, as Cancel would, never dropped.
+      if (f && f.unknown && f.tid !== t.id) tstCancel(f);
+      X.form = tstNewForm(t); if (X.left && X.left.tid === t.id) X.left = null; } break;
+    // Try again resends the attempt that got no answer, unchanged and under its key. Podster answers with what it stored, so the report
+    // is filed once and switches about a new submit (a task change, file refusals) don't apply. Only that answer releases the hold.
+    case 'tst-held-retry': case 'tst-retry': { const tid = t && t.id; const sent = a === 'tst-retry' ? f && f.unknown && f.tid === tid && f.sent : X.held[tid];
+      if (!sent || !X.on) break; if (S.trouble.tstNoAnswer) { S.trouble.tstNoAnswer = false; break; }
+      delete X.held[tid]; if (a === 'tst-retry') X.form = null; tstFile(sent); break; }
     case 'tst-cancel': if (f) tstCancel(f); break;
     case 'tst-ver': if (f) { const x = tstVersions(f.tid)[Number(el.dataset.i)]; if (x && !(TST_PEOPLE[w][3] && x.k === 'preview')) f.ver = Number(el.dataset.i); } break;
     case 'tst-item': if (f) { f.items[Number(el.dataset.i)].r = v; if (v === 'failed' && f.overall === 'pass') f.overall = ''; } break;
@@ -6050,18 +6098,14 @@ function tstAct(a, el) {
       const x = tstVersions(f.tid)[f.ver]; if (!x) { toast('Pick the version you tested.'); break; }
       if (tstUploading(f)) break;
       if (S.trouble.tstStale) { S.trouble.tstStale = false; f.stale = true; f.crit = tstCrit(t).slice(); f.items = f.crit.map(() => ({ r: '', note: '' })); f.overall = ''; break; }
-      if (S.trouble.tstNoAnswer) { S.trouble.tstNoAnswer = false; f.unknown = true; break; }
+      if (S.trouble.tstNoAnswer) { S.trouble.tstNoAnswer = false; f.unknown = true; if (!f.sent) f.sent = tstAttempt(f, w, x); break; }
       // Podster's refusals of the files: nothing is filed, and the form re-reads each file so the bad one shows why.
       const kept = tstCounted(f.files);
       const gone = kept.filter((y) => y.gone); f.problem = '';
       if (gone.length) { gone.forEach((y) => { y.st = 'removed'; }); f.problem = TST_REFUSED.file_not_available; break; }
       if (S.trouble.tstFileTaken && kept.length) { S.trouble.tstFileTaken = false; f.files.splice(f.files.indexOf(kept[0]), 1); f.problem = TST_REFUSED.file_not_found; break; }
       if (S.trouble.tstFileOver && kept.length) { S.trouble.tstFileOver = false; f.problem = TST_REFUSED.limit_exceeded; break; }
-      const left = f.files.length - kept.length;
-      const id = 'trp_' + (X.reports.length + 1);
-      X.reports.unshift({ id, task: f.tid, by: w, method: f.method, tool: f.method === 'automated' ? f.tool.trim().slice(0, 64) : '', run: f.method === 'automated' && /^https:\/\//.test(f.run.trim()) ? f.run.trim() : '', overall: f.overall, ver: { k: x.k, v: x.v, label: x.label }, crit: f.crit.slice(), items: f.items.map((y) => ({ r: y.r, note: y.note.slice(0, 1024) })), notes: f.notes.slice(0, 4096), files: kept, links: f.links.slice(), at: 'just now', bugs: [], follow: [], erased: null });
-      tstNotify(t, w); X.form = null; X.open = id;
-      const rq = tstRequester(t); toast('Report filed on ' + x.v + '. ' + tstToldLine(t, w) + (rq === w ? '' : ' ' + TST_PEOPLE[rq][1] + ', who asked for #' + t.id + ', gets a notification.') + ' Nothing about #' + t.id + ' moved.' + (left ? ' ' + (left === 1 ? 'A file that won\'t be filed was' : left + ' files that won\'t be filed were') + ' left out.' : ''));
+      tstFile(tstAttempt(f, w, x)); X.form = null;
       break;
     }
     case 'tst-tester-pick': X.pick = X.pick === (t && t.id) ? null : t && t.id; break;
@@ -6088,7 +6132,7 @@ function tstAct(a, el) {
 register({
   state: {
     // Testing (issue 976, TESTING.md): off by default; as = whom Testing is shown as (demo only); reports newest first; testers by task.
-    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, left: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
+    testing: { on: false, ever: false, as: 'elena', f: 'all', reports: [], testers: {}, open: null, form: null, held: {}, left: null, pick: null, link: null, linkT: null, fu: null, erase: null, notices: [] }
   },
   views: {
     testing: [testingPage, 'Customer order tracker / <b>Testing</b>']
@@ -6327,7 +6371,7 @@ function render() {
 }
 function go(r) { S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (location.hash.slice(1) !== r) location.hash = r; else { S.route = r; render(); } }
 function toast(m) { S.toast = m; clearTimeout(S.toastT); S.toastT = setTimeout(() => { S.toast = ''; render(); }, 2600); }
-function fromHash() { S.inl = null; a2aLeave(); S.dlv.ed = null; const h = location.hash.slice(1); const lk = linkFromHash(h); S.route = lk ? 'task' : VIEWS[h] ? h : 'home'; if (lk) { S.taskId = lk.id; S.flash = lk.anchor; } S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); if (!linkScroll()) window.scrollTo(0, 0); }
+function fromHash() { S.inl = null; a2aLeave(); tstLeave(); S.dlv.ed = null; const h = location.hash.slice(1); const lk = linkFromHash(h); S.route = lk ? 'task' : VIEWS[h] ? h : 'home'; if (lk) { S.taskId = lk.id; S.flash = lk.anchor; } S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); if (!linkScroll()) window.scrollTo(0, 0); }
 function startRun() {
   const r = S.run; r.state = 'running'; r.lines = []; r.pct = 0; clearInterval(r.timer);
   r.timer = setInterval(() => {
@@ -6355,7 +6399,7 @@ document.addEventListener('click', (e) => {
     case 'persona': S.as = 'elena'; go(isK() ? 'home' : 'k-home'); return;
     case 'as-marco': S.as = S.as === 'marco' ? 'elena' : 'marco'; S.userMenu = false; toast(S.as === 'marco' ? 'Now seeing it as Marco, a member who can approve.' : 'Back to Elena, the owner.'); break;
     case 'palette': S.palette = true; S.pq = ''; S.psel = 0; break;
-    case 'close': S.drawer = null; S.modal = null; S.palette = false; break;
+    case 'close': if (S.drawer) tstLeave(); S.drawer = null; S.modal = null; S.palette = false; break;
     case 'open': openTask(id); break;
     case 'discuss': openTask(id); S.dtab = 'discussion'; S.draft = '@Sam Rivera '; setTimeout(() => { const ta = document.getElementById('msg-draft'); if (ta) { ta.focus(); ta.setSelectionRange(ta.value.length, ta.value.length); } }, 0); break;
     case 'next-need': { const q = needQueue(); if (!q.length) break; const i = q.indexOf(S.taskId); const nx = q[(i + 1) % q.length]; S.taskId = nx; S.drawer = nx; S.assignOpen = false; S.reviewOpen = false; S.editTask = false; S.draft = ''; break; }

@@ -2,7 +2,9 @@
 module.exports = ({ src, indexHtml, views, section }) => {
 // Every switch starts with a value: "What can go wrong" on a fresh page, then every view, never render aria-checked="undefined".
 { const S = __t.S; S.modal = 'trouble'; __t.render(); const n = (html.match(/data-act="trouble-set"/g) || []).length;
-  if (n < 2) throw new Error('trouble switches missing'); if (html.indexOf('aria-checked="undefined"') >= 0) throw new Error('a What can go wrong switch has no default in S.trouble: ' + html.slice(Math.max(0, html.indexOf('aria-checked="undefined"') - 20), html.indexOf('aria-checked="undefined"') + 120));
+  const tr = src.slice(src.indexOf('const TR = ['), src.indexOf('\n    ];', src.indexOf('const TR = [')));
+  const want = (tr.match(/^ {6}\['[A-Za-z0-9]+', '/gm) || []).length; if (want < 70 || n !== want) throw new Error('trouble switches: ' + n + ' rendered of ' + want + ' listed');
+  if (html.indexOf('aria-checked="undefined"') >= 0) throw new Error('a What can go wrong switch has no default in S.trouble: ' + html.slice(Math.max(0, html.indexOf('aria-checked="undefined"') - 20), html.indexOf('aria-checked="undefined"') + 120));
   if ((html.match(/aria-checked="false" aria-label="[^"]*" data-act="trouble-set"/g) || []).length !== n) throw new Error('trouble switches not all off on a fresh page'); S.modal = null;
   for (const v of views) { location.hash = '#' + v; __t.fromHash(); if (html.indexOf('aria-checked="undefined"') >= 0) throw new Error('aria-checked="undefined" on view ' + v); } }
 for (const v of views) { location.hash = '#' + v; __t.fromHash(); if (!html || html.length < 200) throw new Error('empty view ' + v); }

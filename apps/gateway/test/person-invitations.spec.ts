@@ -1,6 +1,6 @@
 import { env, SELF } from "cloudflare:test";
 import { beforeAll, describe, expect, it } from "vitest";
-import { verifiedEmailFor, type Env } from "../src/index";
+import worker, { verifiedEmailFor, type Env } from "../src/index";
 
 // A person invitation (decision 241, CROSS-ORG-PEOPLE.md), through the real gateway and API: the gateway states the
 // signed-in person's email on the preview and accept routes only when Better Auth's row marks it verified, and the API
@@ -85,5 +85,83 @@ describe("a person invitation through the gateway", () => {
     await e.DB.prepare(`UPDATE "user" SET emailVerified = 1 WHERE id = ?`).bind(id).run();
     expect(await verifiedEmailFor(e, id)).toBeUndefined();
     expect(await verifiedEmailFor(e, "no-such-user")).toBeUndefined();
+  });
+});
+
+// PR 1361's staging run: a test person's invitation never showed "Join workroom" on app-staging, because the application
+// host's requests carry APP_URL as BASE_URL and admission read that. Admission is decided from the gateway's own
+// configured origin, so the host a request names can't change it.
+describe("a test person's invitation through either host", () => {
+  const GATEWAY = "https://gateway-staging.podster.dev";
+  const APP = "https://app-staging.podster.dev";
+  const PRODUCTION = { BASE_URL: "https://gateway.podster.dev", APP_URL: "https://app.podster.dev" };
+  const SECRET = "local-test-only-e2e-secret-0123456789";
+  const ctx = { waitUntil() {}, passThroughOnException() {} } as never;
+  const unlimited = { idFromName: (name: string) => name, get: () => ({ take: async () => 0 }) };
+  /** What staging's config gives the gateway. */
+  const staging = { ...e, BASE_URL: GATEWAY, APP_URL: APP, ENABLE_PASSWORD_SIGNIN: undefined, ENABLE_E2E_SIGNUP: "true", E2E_SIGNUP_SECRET: SECRET, STRICT_COUNTER: unlimited };
+  /** The same switch and secret with production's origins: test people must never be admitted there. */
+  const production = { ...staging, ...PRODUCTION };
+  const send = (env: object, url: string, init: RequestInit = {}) => worker.fetch(new Request(url, { redirect: "manual", ...init }), env as never, ctx);
+  async function testPerson() {
+    const res = await send(staging, `${GATEWAY}/api/auth/sign-up/e2e`, { method: "POST", headers: { authorization: `Bearer ${SECRET}` } });
+    expect(res.status).toBe(200);
+    const { email } = await res.json<{ email: string }>();
+    const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
+    const me = await (await send(staging, `${APP}/api/v1/me`, { headers: { cookie } })).json<any>();
+    return { cookie, email, id: me.id as string, personal: me.org_id as string };
+  }
+  async function ask(env: object, host: string, who: { cookie: string }, method: string, path: string, body?: unknown) {
+    const res = await send(env, `${host}/api${path}`, { method, headers: { cookie: who.cookie, origin: host, "content-type": "application/json", "idempotency-key": unique("k") }, body: body === undefined ? undefined : JSON.stringify(body) });
+    const parsed = await res.json<any>().catch(() => null);
+    return { status: res.status, body: parsed, code: parsed?.error?.code as string | undefined };
+  }
+  async function invitedTestPerson() {
+    const [owner, invitee] = [await testPerson(), await testPerson()];
+    const room = (await ask(staging, APP, owner, "POST", "/v1/workspaces", { name: "Independent Creator Demo" })).body.id as string;
+    const version = (await ask(staging, APP, owner, "GET", `/v1/workspaces/${room}`)).body.policy_version;
+    const made = await ask(staging, APP, owner, "POST", `/v1/workspaces/${room}/invitations`, { policy_version: version, invitee: { kind: "person", email: invitee.email } });
+    expect(made.status, JSON.stringify(made.body)).toBe(200);
+    return { room, invitee, token: made.body.token as string };
+  }
+
+  it("is previewed and accepted through the application host on staging's config", async () => {
+    const { room, invitee, token } = await invitedTestPerson();
+    const preview = await ask(staging, APP, invitee, "POST", "/v1/invitations/preview", { token });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body).toMatchObject({ workspace_id: room, invitee_kind: "person" });
+    const accepted = await ask(staging, APP, invitee, "POST", "/v1/invitations/accept", { token, org_id: invitee.personal });
+    expect(accepted.status, JSON.stringify(accepted.body)).toBe(200);
+    expect((await ask(staging, APP, invitee, "GET", `/v1/workspaces/${room}`)).status).toBe(200);
+  });
+
+  it("is previewed through the staging gateway's own host as before", async () => {
+    const { room, invitee, token } = await invitedTestPerson();
+    const preview = await ask(staging, GATEWAY, invitee, "POST", "/v1/invitations/preview", { token });
+    expect(preview.status, JSON.stringify(preview.body)).toBe(200);
+    expect(preview.body).toMatchObject({ workspace_id: room });
+  });
+
+  it("is never admitted on production's config, whichever host a request names", async () => {
+    const { invitee, token } = await invitedTestPerson();
+    const tries = [["/v1/invitations/preview", { token }], ["/v1/invitations/accept", { token, org_id: invitee.personal }]] as const;
+    // Production's application host reaches the API, which finds no stated address to match.
+    for (const [path, body] of tries) {
+      const refused = await ask(production, PRODUCTION.APP_URL, invitee, "POST", path, body);
+      expect([refused.status, refused.code], path).toEqual([404, "invitation_not_found"]);
+    }
+    // Production's gateway host, and staging's two names sent to production's deployment as a forged Host would arrive.
+    for (const host of [PRODUCTION.BASE_URL, APP, GATEWAY]) {
+      for (const [path, body] of tries) {
+        const refused = await ask(production, host, invitee, "POST", path, body);
+        expect(refused.status, `${host}${path}`).not.toBe(200);
+      }
+    }
+    // An application host configured as staging's name doesn't make a production gateway admit them either.
+    const lookalike = { ...production, APP_URL: GATEWAY };
+    for (const [path, body] of tries) {
+      const refused = await ask(lookalike, GATEWAY, invitee, "POST", path, body);
+      expect([refused.status, refused.code], path).toEqual([404, "invitation_not_found"]);
+    }
   });
 });

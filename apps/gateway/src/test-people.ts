@@ -30,11 +30,18 @@ export const isTestEmail = (email: string) => email.toLowerCase().endsWith(TEST_
 const isStagingGateway = (url: string) => new URL(url).origin === STAGING_GATEWAY;
 
 /**
+ * The gateway's own `BASE_URL` from its configuration, kept when an application host request's env has `APP_URL` in
+ * `BASE_URL` instead (index.ts, `forPublicHost`). A symbol, so no var, binding or request can set it.
+ */
+export const CONFIGURED_BASE_URL: unique symbol = Symbol("configured BASE_URL");
+
+/**
  * Whether this deployment admits test people: the same switch, origin and secret the test sign-up needs, read from the
- * configuration alone. A person invitation sends a test person's email only where this holds (decision 241).
+ * configuration alone, whichever host the request was for. A person invitation sends a test person's email only where
+ * this holds (decision 241).
  */
 export const testPeopleAdmitted = (env: Env) =>
-  env.ENABLE_E2E_SIGNUP === "true" && isStagingGateway(env.BASE_URL) && (env.E2E_SIGNUP_SECRET?.length ?? 0) >= MIN_SECRET_LENGTH;
+  env.ENABLE_E2E_SIGNUP === "true" && isStagingGateway(env[CONFIGURED_BASE_URL] ?? env.BASE_URL) && (env.E2E_SIGNUP_SECRET?.length ?? 0) >= MIN_SECRET_LENGTH;
 
 /** Hashed first, because `timingSafeEqual` needs equal lengths and a length shouldn't be learned from it either. */
 async function sameSecret(given: string, expected: string) {

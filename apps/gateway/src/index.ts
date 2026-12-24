@@ -14,7 +14,7 @@ import { handleRepositoryRecheck } from "./repository-recheck";
 import { mintAssertion, mintHostTokenSpend, type AgentLink, type Identity } from "./assertion";
 import { CAPABILITIES, capabilitiesFor, InvalidArguments, inputSchema, invalidArgumentsReason, jsonSchema, refusalReason, routeListing, toApiCall, type ApiCall, type Capability, type ListingOptions } from "./capabilities";
 import { EMAIL_LINK_ROUTE, EMAIL_LINK_SECONDS, EMAIL_VERIFY_ROUTE, emailSignInEnabled, handleEmailLink, handleEmailVerify, linkMustNotReach, linkTokenHash, sendSignInLink, type EmailBinding } from "./email-sign-in";
-import { handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
+import { CONFIGURED_BASE_URL, handleTestSignUp, isTestEmail, TEST_ID_PREFIX, TEST_SESSION_SECONDS, TEST_SIGNUP_ROUTE, testPeopleAdmitted } from "./test-people";
 import { handleA2aDownload, handleAgentDownload, isFilePath, serveFile } from "./downloads";
 import { handleUpload } from "./uploads";
 import { handleGithubWebhook } from "./github-webhook";
@@ -41,6 +41,8 @@ export interface Env {
   OAUTH_KV: KVNamespace;
   API: Fetcher;
   BASE_URL: string;
+  /** The configured `BASE_URL`, set only by `forPublicHost` when it puts `APP_URL` in `BASE_URL`. See test-people.ts. */
+  [CONFIGURED_BASE_URL]?: string;
   /** The application host, reached only through the web Worker's service binding. See docs/adr/0001. Unset, nothing changes. */
   APP_URL?: string;
   AUTH_SECRET: string;
@@ -639,7 +641,8 @@ export async function personIdentity(env: Env, request: Request, userId: string)
  * host. This assumes only the web Worker can send one, because public traffic for that hostname is routed to it. ADR 0001
  * lists that as something to probe on staging.
  */
-const forPublicHost = (request: Request, env: Env): Env => (env.APP_URL && new URL(request.url).origin === new URL(env.APP_URL).origin ? { ...env, BASE_URL: env.APP_URL } : env);
+const forPublicHost = (request: Request, env: Env): Env =>
+  env.APP_URL && new URL(request.url).origin === new URL(env.APP_URL).origin ? { ...env, BASE_URL: env.APP_URL, [CONFIGURED_BASE_URL]: env[CONFIGURED_BASE_URL] ?? env.BASE_URL } : env;
 
 /** Session requests that change something must come from our own origin. */
 export const sameOrigin = (request: Request, env: Env) => request.headers.get("origin") === new URL(env.BASE_URL).origin;

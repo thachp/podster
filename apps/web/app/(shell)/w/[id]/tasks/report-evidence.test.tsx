@@ -116,7 +116,7 @@ describe("a test report's evidence files (testing slice T5)", () => {
     };
     /** A read that never answers until it's aborted, as a lost answer looks to the page. */
     const never = (signal?: AbortSignal) => new Promise((_, fail) => signal?.addEventListener("abort", () => fail(new DOMException("aborted", "AbortError"))));
-    const wait = async (ms: number) => {
+    const advanceClock = async (ms: number) => {
       await act(async () => {
         await vi.advanceTimersByTimeAsync(ms);
       });
@@ -137,13 +137,13 @@ describe("a test report's evidence files (testing slice T5)", () => {
       await choose(new File(["abc"], "a.txt"));
       expect(readsOf("obj_1")).toBe(1);
       expect(rows(form)).toHaveTextContent("obj_1.txt · checking before anyone can open it");
-      await wait(10_000);
+      await advanceClock(10_000);
       expect(readsOf("obj_1")).toBe(2);
       expect(rows(form)).toHaveTextContent("obj_1.txt · checking");
-      await wait(10_000);
+      await advanceClock(10_000);
       expect(readsOf("obj_1")).toBe(3);
       expect(rows(form)).toHaveTextContent("obj_1.txt · checked");
-      await wait(30_000);
+      await advanceClock(30_000);
       expect(readsOf("obj_1")).toBe(3);
     });
 
@@ -153,13 +153,13 @@ describe("a test report's evidence files (testing slice T5)", () => {
       await show();
       const form = openForm();
       await choose(new File(["abc"], "a.txt"));
-      await wait(4_000);
+      await advanceClock(4_000);
       await choose(new File(["abcd"], "b.txt"));
       expect(readsOf("obj_2")).toBe(1);
-      await wait(10_000);
+      await advanceClock(10_000);
       expect(readsOf("obj_1")).toBe(2);
       expect(readsOf("obj_2")).toBe(2);
-      await wait(10_000);
+      await advanceClock(10_000);
       expect(rows(form)).toHaveTextContent("obj_1.txt · checked");
       expect(rows(form)).toHaveTextContent("obj_2.txt · checked");
     });
@@ -170,9 +170,9 @@ describe("a test report's evidence files (testing slice T5)", () => {
       await show();
       const form = openForm();
       await choose(new File(["abc"], "a.txt"));
-      await wait(10_000);
+      await advanceClock(10_000);
       expect(readsOf("obj_1")).toBe(2);
-      await wait(10_000);
+      await advanceClock(10_000);
       expect(readsOf("obj_1")).toBe(3);
       expect(rows(form)).toHaveTextContent("a.txt · checked");
     });
@@ -183,10 +183,10 @@ describe("a test report's evidence files (testing slice T5)", () => {
       await show();
       const form = openForm();
       await choose(new File(["abc"], "a.txt"));
-      await wait(9_000);
+      await advanceClock(9_000);
       expect(rows(form)).toHaveTextContent("a.txt · checking before anyone can open it");
       expect(within(form).getByRole("button", { name: "Remove a.txt" })).toBeEnabled();
-      await wait(10_000);
+      await advanceClock(10_000);
       expect(rows(form)).toHaveTextContent("a.txt · checked");
     });
   });

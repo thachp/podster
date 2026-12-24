@@ -827,7 +827,7 @@ pub(super) fn handle_set_testers(
             now,
         )?;
         // A tester taken off who may no longer report loses the evidence files they hadn't filed yet (slice T5).
-        sweep_unbound(sql, None, Some(task_id), now)?;
+        sweep_unbound(sql, &caller.id, kind_name(caller), None, Some(task_id), now)?;
     }
     let read = queries::get_task(sql, who, task_id, false)?;
     with_task(sql, caller, false, read)
@@ -1668,13 +1668,28 @@ pub(super) fn unbound_due(sql: &SqlStorage, object: &str, now: i64) -> R<Option<
 
 /// Removes, at once, the evidence files no report holds that are due now: one uploader's (after their role or access
 /// changed) or one task's (after it was canceled or its testers changed). The alarm's sweep is the backstop, for the
-/// week's window and anything these don't reach.
+/// week's window and anything these don't reach. Unfinished evidence reservations among them whose uploader may no
+/// longer send them (a canceled task, lost report rights) end at once too, recorded as `actor`'s, through the same drop
+/// a submission's uploads get when their task stops being accepted, so their space comes back now (ruling 2026-12-23).
 pub(super) fn sweep_unbound(
     sql: &SqlStorage,
+    actor: &str,
+    actor_kind: &str,
     uploader: Option<&str>,
     task_id: Option<&str>,
     now: i64,
 ) -> R<()> {
+    let filter = vec![
+        opt(&uploader.map(str::to_string)),
+        opt(&task_id.map(str::to_string)),
+    ];
+    let unfinished = rows(
+        sql,
+        "SELECT o.* FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id
+           WHERE o.state = 'uploading' AND (?1 IS NULL OR o.uploaded_by = ?1) AND (?2 IS NULL OR f.task_id = ?2)",
+        filter,
+    )?;
+    super::objects::drop_unfinished_no_longer_allowed(sql, actor, actor_kind, &unfinished, now)?;
     let found = rows(
         sql,
         "SELECT f.asset_id FROM qa_report_file f JOIN stored_object o ON o.id = f.asset_id

@@ -52,30 +52,40 @@ const explainReport = (code: string, status: number) => explainReportFiles(code)
 /** One send, frozen: its path, body, method and idempotency key. Sending it again is the same request under the same key. */
 type Attempt = { path: string; body: Record<string, unknown>; method?: "POST" | "PUT"; key: string };
 
-/** What can't be told from a failed send: a lost response or a server error may have come after the commit. */
-const isUnknown = (result: GatewayResult<unknown> | null) => result === null || (!result.ok && (result.status === 0 || result.status >= 500));
+/**
+ * Whether a send's outcome can't be told, so it may have committed: no answer (a lost response or a send that threw) or a
+ * server error. `idempotency_mismatch` counts too: the API stores an answer only when a command commits, so it says an
+ * earlier attempt under this key did commit. Any other refusal is definite about this attempt only: some (the gateway's
+ * per-person `rate_limited`, a 401 from an expired session, a 403 or 404 before the replay check) come before the API looks
+ * at the key, so they say nothing about an earlier attempt under it. `useSender` decides from this what a key still holds.
+ */
+export const outcomeUnknown = (result: GatewayResult<unknown> | null) => result === null || (!result.ok && (result.status === 0 || result.status >= 500 || result.code === "idempotency_mismatch"));
 
 /**
- * Whether the server's answer ends the intent: a success, or a definite refusal, a 4xx other than 409 and 429. Until then the
- * intent keeps its key, so nothing sent again under it can be filed twice: a body changed since a send that did commit gets
- * `idempotency_mismatch`, never a second report.
+ * One intent's key. `latest` is what was last sent under it. `unsettled`: an attempt under it had an unknown outcome, so it
+ * may have committed; once set, only a success (a new commit, or the stored answer replayed) releases the key. `maybe` lists
+ * those attempts, oldest first, less any that got `idempotency_mismatch`: the API stores an answer only on commit, so a
+ * mismatch proves that attempt isn't the stored one. Try again sends the first one left.
  */
-const settles = (result: GatewayResult<unknown> | null) => result !== null && (result.ok || (result.status >= 400 && result.status < 500 && result.status !== 409 && result.status !== 429));
+type Held = { key: string; latest: Attempt; maybe: Attempt[]; unsettled: boolean };
+
+const sameAttempt = (a: Attempt, b: Attempt) => a.path === b.path && a.method === b.method && JSON.stringify(a.body) === JSON.stringify(b.body);
 
 /**
  * Report a test, link a bug, create a follow-up and erase, sent through the Sheet's `run`. Each intent takes one idempotency
- * key, made when it's first sent and kept until a success or a definite refusal (`settles`). After an unknown outcome Try
- * again resends the same attempt under the same key, as `useCommands`' Try again does; sending the intent again, edited or
- * not, goes under that key too. The API answers a committed attempt from what it stored, so nothing is filed twice. Only
- * one send is out at a time, and the buttons are disabled meanwhile.
+ * key, made when it's first sent. Without an unknown outcome under it, a success or any refusal releases it. After an
+ * unknown outcome it's kept until a success: a later refusal under it never releases it, since it may have come before the
+ * replay check. Try again resends the oldest attempt that may still have committed, under the same key, as `useCommands`' Try again
+ * does; sending the intent again, edited or not, goes under that key too. The API answers a committed attempt from what it
+ * stored, so nothing is filed twice. Only one send is out at a time, and the buttons are disabled meanwhile.
  */
 export type Sender = {
   busy: boolean;
   /** The intent whose outcome is unknown, for its Try again. */
   unknown: string | null;
   /**
-   * Whether an attempt of this intent is out or was sent without a definite answer (an unknown outcome, a 409 or a 429), so
-   * it may have committed. Until it settles, nothing may act as though it didn't.
+   * Whether an attempt of this intent is out, or one under its key had an unknown outcome and no success has come since, so
+   * it may have committed. Until then nothing may act as though it didn't.
    */
   held: (intent: string) => boolean;
   send: <R>(intent: string, path: string, body: Record<string, unknown>, method?: "POST" | "PUT") => Promise<GatewayResult<R> | null>;
@@ -83,7 +93,7 @@ export type Sender = {
 };
 
 export function useSender(api: SheetApi<Loaded>): Sender {
-  const held = useRef(new Map<string, Attempt>());
+  const keys = useRef(new Map<string, Held>());
   const flying = useRef(false);
   const [busy, setBusy] = useState(false);
   const [unknown, setUnknown] = useState<string | null>(null);
@@ -91,12 +101,23 @@ export function useSender(api: SheetApi<Loaded>): Sender {
     if (flying.current) return null;
     flying.current = true;
     setBusy(true);
-    held.current.set(intent, attempt);
+    const prior = keys.current.get(intent);
+    const maybe = prior?.maybe ?? [];
+    const unsettled = prior?.unsettled ?? false;
+    keys.current.set(intent, { key: attempt.key, latest: attempt, maybe, unsettled });
     try {
       const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), intent === "report" ? explainReport : explain);
-      if (isUnknown(result)) setUnknown(intent);
-      else setUnknown((current) => (current === intent ? null : current));
-      if (settles(result)) held.current.delete(intent);
+      if (result?.ok || (!outcomeUnknown(result) && !unsettled)) {
+        keys.current.delete(intent);
+        setUnknown((current) => (current === intent ? null : current));
+      } else {
+        // Kept until a success. A mismatch rules this attempt out as the stored one; a lost answer or a 5xx rules it in. A
+        // refusal that may have come before the replay check says nothing, so the list stays as it was.
+        const mismatch = result !== null && !result.ok && result.code === "idempotency_mismatch";
+        const list = mismatch ? maybe.filter((m) => !sameAttempt(m, attempt)) : outcomeUnknown(result) && !maybe.some((m) => sameAttempt(m, attempt)) ? [...maybe, attempt] : maybe;
+        keys.current.set(intent, { key: attempt.key, latest: attempt, maybe: list, unsettled: true });
+        setUnknown(intent);
+      }
       return result;
     } finally {
       flying.current = false;
@@ -106,22 +127,26 @@ export function useSender(api: SheetApi<Loaded>): Sender {
   return {
     busy,
     unknown,
-    held: (intent) => flying.current || held.current.has(intent),
-    send: (intent, path, body, method) => fire(intent, { path, body, method, key: held.current.get(intent)?.key ?? crypto.randomUUID() }),
+    held: (intent) => flying.current || Boolean(keys.current.get(intent)?.unsettled),
+    send: (intent, path, body, method) => fire(intent, { path, body, method, key: keys.current.get(intent)?.key ?? crypto.randomUUID() }),
     retry: (intent) => {
-      const prior = held.current.get(intent);
-      return prior ? fire(intent, prior) : Promise.resolve(null);
+      const held = keys.current.get(intent);
+      const attempt = held?.maybe[0] ?? held?.latest;
+      return attempt ? fire(intent, attempt) : Promise.resolve(null);
     },
   };
 }
 
-/** Try again after an unknown outcome: the same attempt, under the same key. */
-function TryAgain({ sender, intent }: { sender: Sender; intent: string }) {
+/**
+ * Try again after an unknown outcome: the same attempt, under the same key. `onAnswer` gets its answer as the first send's
+ * does, so a success closes the form: left open with the key spent, sending it again would file a second time.
+ */
+function TryAgain({ sender, intent, onAnswer }: { sender: Sender; intent: string; onAnswer: (result: GatewayResult<unknown> | null) => void }) {
   if (sender.unknown !== intent) return null;
   return (
     <p role="status" className="flex flex-wrap items-center gap-2 text-sm">
       We can&apos;t tell whether this saved. Try again: if it did, you&apos;ll get that answer and it won&apos;t happen twice.
-      <Button kind="plain" size="sm" disabled={sender.busy} onClick={() => void sender.retry(intent)}>
+      <Button kind="plain" size="sm" disabled={sender.busy} onClick={() => void sender.retry(intent).then(onAnswer)}>
         Try again
       </Button>
     </p>
@@ -227,24 +252,27 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
     setProblem(missing);
     if (missing) return;
     const body = reportBody(form, task.version, versions);
-    void sender.send<TestReport>("report", `${base}/tasks/${encodeURIComponent(task.id)}/test-reports`, body).then((result) => {
-      if (result?.ok) {
-        setForm(null);
-        setOpen(result.data.id);
-      } else if (result && (result.code === "file_not_available" || result.code === "file_not_found")) {
-        // Say what each file is now, so the one to remove shows which it is.
-        for (const file of form.files) {
-          void clientQuery<RoomFile>(`${base}/files/${encodeURIComponent(file.id)}`).then((read) => {
-            if (read.ok) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: read.data.state } : f)));
-            else if (read.status === 404) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: "removed" } : f)));
-          });
-        }
+    void sender.send<TestReport>("report", `${base}/tasks/${encodeURIComponent(task.id)}/test-reports`, body).then(afterReport);
+  };
+  /** A report send's answer, from Submit or Try again, also Try again after the form was cancelled. */
+  const afterReport = (result: GatewayResult<unknown> | null) => {
+    if (result?.ok) {
+      setForm(null);
+      setOpen((result.data as TestReport).id);
+    } else if (form && result && (result.code === "file_not_available" || result.code === "file_not_found")) {
+      // Say what each file is now, so the one to remove shows which it is.
+      for (const file of form.files) {
+        void clientQuery<RoomFile>(`${base}/files/${encodeURIComponent(file.id)}`).then((read) => {
+          if (read.ok) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: read.data.state } : f)));
+          else if (read.status === 404) updateFiles((all) => all.map((f) => (f.id === file.id ? { ...f, state: "removed" } : f)));
+        });
       }
-    });
+    }
   };
   /**
-   * Cancel removes the form's files only when no report can hold them. A report sent without a definite answer may have been
-   * filed with them, and an owner or admin may remove a filed file, so then nothing is removed: `getFile` doesn't say
+   * Cancel removes the form's files only when no report can hold them. After a definite refusal nothing was filed, so they go
+   * as usual. A report sent without a definite answer may have been filed with them, and an owner or admin may remove a filed
+   * file, so then nothing is removed, and Remove and Attach a file are off too (`held`): `getFile` doesn't say
    * whether a report holds a file, so this can't be checked file by file. The API's sweep clears unfiled ones.
    */
   const cancel = () => {
@@ -269,7 +297,16 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
     <p className="text-sm text-muted-foreground">This task&apos;s acceptance criteria have more than 50 items, so it can&apos;t be reported on.</p>
   ) : versions.length === 0 ? (
     <p className="text-sm text-muted-foreground">Nothing to test yet. Podster knows no commit or submission for this task until it&apos;s submitted.</p>
-  ) : form ? null : (
+  ) : form ? null : sender.held("report") ? (
+    // A new draft would go under the held key and could be answered with the earlier report, so it waits for the outcome.
+    // A reload or closing the Sheet starts afresh, which is safe: no file was removed, and the list shows the report if filed.
+    <p role="status" className="flex flex-wrap items-center gap-2 text-sm">
+      We can&apos;t tell whether your last report was filed, so you can&apos;t start another yet. Try again: if it was, you&apos;ll get that answer and it won&apos;t happen twice. Or reload: the list shows it if it was filed.
+      <Button kind="plain" size="sm" disabled={sender.busy} onClick={() => void sender.retry("report").then(afterReport)}>
+        Try again
+      </Button>
+    </p>
+  ) : (
     <Button kind="plain" size="sm" className="self-start" onClick={() => { setProblem(null); setLeftNote(null); setForm(newDraft(items.length, versions)); }}>
       Report a test
     </Button>
@@ -287,8 +324,8 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
         </span>
       </h3>
       {button}
-      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy} />} /> : null}
-      {form ? <TryAgain sender={sender} intent="report" /> : null}
+      {form ? <ReportForm task={task} items={items} versions={versions} draft={form} setDraft={(change) => setForm((now) => (now ? change(now) : now))} problem={problem} saving={api.saving || sender.busy} uploading={uploading} onSend={send} onCancel={cancel} me={me} evidence={<EvidenceFiles workspace={workspace} taskId={task.id} files={form.files} update={updateFiles} onBusy={setUploading} disabled={api.saving || sender.busy || sender.held("report")} />} /> : null}
+      {form ? <TryAgain sender={sender} intent="report" onAnswer={afterReport} /> : null}
       {leftNote ? (
         <p role="status" className="text-sm">
           {leftNote}
@@ -550,7 +587,7 @@ function ReportRow({ api, sender, report, me, names, open, onToggle, on, criteri
                   Cancel
                 </Button>
               </div>
-              <TryAgain sender={sender} intent={`erase:${report.id}`} />
+              <TryAgain sender={sender} intent={`erase:${report.id}`} onAnswer={(result) => { if (result?.ok) setStep(null); }} />
             </div>
           ) : null}
         </div>
@@ -595,7 +632,7 @@ function LinkBug({ api, sender, path, report, onDone }: { api: SheetApi<Loaded>;
           Cancel
         </Button>
       </div>
-      <TryAgain sender={sender} intent={`link:${report.id}`} />
+      <TryAgain sender={sender} intent={`link:${report.id}`} onAnswer={(result) => { if (result?.ok) onDone(); }} />
     </div>
   );
 }
@@ -626,7 +663,7 @@ function FollowUp({ api, sender, report, onDone }: { api: SheetApi<Loaded>; send
           Cancel
         </Button>
       </div>
-      <TryAgain sender={sender} intent={`follow:${report.id}`} />
+      <TryAgain sender={sender} intent={`follow:${report.id}`} onAnswer={(result) => { if (result?.ok) onDone(); }} />
     </div>
   );
 }

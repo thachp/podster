@@ -181,9 +181,27 @@ pub(super) fn drop_uploads_no_longer_allowed(
         "SELECT * FROM stored_object WHERE uploaded_by = ? AND state = 'uploading'",
         vec![principal.into()],
     )?;
-    // Each upload is judged alone: losing the right to add input assets doesn't end an upload for their own task, or the reverse.
-    for row in &found {
-        if uploader(sql, row).is_err() {
+    drop_unfinished_no_longer_allowed(sql, actor, actor_kind, &found, now)?;
+    // Evidence files they uploaded that no report holds go too once they may no longer report on that task (slice T5).
+    super::testing::sweep_unbound(sql, actor, actor_kind, Some(principal), None, now)
+}
+
+/// Drops each of these unfinished uploads (`stored_object` rows in `uploading`) whose uploader may no longer finish it, by
+/// the same check every attempt makes ([`uploader`]), so its space comes back at once and its token dies. Each upload is
+/// judged alone: losing the right to add input assets doesn't end an upload for their own task, or the reverse. Used after
+/// someone's access or role changed, and for a test report's evidence reservations when their task is canceled or their
+/// uploader may no longer report on it (slice T5).
+pub(super) fn drop_unfinished_no_longer_allowed(
+    sql: &SqlStorage,
+    actor: &str,
+    actor_kind: &str,
+    found: &[Value],
+    now: i64,
+) -> R<()> {
+    for row in found {
+        if row["state"].as_str() == Some(ObjectState::Uploading.name())
+            && uploader(sql, row).is_err()
+        {
             drop_upload(
                 sql,
                 actor,
@@ -193,8 +211,7 @@ pub(super) fn drop_uploads_no_longer_allowed(
             )?;
         }
     }
-    // Evidence files they uploaded that no report holds go too once they may no longer report on that task (slice T5).
-    super::testing::sweep_unbound(sql, Some(principal), None, now)
+    Ok(())
 }
 
 /// Drops every unfinished upload for a task, when it stops being accepted, so its space comes back at once and its token dies.

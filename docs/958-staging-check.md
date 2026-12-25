@@ -62,3 +62,44 @@ The owner deleted all five rooms (`POST …/delete` 200 `deleted`). Each one the
 - **Search:** ⌘K's Ideas entry wasn't checked. Only the sidebar was.
 - **Admins:** a human admin wasn't checked. Only the owner and a person member were.
 - **Viewports:** only a desktop width was used. A phone width and dark mode weren't checked.
+
+## 2026-12-25: the cases left out
+
+Checked on 2026-12-25 (UTC) against staging at `fb37c492` (PR 1368's merge, deployed by the merge queue with every probe passing), with test people from the staging test sign-up only. It was driven by `ideas-958-staging.mjs` in `e2e`, committed with this section, with Playwright (Chromium, headless) launched with `child-env.mjs`'s environment and the API calls made through the gateway's dashboard routes with each test person's own session. Three test people took part: the owner, a human admin who isn't the owner (the room's `admin` role) and a person member, the admin and member in the owner's organization. The run printed only IDs, statuses, codes, counts, ratios and booleans; idea titles and descriptions were random markers, and its last check found no secret, session or idea text in its output.
+
+The first run was clean: **35 passed, 0 failed, 0 not run**, with 3 test sign-ups.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| ⌘K with Ideas off | Pass | The owner's ⌘K, searched for "ideas", listed nothing, and the Sidebar had no Ideas link (ruling 56) |
+| ⌘K with Ideas on, owner | Pass | ⌘K listed Ideas; choosing it opened the room's Ideas page, with its Inbox and Your ideas tabs |
+| ⌘K with Ideas on, admin | Pass | The same for the admin |
+| Conflicting change's toast | Pass | With Settings › General › Features open, the owner's monthly limit was changed by API, moving the room's policy version. Turning Ideas off then got 409 `version_conflict` and one toast: "Couldn't turn Ideas off. This workroom changed while you were working, so the switch now shows where it stands." The words appeared nowhere else, nothing in Features had `role="alert"`, the switch still showed on, and the API still answered `enabled: true` |
+| Refused change's toast | Pass | With Features open, the room was archived by API. Turning Ideas off then got 409 `workspace_archived` and one toast: "Couldn't turn Ideas off. This workroom is archived, so nothing changed. Bring it back to change this." The same checks held. The room was brought back straight after |
+| Admin can't flip Ideas (API) | Pass | `PUT …/ideas/settings` answered 403 `not_allowed`, and Ideas stayed on |
+| Admin can't flip Ideas (web) | Pass | The admin's Features showed no Ideas switch, only its state and "Only the workroom's owner can change this." |
+| Admin's inbox | Pass | The API and the web inbox (Show › Everything) listed all five ideas: the owner's, the admin's own and the member's three |
+| Admin triages others' ideas | Pass | The admin rejected a member's idea by API (200 `rejected`) and another in the web (Reject… › Reject, "Rejected. … is told.", and the API showed it rejected). The admin archived and restored a decided idea (200, 200) |
+| Admin can't triage their own | Pass | Rejecting their own idea answered 403 `self_triage`, and its sheet offered no Accept…, Reject… or Duplicate… |
+| Admin's blocks | Pass | Blocking the member answered 200; the member's next idea was refused 403 `idea_blocked`; unblocking answered 200 and the member's next idea was accepted. Blocking the owner answered 403 `not_allowed` (ruling 35) |
+| Admin's sheet controls | Pass | A member's idea offered Accept…, Reject…, Duplicate… and Block; the owner's offered the three triage buttons and no Block |
+| Admin loses a race | Pass | With a member's idea open at Reject, the owner rejected it by API first. The admin's Reject got 409 `version_conflict`, the sheet said "Someone decided on this idea while you were looking. What you did wasn't saved and no task was made. Here's where it stands now.", and the idea kept the owner's rejection at the same version |
+| Screens at 375×812 light | Pass | The owner's Ideas inbox, an idea's sheet and the member's Send an idea form: no sideways scroll, every text line inside the screen, lowest text contrast 5.18, 4.79 and 4.88 |
+| Screens at 375×812 dark | Pass | The same three on a dark page: lowest contrast 5.28, 5.71 and 5.71 |
+| Screens at 1440×900 dark | Pass | The same three on a dark page: lowest contrast 5.28, 5.71 and 5.71 |
+
+Dark mode was the system setting emulated in the browser (`prefers-color-scheme: dark`) with no saved theme, which is what the web follows when none is saved. The contrast is each text element's colour against its composited backgrounds, the same measure as the 887 check's; it isn't a full WCAG audit.
+
+### Bugs
+
+None found.
+
+### Clean-up
+
+The owner deleted the room (200 `deleted`, then 404 `workspace_not_found`) and the organization (200), and the three people were signed out (200 each).
+
+### Still not covered
+
+- **Screen readers:** a real screen reader still wasn't run.
+- **Other refusals:** only the archived room's refusal and a version conflict were shown as toasts. Other codes use the room's general wording through the same path.
+- **A saved dark theme:** dark mode was checked through the system setting only, not through Account › Appearance.

@@ -437,3 +437,23 @@ As R, in Playwright's Chromium started with `e2e/child-env.mjs`'s environment, o
 - `submitTestReport`'s own 100 MB check. `createUpload`'s per-uploader limit is the same 100 MB, so a report can't reach it.
 - That room deletion purges the stored bytes, beyond the files being unreachable afterwards.
 - A departure by removal (only **Leave workroom** was tried) and a role change.
+
+## Evidence files on the web, rerun (2026-12-25)
+
+The web part of the section above was run again on 2026-12-25, at about 04:00 UTC. It used `e2e/testing-976-evidence-rest-staging.mjs --web-only` against staging deployed at `fb37c492`. That build includes [PR 1362](https://github.com/thachp/podster/pull/1362) (the form's file reads aren't cached and give up after 9 seconds), [PR 1364](https://github.com/thachp/podster/pull/1364) (Remove has a time limit and reads the file again after a lost answer) and [PR 1366](https://github.com/thachp/podster/pull/1366). `--web-only` sets up only what the web checks need: two test people (the owner and R, a member), the member agent M, T2 submitted with a commit, and one report R filed with a checked file. The rest was as before: Playwright's Chromium started with `e2e/child-env.mjs`'s environment, and output carrying IDs, states and counts only.
+
+This run was **clean: 17 passed, 0 failed, 0 not run**, using 2 test sign-ups.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Blocked wording | PASS | An attached EICAR file read "blocked by its scan, so it won't be filed". Cancel then removed it. |
+| Remove before filing | PASS | At 1440×900, a checked file left the form on **Remove** and read `removed`. |
+| A definite refusal | PASS | Two attached files both showed "checked". One was removed through the API, so **Submit report** was refused with the `file_not_available` words, and no report was added. |
+| Cancel after it | PASS | Cancel closed the form and removed the other file, with no "weren't removed" note. |
+| 375px light and dark | PASS | The filed report's file list, the Testing section and the form with an attached file (its list, **Remove** and **Submit report**) all fit, with no sideways scroll. The attached file showed "checked" both times. |
+| Dark mode | PASS | The page painted a dark background (luminance 0.005), and the Testing heading was light (0.830). |
+| Cancel with nothing sent | PASS | At both 375px runs, Cancel removed the attached file. |
+
+**The stuck "checking" row.** Every attached file reached its final state on the form: five attach steps, six files. Before the fixes, it stuck in 3 of 9 attach attempts across runs 2, 3 and 5. So this one run is consistent with the fix but doesn't prove it. A further run would make a recurrence that rare less likely to hide. If the row sticks again, the script now stops and prints each of the page's reads of that file: when it started, how it ended and how long it took, with no path or body.
+
+**Not run again here.** The reservation, departure, tester, API blocked-file and deletion checks are API-only and passed in runs 2, 3 and 5 above.

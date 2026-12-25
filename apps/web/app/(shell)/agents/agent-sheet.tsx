@@ -19,6 +19,7 @@ import { WorkroomCreationSection } from "./workroom-creation";
 import { WorkLogSettingsSection } from "./work-log-settings";
 import { announceStatus, isArchived, offeredSpecialists, oversightPath, profilePath, seenOf, wakeHost, wakeLabel, type AgentConnection, type AgentRoom } from "./model";
 import { Notice } from "@/components/design-system/layout";
+import { returnFocusIfFree } from "@/components/shell/return-focus";
 
 /** The server keeps retrying unreachable rooms on its own, so this only notices when it's finished. */
 export const DISCONNECT_CHECK_MS = 15_000;
@@ -401,10 +402,11 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
         <AlertDialogContent
           onEscapeKeyDown={() => setConfirming(null)}
           onCloseAutoFocus={(event) => {
-            // Back to what opened it, or, if that's gone, as after a disconnect, to the section it was in.
+            // Back to what opened it, or, if that's gone, as after a disconnect, to the section it was in. Not if the menu that
+            // opened it has been opened again meanwhile.
             event.preventDefault();
             const back = closedFrom.current;
-            (back?.isConnected ? back : connectionHeading.current)?.focus();
+            returnFocusIfFree(back?.isConnected ? back : connectionHeading.current);
           }}
         >
           {confirming?.kind === "disconnect" ? (

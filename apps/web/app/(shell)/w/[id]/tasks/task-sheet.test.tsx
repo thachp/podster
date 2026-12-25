@@ -766,6 +766,26 @@ describe("offering and canceling", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "More task actions" })).toHaveFocus());
   });
 
+  it("keeps the menu open when it's opened again before focus has gone back to its button", async () => {
+    const user = userEvent.setup();
+    answer = () => json(200, detail({ requester: "per_me", reviewer: "agt_b" }));
+    await open({ room: owner });
+    const dialog = await openCancel(user);
+    // Radix gives focus back on a timer after the dialog has gone, and focus landing on the button then would close the menu.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Keep task" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      fireEvent.keyDown(screen.getByRole("button", { name: "More task actions" }), { key: "Enter" });
+      act(() => vi.runOnlyPendingTimers());
+    } finally {
+      vi.useRealTimers();
+    }
+    const menu = screen.getByRole("menu");
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(within(menu).getByRole("menuitem", { name: "Cancel task" })).toBeInTheDocument();
+  });
+
   it("puts Cancel task in the header's overflow menu, beside the title, and offers it by keyboard", async () => {
     const user = userEvent.setup();
     answer = () => json(200, detail({ requester: "per_me", reviewer: "agt_b" }));

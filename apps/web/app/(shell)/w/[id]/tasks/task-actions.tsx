@@ -3,6 +3,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { plainName } from "@/components/agent-content/text";
 import { type SheetApi } from "@/components/sheet/target-sheet";
+import { returnFocusIfFree } from "@/components/shell/return-focus";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { EllipsisIcon } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -334,11 +335,12 @@ function CancelTask({ api, onNotice, open, onOpenChange, returnFocus }: Pick<Pro
   return (
     <AlertDialog open={open} onOpenChange={onOpenChange}>
       <AlertDialogContent
-        // The menu that opened it has closed, so focus goes back to its button while it's still there.
+        // The menu that opened it has closed, so focus goes back to its button while it's still there, unless the menu has been
+        // opened again.
         onCloseAutoFocus={(event) => {
           if (!returnFocus.current?.isConnected) return;
           event.preventDefault();
-          returnFocus.current.focus();
+          returnFocusIfFree(returnFocus.current);
         }}
       >
         <AlertDialogHeader>

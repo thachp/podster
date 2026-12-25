@@ -48,17 +48,17 @@ module.exports = () => {
     if (r.indexOf('type="email"') >= 0 || r.indexOf('email') >= 0 || r.indexOf('@') >= 0) fail('an organization invitation is not an email'); }
   // Only a guest form offers task creation: choosing Member drops the box (so it isn't sent), Guest brings it back.
   { const change = (name, props) => { for (const fn of global.__on.change) fn({ target: Object.assign({ dataset: { actChange: name, a: 'docs' } }, props) }); };
-    const form = () => row('docs'); const box = 'id="rmv-guest-tasks"';
+    const form = () => row('docs'); const box = 'id="rmv-guest-tasks-docs"';
     if (form().indexOf('data-act-change="rmv-role"') < 0 || form().indexOf('<option value="guest" selected>') < 0 || form().indexOf(box) < 0) fail('a guest form offers task creation');
-    change('rmv-guest-tasks', { checked: true }); __t.render(); if (!/id="rmv-guest-tasks"[^>]* checked>/.test(form())) fail('the tick survives a re-render');
+    change('rmv-guest-tasks', { checked: true }); __t.render(); if (!/id="rmv-guest-tasks-docs"[^>]* checked>/.test(form())) fail('the tick survives a re-render');
     change('rmv-role', { value: 'member' });
     if (form().indexOf('<option value="member" selected>') < 0 || form().indexOf(box) >= 0 || form().indexOf('Let these guests create tasks') >= 0) fail('a member form offers no task creation');
     change('rmv-role', { value: 'guest' });
-    if (!/id="rmv-guest-tasks"[^>]* checked>/.test(form())) fail('back to Guest, the box returns');
+    if (!/id="rmv-guest-tasks-docs"[^>]* checked>/.test(form())) fail('back to Guest, the box returns');
     change('rmv-role', { value: 'member' }); }
   click({ act: 'rmv-inv-cancel', a: 'docs' }); __t.render(); if (S.rmv.inv.docs || row('docs').indexOf('data-act="rmv-inv" data-a="docs"') < 0) fail('cancel the link form');
   click({ act: 'rmv-inv', a: 'docs' }); S.as = 'marco'; submit({ form: 'rmv-invite', a: 'docs' }); S.as = 'elena'; if (S.rmv.inv.docs !== 'form') fail('a member makes no link'); __t.render();
-  if (row('docs').indexOf('<option value="guest" selected>') < 0 || !/id="rmv-guest-tasks"[^>]*">/.test(row('docs'))) fail('a reopened form starts at Guest, unticked');
+  if (row('docs').indexOf('<option value="guest" selected>') < 0 || !/id="rmv-guest-tasks-docs"[^>]*">/.test(row('docs'))) fail('a reopened form starts at Guest, unticked');
   submit({ form: 'rmv-invite', a: 'docs' }); __t.render();
   if (S.rmv.inv.docs !== 'link' || row('docs').indexOf('data-rmv-link') < 0 || row('docs').indexOf('It\u2019s shown only once, so copy it now and send it to an admin of Rivera Labs.') < 0 || row('docs').indexOf('data-act="rmv-copy" data-a="docs">Copy link') < 0) fail('the link, shown once');
   { let copied = null; const was = Object.getOwnPropertyDescriptor(globalThis, 'navigator'); // Node has its own navigator, so define over it
@@ -72,7 +72,15 @@ module.exports = () => {
   S.agentRemoved = true; team();
   if (row('coder').indexOf('data-act="rmv-ask" data-a="coder"') < 0) fail('Coding Agent listed once removed');
   { const p = html.slice(html.indexOf('<h1>Team</h1>'), html.indexOf('data-rmv="list"')); if (p.indexOf('Coding Agent') >= 0) fail('removed Coding Agent still on the team'); }
-  click({ act: 'rmv-ask', a: 'coder' }); click({ act: 'rmv-yes', a: 'coder' }); click({ act: 'agent-remove' });
+  click({ act: 'rmv-ask', a: 'coder' }); click({ act: 'rmv-yes', a: 'coder' });
+  // Two invite forms open at once: no repeated id (render() restores focus by id), and each role menu acts on its own form.
+  { click({ act: 'rmv-inv', a: 'docs' }); click({ act: 'rmv-inv', a: 'coder' }); __t.render();
+    const ids = list().match(/ id="rmv-[^"]*"/g) || []; if (ids.length !== 6 || new Set(ids).size !== 6) fail('two open forms repeat an id: ' + ids.join(''));
+    for (const k of ['docs', 'coder']) for (const id of ['rmv-org-', 'rmv-role-']) if (row(k).indexOf('for="' + id + k + '"') < 0 || row(k).indexOf('id="' + id + k + '"') < 0) fail('label and field ' + id + k);
+    for (const fn of global.__on.change) fn({ target: { dataset: { actChange: 'rmv-role', a: 'coder' }, value: 'member' } });
+    if (row('coder').indexOf('id="rmv-guest-tasks-coder"') >= 0 || row('docs').indexOf('id="rmv-guest-tasks-docs"') < 0) fail('a role choice stays in its own form');
+    click({ act: 'rmv-inv-cancel', a: 'docs' }); click({ act: 'rmv-inv-cancel', a: 'coder' }); }
+  click({ act: 'agent-remove' });
   team(); if (S.rmv.cleared.coder || row('coder').indexOf('data-act="rmv-ask"') < 0) fail('a new removal stands again');
   S.as = 'elena'; location.hash = '#agent'; __t.fromHash(); if (html.indexOf('agent-undo') >= 0 || html.indexOf('>Undo<') >= 0 || html.indexOf('Let it back from Team \u203a Removed') < 0) fail('agent page points to Team, no Undo');
   S.agentRemoved = false;

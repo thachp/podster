@@ -203,12 +203,14 @@ export function versionsFromRead(read: TaskTestVersions): KnownVersion[] {
     switch (row.kind) {
       case "preview":
         if (row.release_id && row.build_id) {
-          const serving = row.serving === true ? "serving now" : row.serving === false ? "replaced" : null;
+          // Only "serving now" is said: not serving may mean replaced, but also the preview deleted or none served, so nothing more.
+          const serving = row.serving === true ? "serving now" : null;
           add({ key: `preview:${row.release_id}`, label: `Preview build ${row.build_id}`, sub: [commit, serving].filter(Boolean).join(" · ") || "a preview build", current, target: { kind: "preview", release_id: row.release_id } });
         }
         break;
       case "release":
         if (row.release_id) {
+          // "Release 3", as the demo names a release; the short ID only where the read gives no number.
           const name = typeof row.number === "number" ? `Release ${row.number}` : `Release ${shortRelease(row.release_id)}`;
           const state = row.live === true ? "live for customers" : "released to customers";
           add({ key: `release:${row.release_id}`, label: name, sub: [commit, row.contains_task === false ? `${state}, without this task's change` : state].filter(Boolean).join(" · "), current, target: { kind: "release", release_id: row.release_id } });

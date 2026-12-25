@@ -67,7 +67,7 @@ describe("the versions a reporter may name", () => {
     expect(versionsFromRead({ versions: [{ kind: "preview", release_id: "rel_x", current: false }, { kind: "commit", commit_sha: "nope", current: false }, { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false }, { kind: "commit", commit_sha: SHA, commit_match: "merge", current: false }] }).map((v) => v.key)).toEqual([`commit:${SHA}`]);
   });
 
-  it("names a release by its room number and says which is live and which preview build still serves, as the demo does", () => {
+  it("names a release by its room number and says which is live and which preview build serves now, as the demo does", () => {
     const versions = versionsFromRead({
       versions: [
         { kind: "preview", release_id: "rel_p2", build_id: "bld_2d8f61c4", commit_sha: PREVIEW, contains_task: true, serving: true, current: true },
@@ -79,7 +79,8 @@ describe("the versions a reporter may name", () => {
     });
     expect(versions.map((v) => [v.label, v.sub])).toEqual([
       ["Preview build bld_2d8f61c4", "commit c3c3c3c · serving now"],
-      ["Preview build bld_7c1e94a0", "commit b2b2b2b · replaced"],
+      // Not serving says nothing more: it may be replaced, or the preview deleted.
+      ["Preview build bld_7c1e94a0", "commit b2b2b2b"],
       ["Release 3", "commit b2b2b2b · live for customers"],
       ["Release 2", "commit a1a1a1a · released to customers, without this task's change"],
       // No number for a viewer who doesn't see the whole room: the short ID stays.

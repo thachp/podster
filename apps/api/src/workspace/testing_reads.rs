@@ -20,7 +20,9 @@ use super::testing::{
 };
 use super::*;
 use podster_core::release_status::{release_state_from_name, StopSeen};
-use podster_core::testing::{current_target, CurrentTarget, ReleaseKind, TestingStatus};
+use podster_core::testing::{
+    current_target, CurrentTarget, ReleaseKind, TaskVersions, TestingStatus,
+};
 use podster_policy::release::{authorize_release_list, ReleaseListView};
 use podster_policy::testing::{may_be_tester, may_name_preview, may_read_reports};
 
@@ -173,13 +175,17 @@ fn names_previews(sql: &SqlStorage, caller: &Caller) -> R<bool> {
 pub(super) fn task_versions(
     sql: &SqlStorage,
     who: &Participant,
-    task_id: &str,
+    read: VersionsRead,
     releases_on: bool,
     changes_shown: bool,
     stop: StopSeen,
 ) -> R<Value> {
-    person_only(&who.caller)?;
-    let (task, named) = readable_task(sql, &who.caller, task_id)?;
+    let VersionsRead {
+        task,
+        named,
+        versions,
+    } = read;
+    let task_id = task.id.as_str();
     // Which submissions the caller may see listed: as `getTask` filters them, or all of them through a tester row alone.
     let only_tester = named && !can_see_task(&who.caller, &task);
     let own: Option<std::collections::HashSet<u32>> =
@@ -198,7 +204,6 @@ pub(super) fn task_versions(
             )
         };
     let shown = |no: &u32| own.as_ref().is_none_or(|mine| mine.contains(no));
-    let versions = super::testing::task_versions(sql, task_id, None)?;
     let current = current_target(&versions);
     let mut out = Vec::new();
     if releases_on && names_previews(sql, &who.caller)? {
@@ -255,11 +260,13 @@ pub(super) fn task_versions(
                 continue;
             }
             listed += 1;
-            // A stored state the room doesn't recognise is never said live.
-            let live = row["state"]
+            // A stored state the room doesn't recognise refuses the read, as `listReleases` refuses it: it is never
+            // guessed at.
+            let state = row["state"]
                 .as_str()
                 .and_then(release_state_from_name)
-                .is_some_and(|state| served_now.of(state, row["script_name"].as_str()));
+                .ok_or_else(|| ApiError::internal("release state unknown"))?;
+            let live = served_now.of(state, row["script_name"].as_str());
             out.push(json!({
                 "kind": "release", "release_id": r.id, "commit_sha": r.commit_sha,
                 "number": if numbered { json!(int(&row["number"])) } else { Value::Null },
@@ -292,22 +299,69 @@ pub(super) fn task_versions(
     Ok(json!({ "versions": out }))
 }
 
+/// A versions read the caller may make: refused (`person_only`, `task_not_found`) before anything else is read, with the
+/// task and the room's versions of it read once.
+pub(super) struct VersionsRead {
+    task: Task,
+    named: bool,
+    versions: TaskVersions,
+}
+
+impl VersionsRead {
+    pub(super) fn authorize(sql: &SqlStorage, caller: &Caller, task_id: &str) -> R<VersionsRead> {
+        person_only(caller)?;
+        let (task, named) = readable_task(sql, caller, task_id)?;
+        let versions = super::testing::task_versions(sql, task_id, None)?;
+        Ok(VersionsRead {
+            task,
+            named,
+            versions,
+        })
+    }
+
+    /// Whether the room's versions hold a production release that was or is live, the only rows that say `live`.
+    fn any_release(&self) -> bool {
+        self.versions
+            .releases
+            .iter()
+            .any(|r| r.kind == ReleaseKind::Production && r.reached)
+    }
+}
+
 impl Workspace {
     /// `listTaskTestVersions` with what it reads outside the room: the deployment's release switch, managed repositories,
     /// and, for a release row's `live`, the content domain's stop. A refused caller is answered before any of them is
-    /// asked, and the stop only for a caller `listReleases` lets in while some release could be served by the room's
-    /// rows; unasked, it reads as stopped, so nothing is said live on a guess.
+    /// asked, and the stop only for a caller `listReleases` lets in while the task's versions hold a production release
+    /// and some release could be served by the room's rows; unasked, it reads as stopped, so nothing is said live on a
+    /// guess.
     pub(super) async fn task_versions_read(
         &self,
         sql: &SqlStorage,
         who: &Participant,
         task_id: &str,
     ) -> R<Value> {
-        person_only(&who.caller)?;
-        readable_task(sql, &who.caller, task_id)?;
+        let read = VersionsRead::authorize(sql, &who.caller, task_id)?;
+        // Test builds only: a room a test gave `test_versions_outside_reads` counts each time this read goes on to ask
+        // outside the room (the switches; the stop is counted by the moderation object's `test_stop_reads`), so a test
+        // can show a refused caller asks nothing.
+        #[cfg(feature = "failpoints")]
+        if !rows(
+            sql,
+            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'test_versions_outside_reads'",
+            vec![],
+        )?
+        .is_empty()
+        {
+            exec(
+                sql,
+                "INSERT INTO test_versions_outside_reads (what) VALUES ('switches')",
+                vec![],
+            )?;
+        }
         let releases_on = crate::releases::switched_on(&self.env).await;
         let changes_shown = super::provisioning::enabled(&self.env, sql)?;
         let stop = if releases_on
+            && read.any_release()
             && authorize_release_list(&who.caller).is_ok()
             && super::release_list::could_be_served(sql).unwrap_or(true)
         {
@@ -319,6 +373,6 @@ impl Workspace {
         } else {
             StopSeen::Unread
         };
-        task_versions(sql, who, task_id, releases_on, changes_shown, stop)
+        task_versions(sql, who, read, releases_on, changes_shown, stop)
     }
 }

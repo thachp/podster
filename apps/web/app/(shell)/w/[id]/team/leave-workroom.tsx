@@ -30,7 +30,7 @@ export function LeaveWorkroom({ base, room, describedBy, orgAdmin }: { base: str
         }
         confirm="Leave workroom"
         focusAfter={after}
-        action={() => commands.send(`${base}/leave`, {}, "You've left this workroom.", { onOk: () => router.push("/workrooms") })}
+        action={() => commands.send(`${base}/leave`, {}, "You've left this workroom.", { authority: true /* A no-op today: this command sends no policy version. Kept so it can't take an unchecked one if it ever gains one. */, onOk: () => router.push("/workrooms") })}
       />
       <div ref={after} tabIndex={-1} className="basis-full outline-none">
         <CommandNotice commands={commands} />

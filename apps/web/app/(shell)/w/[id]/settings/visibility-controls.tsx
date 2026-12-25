@@ -6,6 +6,7 @@ import { visibleName, visibleText } from "@/lib/public/visible-text";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { Button } from "@/components/ui/button";
 import { CommandNotice, useCommands, type Outcome } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import { demoConflictText, explainDemoRoomOnlyRefusal, explainVisibilityRefusal, openingSummary, publishBlock, STALE_PREVIEW, suspensionReason, topicLabel, TOPICS, workflowLabel, type PublicPreview, type RoomVisibility } from "./visibility-model";
@@ -71,7 +72,7 @@ export function PreviewFields({ preview }: { preview: PublicPreview }) {
 export function VisibilityControls({ roomId, state, isOwner, archived, ideaHold = null }: { roomId: string; state: RoomVisibility; isOwner: boolean; archived: boolean; ideaHold?: IdeaRewardsHold | null }) {
   const early = useEarlyInput<HTMLDivElement>();
   // Neither command takes a policy version: publishing names the view instead.
-  const commands = useCommands(null);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const { send, clear, hush, retrying } = commands;
   // Said in place of the commands' notice after the Demo's command met a conflict and the visibility was read again.
   const [demoNote, setDemoNote] = useState<string | null>(null);
@@ -103,6 +104,8 @@ export function VisibilityControls({ roomId, state, isOwner, archived, ideaHold 
 
   const publish = () =>
     send<RoomVisibility>(`${base}/visibility`, { visibility: "public", view_hash: state.view_hash }, "This workroom is public now, under a new link.", {
+      // A no-op today: this command sends no policy version. Kept so it can't take an unchecked one if it ever gains one.
+      authority: true,
       method: "PUT",
       explain: (code, status) => explainVisibilityRefusal(code, status, ideaHold),
       conflict: STALE_PREVIEW,
@@ -125,6 +128,8 @@ export function VisibilityControls({ roomId, state, isOwner, archived, ideaHold 
     const alsoDemos = demoRoomOnly && demos.length > 0;
     setDemoNote(null);
     const outcome = await send<RoomVisibility>(`${base}/visibility`, { visibility: "private", end_public_claims: endClaims }, privateText, {
+      // A no-op today: this command sends no policy version. Kept so it can't take an unchecked one if it ever gains one.
+      authority: true,
       method: "PUT",
       explain: explainVisibilityRefusal,
       onOk: () => setEndClaims(false),

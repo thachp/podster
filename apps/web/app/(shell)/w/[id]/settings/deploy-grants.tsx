@@ -5,6 +5,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { Button } from "@/components/ui/button";
 import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands, type Send } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import type { Member } from "../team/model";
@@ -34,13 +35,13 @@ export type DeployGrantsProps = {
  * only where they say this viewer manages it. Rust decides each grant again, and checks it again at every release.
  */
 export function DeployGrants({ roomId, read, policyVersion, viewerId, names }: DeployGrantsProps) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send } = commands;
   const titleId = useId();
   const after = useRef<HTMLDivElement>(null);
   const label = (id: string) => (id === viewerId ? "You" : plainName(names[id] ?? id));
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/repository/grants`;
-  const take = (grantId: string) => send(`${base}/${encodeURIComponent(grantId)}`, {}, "Deployment grant taken back.", { method: "DELETE", explain: explainDeployGrantRefusal });
+  const take = (grantId: string) => send(`${base}/${encodeURIComponent(grantId)}`, {}, "Deployment grant taken back.", { authority: true, method: "DELETE", explain: explainDeployGrantRefusal });
 
   return (
     <section aria-labelledby={titleId} className="space-y-3">
@@ -126,6 +127,7 @@ export function DeployGrantForm({ roomId, viewerId, members, ownerId = null, roo
     const body: Record<string, unknown> = { principal_id: who, action: "deploy" };
     if (expiry.at !== null) body.expires_at = expiry.at;
     await send(base, body, `Gave ${label(who)} a deployment grant. Each release it asks for still needs the owner's or an admin's approval.`, {
+      authority: true,
       focus: true,
       explain: explainDeployGrantRefusal,
       onOk: () => {

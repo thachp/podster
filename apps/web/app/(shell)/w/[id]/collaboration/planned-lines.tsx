@@ -9,6 +9,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CommandNotice, useCommands, type Send } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import { explainRefusal } from "../team/model";
@@ -41,7 +42,7 @@ type Props = {
  * If a read ever leaves them out, this section doesn't appear, so nobody is told there are none.
  */
 export function PlannedLines({ roomId, lines, external, roles, canManage, archived, policyVersion }: Props) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, noticeRef } = commands;
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/collaboration/planned`;
   const writable = canManage && !archived;
@@ -80,7 +81,7 @@ export function PlannedLines({ roomId, lines, external, roles, canManage, archiv
                     description="This changes nobody's access and no task. Add the line again if you change your mind."
                     confirm="Remove line"
                     focusAfter={noticeRef}
-                    action={() => send(`${base}/${encodeURIComponent(line.id)}`, {}, "Planned line removed.", { method: "DELETE", explain: explainPlannedRefusal })}
+                    action={() => send(`${base}/${encodeURIComponent(line.id)}`, {}, "Planned line removed.", { authority: true, method: "DELETE", explain: explainPlannedRefusal })}
                   />
                 ) : null}
               </li>

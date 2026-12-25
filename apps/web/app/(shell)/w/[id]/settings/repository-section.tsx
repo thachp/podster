@@ -4,6 +4,7 @@ import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { visibleText } from "@/lib/public/visible-text";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD } from "../team/field";
 import { StateBadge } from "./state-badge";
@@ -43,7 +44,8 @@ function Warning({ name, organization }: { name?: string; organization: string |
  * owner's and admins' controls are offered from it as a hint, and Rust decides every request.
  */
 export function RepositorySection({ roomId, state, runsRepository, archived, relink = null }: { roomId: string; state: RoomRepository; runsRepository: boolean; archived: boolean; relink?: Relink | null }) {
-  const commands = useCommands(null);
+  // `authority: true` on these commands is a no-op today: they send no policy version. Kept so they can't take an unchecked one if they ever gain one.
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const { send, clear, retrying } = commands;
   const ids = { name: useId(), problem: useId(), hint: useId() };
   const [name, setName] = useState("");
@@ -69,8 +71,8 @@ export function RepositorySection({ roomId, state, runsRepository, archived, rel
   const upstreamName = repository?.upstream_full_name ? visibleText(repository.upstream_full_name) : null;
   const upstreamUrl = repository?.upstream_full_name ? repositoryUrl(repository.upstream_full_name) : null;
 
-  const create = () => send(base, { name, visibility: "public" }, "Asked for the repository. Setup runs now; reload to see the result.", { explain: explainRepositoryRefusal, onOk: () => setName("") });
-  const retry = () => send(`${base}/retry`, {}, "Setup is running again. Reload to see the result.", { explain: explainRepositoryRefusal });
+  const create = () => send(base, { name, visibility: "public" }, "Asked for the repository. Setup runs now; reload to see the result.", { authority: true, explain: explainRepositoryRefusal, onOk: () => setName("") });
+  const retry = () => send(`${base}/retry`, {}, "Setup is running again. Reload to see the result.", { authority: true, explain: explainRepositoryRefusal });
 
   // Try again, or a new repository instead. Back from GitHub, the person is already trying again.
   const [relinking, setRelinking] = useState<"choose" | "link" | "new">(relink?.outcome ? "link" : "choose");

@@ -182,7 +182,7 @@ export function TeamScreen(props: TeamProps) {
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     {member.kind === "person" && member.role === "member" && canManage && !archived && !self && !isOutsidePerson(member, roomOrg) ? (
-                      <PersonPresetSelect name={name} current={personPreset(member)} describedBy={nameId} onChange={(preset) => send(`${base}/members/${encodeURIComponent(member.principal_id)}/access`, { preset }, `${name} now has ${PRESET_LABELS[preset]} access here.`, { method: "PUT" })} />
+                      <PersonPresetSelect name={name} current={personPreset(member)} describedBy={nameId} onChange={(preset) => send(`${base}/members/${encodeURIComponent(member.principal_id)}/access`, { preset }, `${name} now has ${PRESET_LABELS[preset]} access here.`, { authority: true, method: "PUT" })} />
                     ) : null}
                     {member.kind === "agent" && (canManage || viewer.adminOrgs.includes(member.org_id)) ? (
                       <DsButton kind="plain" size="sm" asChild className={MOBILE_TARGET}>
@@ -199,7 +199,7 @@ export function TeamScreen(props: TeamProps) {
                         description="Admins manage agents' access in this workroom. They can also set up this workroom's repository and grant push or merge on it. They can't appoint other admins."
                         confirm="Make admin"
                         focusAfter={noticeRef}
-                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "admin" }, "They're now an admin of this workroom.")}
+                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "admin" }, "They're now an admin of this workroom.", { authority: true })}
                       />
                     ) : null}
                     {member.kind === "person" && isOwner && !archived && member.role === "admin" ? (
@@ -210,7 +210,7 @@ export function TeamScreen(props: TeamProps) {
                         description="They stay in the workroom as a member, and can't manage access any more."
                         confirm="Remove admin"
                         focusAfter={noticeRef}
-                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "member" }, "They're no longer an admin. They stay as a member.")}
+                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}/role`, { role: "member" }, "They're no longer an admin. They stay as a member.", { authority: true })}
                       />
                     ) : null}
                     {member.kind === "person" && !self && (member.role === "admin" ? isOwner : canManage) ? (
@@ -223,7 +223,7 @@ export function TeamScreen(props: TeamProps) {
                         description="They lose access to this workroom straight away. Tasks follow the departure rules, and history stays."
                         confirm="Revoke access"
                         focusAfter={noticeRef}
-                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}`, {}, "Access revoked.", { method: "DELETE" })}
+                        action={() => send(`${base}/members/${encodeURIComponent(member.principal_id)}`, {}, "Access revoked.", { authority: true, method: "DELETE" })}
                       />
                     ) : null}
                     {member.kind === "person" && self ? <LeaveWorkroom base={base} room={room} describedBy={nameId} orgAdmin={viewer.adminOrgs.some((org) => org !== roomOrg)} /> : null}
@@ -294,14 +294,14 @@ function AddParticipants({ show, base, isOwner, canAdd, orgs, agents, agentsPart
     const chosen = available.find((option) => option.id === agent);
     if (!chosen) return;
     setPending("agent");
-    await send(`${base}/members`, { principal_id: chosen.id, kind: "agent", org_id: chosen.org_id, role: agentRole }, "Agent added. It will see this at its next session or wake.", { focus: true, onOk: () => setAgent("") });
+    await send(`${base}/members`, { principal_id: chosen.id, kind: "agent", org_id: chosen.org_id, role: agentRole }, "Agent added. It will see this at its next session or wake.", { authority: true, focus: true, onOk: () => setAgent("") });
     setPending(null);
   };
 
   const addPerson = async (event: FormEvent) => {
     event.preventDefault();
     setPending("person");
-    await send(`${base}/members`, { principal_id: person.trim(), kind: "person", org_id: personOrg, role: personRole }, "Person added.", { focus: true, onOk: () => setPerson("") });
+    await send(`${base}/members`, { principal_id: person.trim(), kind: "person", org_id: personOrg, role: personRole }, "Person added.", { authority: true, focus: true, onOk: () => setPerson("") });
     setPending(null);
   };
 
@@ -429,7 +429,7 @@ function PendingInvitations({ openings, base, room, archived, invitations, orgLa
                 confirm="Withdraw invitation"
                 destructive
                 focusAfter={focusAfter}
-                action={() => send(`${base}/invitations/${encodeURIComponent(invitation.id)}`, {}, "Invitation withdrawn. Its link no longer works.", { method: "DELETE" })}
+                action={() => send(`${base}/invitations/${encodeURIComponent(invitation.id)}`, {}, "Invitation withdrawn. Its link no longer works.", { authority: true, method: "DELETE" })}
               />
               )}
             </li>

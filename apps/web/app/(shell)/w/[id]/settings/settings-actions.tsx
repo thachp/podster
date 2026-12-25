@@ -1,6 +1,7 @@
 "use client";
 
 import { useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { RepositoryGrantForm, type RepositoryGrantFormProps } from "../team/repository-grants";
 import { TeamActions, type TeamAction } from "../team/team-actions";
 import { DeployGrantForm, type DeployGrantFormProps } from "./deploy-grants";
@@ -22,8 +23,12 @@ export type SettingsActionsProps = {
  * the server answered, a refusal included, is said in the dialog in the words the form used.
  */
 export function SettingsActions({ repository, deploy }: SettingsActionsProps) {
-  const repositoryCommands = useCommands(repository?.policyVersion ?? null);
-  const deployCommands = useCommands(deploy?.policyVersion ?? null);
+  // One version for both, shared with the rest of the room, so a grant just given doesn't make the next one stale.
+  // With neither offered there's no room to read and nothing is sent; the path is never used then (a null version never reads).
+  const roomId = repository?.roomId ?? deploy?.roomId ?? null;
+  const readPath = roomId === null ? "" : roomPath(roomId);
+  const repositoryCommands = useCommands(useRoomVersion(readPath, roomId === null ? null : (repository?.policyVersion ?? null)));
+  const deployCommands = useCommands(useRoomVersion(readPath, roomId === null ? null : (deploy?.policyVersion ?? null)));
   const actions: TeamAction[] = [];
   if (repository)
     actions.push({

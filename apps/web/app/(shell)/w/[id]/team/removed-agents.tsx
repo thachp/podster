@@ -74,7 +74,7 @@ export function RemovedAgents({ agents, isOwner, archived, base, label, orgName,
                     description={`This clears ${isOwner ? "your" : "the workroom's"} removal. It doesn't rejoin by itself: ${org} needs an invitation, and an admin there accepts it with ${name}.`}
                     confirm="Let it back"
                     focusAfter={focusAfter}
-                    action={() => send(`${base}/members/${encodeURIComponent(agent.id)}/clear-removal`, {}, `Removal cleared. Invite ${known ? org : "its organization"} to bring ${name} back.`, { explain: explainClearRefusal })}
+                    action={() => send(`${base}/members/${encodeURIComponent(agent.id)}/clear-removal`, {}, `Removal cleared. Invite ${known ? org : "its organization"} to bring ${name} back.`, { authority: true, explain: explainClearRefusal })}
                   />
                 ) : null}
                 {agent.state === "cleared" && !archived && !open ? (

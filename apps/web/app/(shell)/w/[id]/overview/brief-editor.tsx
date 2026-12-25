@@ -9,6 +9,7 @@ import { Button } from "@/components/design-system/button";
 import { MarkdownField } from "@/components/markdown-editor/markdown-field";
 import { AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { FIELD } from "../team/field";
 
 export const MAX_GOAL_BYTES = 2048;
@@ -60,7 +61,7 @@ type Common = {
  * cancels, and an empty goal can't be saved. The page changes only once the server has answered.
  */
 export function GoalEditor({ roomId, policyVersion, canEdit, goal }: Common & { goal: string | null }) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState<string | null>(null);
   const [pending, setPending] = useState(false);
@@ -177,7 +178,7 @@ export function GoalEditor({ roomId, policyVersion, canEdit, goal }: Common & { 
  * one starts from an outline.
  */
 export function BriefBodyEditor({ roomId, policyVersion, canEdit, author, external, context }: Common & { author: AgentAuthor; external: boolean; context: string | null }) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState<string | null>(null);
   const [pending, setPending] = useState(false);

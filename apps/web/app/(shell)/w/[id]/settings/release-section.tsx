@@ -7,6 +7,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { Button } from "@/components/ui/button";
 import { visibleText } from "@/lib/public/visible-text";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { MOBILE_TARGET } from "../team/field";
 import { dayOf, explainReleaseRefusal, releaseConflict, WHAT_AN_APP_IS, type ReleaseView } from "./release-model";
@@ -33,7 +34,7 @@ const Row = ({ term, children, mono = false }: { term: string; children: React.R
  * strings the server resolved ("you", a name, or null for nobody named), never as a function.
  */
 export function ReleaseSection({ roomId, view, mayConfigure, archived, setByName = null, grants = null }: { roomId: string; view: ReleaseView; mayConfigure: boolean; archived: boolean; setByName?: string | null; grants?: Omit<DeployGrantsProps, "roomId"> | null }) {
-  const commands = useCommands(null);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
   const reasonId = useId();
@@ -50,6 +51,8 @@ export function ReleaseSection({ roomId, view, mayConfigure, archived, setByName
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/release-config`;
   const setEnabled = (enabled: boolean) =>
     send(base, { enabled, expected_version: config.version }, enabled ? "Release is on. Nothing is published until a release is asked for and approved." : "Release is off. This workroom's app is being unpublished.", {
+      // A no-op today: this command sends no policy version. Kept so it can't take an unchecked one if it ever gains one.
+      authority: true,
       method: "PUT",
       explain: explainReleaseRefusal,
       conflict: releaseConflict,

@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { explainRefusal } from "../team/model";
 import { MONTHLY_LIMITS } from "../ideas/model";
 import { IDEAS_WHO } from "./planning-text";
@@ -13,7 +14,7 @@ import { IDEAS_WHO } from "./planning-text";
  * the list sends nothing. Never optimistic: the saved value is the server's.
  */
 export function IdeasLimit({ roomId, limit, policyVersion, mayChange, archived }: { roomId: string; limit: number; policyVersion: number | null; mayChange: boolean; archived: boolean }) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(`${roomPath(roomId)}/ideas/settings`, policyVersion));
   const [pending, setPending] = useState(false);
   const [chosen, setChosen] = useState(limit);
   if (!mayChange || archived || policyVersion === null) {

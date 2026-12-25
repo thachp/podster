@@ -2,6 +2,7 @@ import Link from "next/link";
 import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
 import { Notice } from "@/components/design-system/layout";
 import { ReportRoom } from "@/components/shell/shell-room";
+import { RoomVersionScope } from "@/lib/room-version";
 import { settingsHref } from "./settings/settings-model";
 
 /** The room's pages are in the Sidebar, under its card, and the top bar's breadcrumb names the room. */
@@ -27,7 +28,8 @@ export default async function WorkroomLayout({ params, children }: { params: Pro
           )}
         </Notice>
       ) : null}
-      {children}
+      {/* One policy version for every form in the room, so a change of ours doesn't make the next form's stale. */}
+      <RoomVersionScope key={room.id}>{children}</RoomVersionScope>
     </div>
   );
 }

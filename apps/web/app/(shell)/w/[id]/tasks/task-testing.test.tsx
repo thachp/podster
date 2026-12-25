@@ -111,8 +111,8 @@ const MERGE_SHA = "b2".repeat(20);
 /** The read for a person who may view the room's previews: a served preview build, a live release, then commits and submissions. */
 const withPreviews = {
   versions: [
-    { kind: "preview", release_id: "rel_prev", build_id: "bld_2d8f61c4", commit_sha: PREVIEW_SHA, contains_task: true, current: true },
-    { kind: "release", release_id: "rel_live", commit_sha: MERGE_SHA, contains_task: true, current: false },
+    { kind: "preview", release_id: "rel_prev", build_id: "bld_2d8f61c4", commit_sha: PREVIEW_SHA, contains_task: true, serving: true, current: true },
+    { kind: "release", release_id: "rel_live", commit_sha: MERGE_SHA, number: 3, live: true, contains_task: true, current: false },
     { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false },
     { kind: "commit", commit_sha: MERGE_SHA, commit_match: "merge", current: false },
     { kind: "submission", submission_no: 1, current: false },
@@ -128,8 +128,8 @@ describe("Report a test's version picker (listTaskTestVersions)", () => {
     const picker = within(form).getByRole("group", { name: "Version you tested" });
     const radios = within(picker).getAllByRole("radio");
     expect(radios.map((r) => r.closest("label")?.textContent)).toEqual([
-      "Preview build bld_2d8f61c4 · currentcommit c3c3c3c",
-      "Release rel_livecommit b2b2b2b · released to customers",
+      "Preview build bld_2d8f61c4 · currentcommit c3c3c3c · serving now",
+      "Release 3commit b2b2b2b · live for customers",
       "Commit a1a1a1asubmission 1",
       "Commit b2b2b2bthis task's merge",
       "Submission 1commit a1a1a1a",

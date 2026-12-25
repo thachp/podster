@@ -258,9 +258,20 @@ export const verbFor = (event: Pick<HistoryEvent, "type" | "prior_status"> & { r
   event.type === "task.specialist_ran" ? specialistVerb(event.specialist_run) :
   isReofferingEdit(event) ? "edited the instructions or criteria, so this needs accepting again" : isSelfReviewedMerge({ type: event.type, reason: event.reason ?? null }) ? (SELF_REVIEWED_VERBS[event.type] ?? "changed this task") : (VERBS[event.type] ?? "changed this task");
 
+/**
+ * Whether this is the narrow read someone gets who reads the task only as its named tester (TESTING.md section 3), told by
+ * what that read leaves out: no history at all (every other read has at least the task's creation), no `change` key and no
+ * conversation. It only decides what to leave unsaid; the server decided what the read holds.
+ */
+export const isTesterOnlyRead = (detail: Pick<TaskDetail, "history" | "change" | "visible">) => detail.history.length === 0 && detail.change === undefined && detail.visible?.conversation === false;
+
 /** Who wrote the brief: the last person to create or edit it. The history is the only place that carries an organization and `external` for it. */
-/** Who the task's brief is attributed to: the last editor, for the author line only. It never makes links clickable, since an edit of any field counts. */
-export function briefAuthor(detail: Pick<TaskDetail, "task" | "history">) {
+/**
+ * Who the task's brief is attributed to: the last editor, for the author line only. It never makes links clickable, since an
+ * edit of any field counts. Null for a named tester's narrow read, whose empty history says nothing about who wrote it.
+ */
+export function briefAuthor(detail: Pick<TaskDetail, "task" | "history" | "change" | "visible">) {
+  if (isTesterOnlyRead(detail)) return null;
   // The first event creates the task, and it's `task.offered` when the task starts with an assignee. Later offers change nothing in the brief.
   const event = detail.history.findLast((entry) => entry.type === "task.updated" || isReofferingEdit(entry)) ?? detail.history[0];
   return event ? { id: event.from.id, org: event.from.org, external: event.external } : { id: detail.task.requester, org: undefined, external: false };

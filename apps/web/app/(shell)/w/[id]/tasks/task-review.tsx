@@ -127,7 +127,7 @@ function useRoomPrivate(workspace: string, wanted: boolean) {
  * least, and never more than fits); the body scrolls under a header that keeps the title and its close button in view.
  * Ticking a criterion is the viewer's own and stays on this screen: nothing sends it, records it or waits for it.
  */
-export function ReviewPopover({ api, onNotice, criteria, author, external }: { api: SheetApi<LoadedTask>; onNotice: (notice: string | null) => void; criteria: string | null; author: AgentAuthor; external: boolean }) {
+export function ReviewPopover({ api, onNotice, criteria, author, external }: { api: SheetApi<LoadedTask>; onNotice: (notice: string | null) => void; criteria: string | null; author: AgentAuthor | null; external: boolean }) {
   const { data, run, saving, setDirty } = api;
   const submission = data.task.submission_no;
   const [open, setOpen] = useState(false);
@@ -254,7 +254,7 @@ export function ReviewPopover({ api, onNotice, criteria, author, external }: { a
               <h3 className="text-sm font-medium">Acceptance criteria</h3>
               {checklist ? (
                 <article className="min-w-0 space-y-2 rounded-lg border p-3">
-                  <AuthorLine author={author} external={external} />
+                  {author ? <AuthorLine author={author} external={external} /> : null}
                   <p className="text-xs text-muted-foreground">
                     {ticked} of {checklist.length} checked. Your ticks stay on this screen: they aren&apos;t sent or recorded.
                   </p>

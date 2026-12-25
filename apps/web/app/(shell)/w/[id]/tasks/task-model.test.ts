@@ -268,11 +268,16 @@ describe("briefAuthor after an edit", () => {
   const event = (over: Partial<HistoryEvent>): HistoryEvent => ({ id: "e", type: "task.created", from: { id: "per_r", org: "o" }, external: false, reason: null, prior_status: null, new_status: "open", task_version: 1, created_at: 1, ...over });
   it("credits whoever edited accepted work, though it's recorded as an offer", () => {
     const history = [event({}), event({ type: "task.offered", prior_status: "accepted", from: { id: "per_e", org: "o" } })];
-    expect(briefAuthor({ task: task(), history }).id).toBe("per_e");
+    expect(briefAuthor({ task: task(), history })?.id).toBe("per_e");
   });
   it("doesn't credit someone who only offered it", () => {
     const history = [event({}), event({ type: "task.offered", prior_status: "open", from: { id: "per_e", org: "o" } })];
-    expect(briefAuthor({ task: task(), history }).id).toBe("per_r");
+    expect(briefAuthor({ task: task(), history })?.id).toBe("per_r");
+  });
+  it("credits nobody on a named tester's narrow read, rather than the requester", () => {
+    expect(briefAuthor({ task: task(), history: [], visible: { submissions: "own", conversation: false } })).toBeNull();
+    // A read with no history that isn't the narrow one, such as an older read, still falls back to the requester.
+    expect(briefAuthor({ task: task(), history: [], change: null, visible: { submissions: "own", conversation: false } })?.id).toBe(task().requester);
   });
 });
 

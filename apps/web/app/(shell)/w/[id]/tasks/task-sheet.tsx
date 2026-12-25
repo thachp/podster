@@ -32,7 +32,7 @@ import { DeliverableRows, DeliverableSection, DeliverableView } from "./delivera
 import { SubmissionWorkLog } from "./task-work-log";
 import { anchorClass, CopyLink, messageAnchor, submissionAnchor, useAnchorArrival, type LinkTo } from "./task-links";
 import { TaskDemoSection, TaskDesignRefs, useRoomDemo } from "./task-demo";
-import { briefAuthor, flagText, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
+import { briefAuthor, flagText, isTesterOnlyRead, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { SheetColumns } from "@/components/design-system/sheet-columns";
@@ -257,7 +257,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   // Archive task and Restore to Board (issue 833): completed tasks only, for the owner, admins and coordinators.
   const canArchive = !archived && !showEdit && showInline === null && held.current.task.status === "completed" && mayArchiveTasks(held.current.room, role);
   const brief = briefAuthor(held.current);
-  const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
+  const briefBy = brief ? { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me } : null;
   const startEdit = () => {
     setNotice(null);
     setEditing(true);
@@ -318,7 +318,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         me={me}
         names={names}
         can={can}
-        review={can.review ? <ReviewPopover key={version} api={actionsApi} onNotice={setNotice} criteria={held.current.task.acceptance_criteria} author={briefBy} external={brief.external} /> : undefined}
+        review={can.review ? <ReviewPopover key={version} api={actionsApi} onNotice={setNotice} criteria={held.current.task.acceptance_criteria} author={briefBy} external={brief?.external ?? false} /> : undefined}
       />
       <TaskPaymentPanel api={actionsApi} payment={payment} me={me} names={names} role={role} archived={archived} />
       {/* The Sheet's own target: a task ID on the Board, a room-qualified one on Today. */}
@@ -361,7 +361,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         editInstructions={mayInline ? pencil("instructions", "Edit instructions") : undefined}
         onEditInstructions={mayInline ? () => startInline("instructions") : undefined}
         instructionsEditor={showInline === "instructions" ? inlineEditor("instructions") : undefined}
-        deliverable={<DeliverableSection key={`deliverable:${version}`} api={actionsApi} may={can.edit && !archived && !showEdit && showInline === null} archived={archived} author={briefBy} external={brief.external} onNotice={setNotice} />}
+        deliverable={<DeliverableSection key={`deliverable:${version}`} api={actionsApi} may={can.edit && !archived && !showEdit && showInline === null} archived={archived} author={briefBy} external={brief?.external ?? false} onNotice={setNotice} />}
         editing={
           showEdit ? (
             <div className="space-y-3">
@@ -403,7 +403,7 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
         <div hidden={tab !== "release"}>
           {data.change ? (
             <TaskReleasePanel workspace={data.workspace} taskId={task.id} change={data.change} mergeControl={isArchivedRoom(data.room) ? null : <MergeControl api={api} me={me} />} deployment={<DeploymentStageRow workspace={data.workspace} taskId={task.id} change={data.change} />} />
-          ) : (
+          ) : isTesterOnlyRead(data) ? null : (
             <p className="text-sm text-muted-foreground">No pull request is linked to this task, so there&apos;s nothing to release from here.</p>
           )}
         </div>
@@ -446,7 +446,7 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
   const onText = onEditInstructions ?? onEdit;
   const { task } = data;
   const brief = briefAuthor(data);
-  const briefBy = { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me };
+  const briefBy = brief ? { name: nameOf(brief.id, me, names), kind: kindOf(brief.id), organization: brief.org ? (orgNames[brief.org] ?? brief.org) : undefined, viewer: brief.id === me } : null;
   return (
     editing ?? (
       <>
@@ -474,7 +474,7 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
           >
             {/* Task fields never keep clickable links: the last editor isn't the author of every word (anyone's edit, even of the
                 due date alone, records task.updated), so links show their address as text whoever wrote or edited them. */}
-            <AgentContent author={briefBy} external={brief.external} body={task.instructions} diagrams />
+            <AgentContent author={briefBy} external={brief?.external ?? false} body={task.instructions} diagrams />
           </div>
         )}
       </section>
@@ -482,13 +482,13 @@ export function Brief({ data, me, names, orgNames, onEdit, editRef, editing, edi
       {deliverable ?? (
         <section className="space-y-2">
           <h3 className="font-medium">Deliverable</h3>
-          <DeliverableView task={task} author={briefBy} external={brief.external} />
+          <DeliverableView task={task} author={briefBy} external={brief?.external ?? false} />
         </section>
       )}
       <section className="space-y-2">
         <h3 className="font-medium">Acceptance criteria</h3>
         {/* Written by the requester. Any checked box in it is the author's own, and AgentContent says Podster hasn't verified it. */}
-        {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief.external} body={task.acceptance_criteria} diagrams /> : <p className="text-sm text-muted-foreground">None given.</p>}
+        {task.acceptance_criteria ? <AgentContent author={briefBy} external={brief?.external ?? false} body={task.acceptance_criteria} diagrams /> : <p className="text-sm text-muted-foreground">None given.</p>}
       </section>
       </>
     )
@@ -677,6 +677,8 @@ export function Discussion({ data, me, names, orgNames, linkTo, marked = null }:
 
 /** What happened to the task, newest first, with the reasons people gave where the viewer may read them. */
 export function Activity({ data, me, names, orgNames }: SectionProps) {
+  // A named tester's read carries no history, which isn't the same as nothing having happened.
+  if (isTesterOnlyRead(data)) return <p className="text-sm text-muted-foreground">Activity isn&apos;t shown to testers.</p>;
   if (data.history.length === 0) return <p className="text-sm text-muted-foreground">Nothing has happened yet.</p>;
   return (
     <>

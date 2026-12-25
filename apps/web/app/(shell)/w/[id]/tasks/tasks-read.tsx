@@ -1,11 +1,10 @@
-import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/server";
 import { loadWorkroom } from "@/lib/workroom";
 import { isOutage, loadCycles, loadNames, loadPlan, loadTasks, orgNamesOf, orgRows } from "./load-tasks";
 import { planSummary } from "./plan-summary";
 import { summaryOf, type Room } from "./task-model";
 import { BOARD_QUERY } from "./task-views";
-import { KeptTasksScreen, TaskSheetOnly } from "./tasks-screen";
+import { KeptTasksScreen } from "./tasks-screen";
 
 export async function TasksRead({ id }: { id: string }) {
   const orgs = orgRows(await getOrganizations());
@@ -16,10 +15,5 @@ export async function TasksRead({ id }: { id: string }) {
   // An outage isn't an empty list, and can keep what's on screen. Any other failure may mean access is gone, so the tasks go too.
   if ([tasks, identity].every(isOutage)) return <KeptTasksScreen key={id} read={null} />;
   // A task a link names still opens from its own read, which the server decides, as for a named tester whose list can't be read.
-  return (
-    <>
-      <ReadFailure />
-      {identity.ok ? <TaskSheetOnly room={room as Room} me={identity.data.id} names={names} orgNames={orgNamesOf(orgs)} /> : null}
-    </>
-  );
+  return <KeptTasksScreen key={id} read={null} lost sheetOnly={identity.ok ? { room: room as Room, me: identity.data.id, names, orgNames: orgNamesOf(orgs) } : null} />;
 }

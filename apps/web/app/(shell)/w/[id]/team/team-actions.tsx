@@ -5,6 +5,7 @@ import { ChevronDownIcon, XIcon } from "lucide-react";
 import { Dialog } from "radix-ui";
 import { useRef, useState, type ReactNode, type RefObject } from "react";
 import { Button } from "@/components/design-system/button";
+import { returnFocusIfFree } from "@/components/shell/return-focus";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuSub, DropdownMenuSubContent, DropdownMenuSubTrigger, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
 import { CommandNotice, type Send, type useCommands } from "./commands";
 import { MOBILE_TARGET } from "./field";
@@ -96,10 +97,10 @@ export function TeamActions({ actions }: { actions: TeamAction[] }) {
           <Dialog.Content
             aria-describedby={open?.description ? "team-action-description" : undefined}
             onInteractOutside={(event) => event.preventDefault()}
-            // The menu that opened it has closed, so focus goes back to its button.
+            // The menu that opened it has closed, so focus goes back to its button, unless the menu has been opened again.
             onCloseAutoFocus={(event) => {
               event.preventDefault();
-              trigger.current?.focus();
+              returnFocusIfFree(trigger.current);
             }}
             className="fixed top-1/2 left-1/2 z-50 max-h-[calc(100vh-64px)] w-[min(640px,calc(100vw-32px))] -translate-x-1/2 -translate-y-1/2 space-y-4 overflow-y-auto rounded-[14px] border border-border bg-popover p-6 text-popover-foreground shadow-raised outline-none"
           >

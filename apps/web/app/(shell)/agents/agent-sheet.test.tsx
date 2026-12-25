@@ -1,4 +1,4 @@
-import { act, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
@@ -67,6 +67,27 @@ async function askToDisconnect() {
 const commands = () => calls.filter((call) => call.method !== "GET");
 
 describe("the agent Sheet", () => {
+  it("keeps the menu open when it's opened again before focus has gone back to its button", async () => {
+    render(<Screen />);
+    await opened();
+    await askToDisconnect();
+    const dialog = await screen.findByRole("alertdialog");
+    // Radix gives focus back on a timer after the dialog has gone, and focus landing on the button then would close the menu.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Keep connected" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      fireEvent.keyDown(more(), { key: "Enter" });
+      act(() => vi.runOnlyPendingTimers());
+    } finally {
+      vi.useRealTimers();
+    }
+    const menu = screen.getByRole("menu");
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(within(menu).getByRole("menuitem", { name: "Disconnect everywhere" })).toBeInTheDocument();
+    expect(commands()).toEqual([]);
+  });
+
   it("UI-04, UI-05: a deep link opens it, named, with focus on the title", async () => {
     render(<Screen />);
     expect(await opened()).toHaveFocus();

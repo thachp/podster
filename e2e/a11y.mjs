@@ -1443,6 +1443,22 @@ async function keyboardPaths(s) {
     await dialog.waitFor({ state: "detached", timeout: 15_000 });
     await page.waitForFunction(() => document.activeElement?.textContent?.trim() === "Actions", null, { timeout: 5_000 }).catch(() => {});
     ok(await page.evaluate(() => document.activeElement?.textContent?.trim() === "Actions"), `closing the invitation modal left focus on ${await activeText(page)}`);
+    // Closed with its Close button, then Actions opened again at once, before Radix gives focus back to it: the menu stays open
+    // (887 staging run 9 found the late focus on Actions closing it).
+    await page.keyboard.press("Enter");
+    await group.waitFor({ timeout: 15_000 });
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, { timeout: 15_000 });
+    for (let presses = 0; presses < 5 && (await focusedItem()) !== "Invite agent"; presses++) await press("ArrowDown");
+    await press("ArrowRight");
+    for (let presses = 0; presses < 3 && (await focusedItem()) !== "From another organization"; presses++) await press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await dialog.getByRole("button", { name: "Create invitation" }).waitFor({ timeout: 15_000 });
+    await dialog.getByRole("button", { name: "Close", exact: true }).click();
+    await menu.press("Enter");
+    await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, { timeout: 15_000 }).catch(() => {});
+    await page.waitForTimeout(500);
+    ok((await page.getByRole("menu").count()) === 1 && (await focusedItem()) !== null, `Actions' menu didn't stay open after a Close-button close: focus on ${await activeText(page)}`);
+    await page.keyboard.press("Escape");
   });
 
   await keyboardPath("Ship's sections by keyboard: the button group switches content without leaving /ship, also at phone width", async () => {

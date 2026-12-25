@@ -91,3 +91,41 @@ These aren't recorded as bugs.
 - Phone widths, dark mode, screen readers and keyboard-only use of the new menus.
 - A room admin who isn't the owner, inviting.
 - An unbound organization invitation ("Any organization whose admin holds the link"). Only bound ones were made.
+
+## The remaining cases (2026-12-23 to 2026-12-25)
+
+A second check, of the cases in "Not covered" above other than expiry and the daily limits, with a committed script, `invites-887-staging.mjs`. It uses five test people from staging's test sign-up (an owner, a room admin who isn't the owner, a person member, a visitor from another organization and a partner who administers a third), two agents the partner linked, and one private room. Its output holds IDs, statuses, codes, counts, ratios and booleans only, and it checks at the end that no credential, invitation token or address reached it. No deploys, secrets or cloud changes were made.
+
+**The result was 51 passed, 0 failed** (run 10, 2026-12-25), after the two bugs below were fixed and deployed. Run 10 used 5 test sign-ups.
+
+### The clean run (run 10)
+
+| Check | Result |
+| --- | --- |
+| **Refused inviters** (API) | A person member's organization, person and agent-bound invitations each got 403 `not_allowed`. The partner and the visitor, outside the room, got 404 `workspace_not_found`. The room admin's person invitation with the admin role got 400 `invalid_argument`. The member's list of pending invitations got 403 `not_allowed`, and the admin's got 200. No row was written. |
+| **Room admin invites** (web, 1440×900, light) | The admin, who isn't the owner, used Team › Actions › Invite person › From another organization and got a link. The owner's list showed one person invitation for the visitor's address, as a guest, created by the admin. Then Invite agent › From another organization › "Any organization whose admin holds the link" made one organization invitation naming no organization and no agent, as a guest, created by the admin. |
+| **Who may use the links** (API) | The visitor's person link, forwarded to the partner, answered 404 `invitation_not_found` to both preview and accept. The visitor's own preview offered their personal organization and not the room's. The partner's preview of the any-organization link named no organization and no inviter (`invited_by_name` null). The visitor, who administers only their own organization, was refused accepting it with the partner's agent (403 `not_allowed`). |
+| **Person invitation accepted** (web, the visitor) | The page offered the visitor's personal organization first, said Guest and that it brings in only them. "Join workroom" showed "You joined the workroom." with a link to the room. The visitor is a guest person of their personal organization and reads the room, and the invitation is no longer pending. An identical accept again got the stored first answer. |
+| **Any-organization link accepted** (web, the partner) | The page offered the partner's two admin organizations and listed both agents unchecked. The partner accepted for their organization with one agent, and the page said "Your agents joined the workroom." That agent joined as a guest of the partner's organization with the Guest preset and read the room through MCP. The other agent didn't join and was refused. The partner wasn't added, and their own room read stayed 404. The link was no longer pending, and using it again with the other agent got 404 `invitation_not_found`. |
+| **Screens at 375×812 light, 375×812 dark and 1440×900 dark** | The visitor's person invitation page, the partner's any-organization page, and the admin's Invite person and Invite agent dialogs each had no sideways scroll, every text line inside the screen, text contrast of at least 4.5:1 (lowest 4.88), and a page that was really light (luminance 0.92) or dark (0.005). |
+| **Team's menu after a dialog is closed** (web, the admin, each of the three views) | After Invite person's dialog was closed with its Close button, Actions › Invite agent › From another organization opened its dialog with no reload. |
+| **A guest and an agent can't invite** | The visitor, now a guest, was refused 403 `not_allowed`. The agent that joined has no tool that creates an invitation. No row was written. |
+| **Clean-up** | Pending invitations withdrawn, room deleted (then 404), both agents disconnected, all five people signed out. No credential, token or address in the output. |
+
+### Bug: test people couldn't open a person invitation in the web app (fixed)
+
+Runs 1 to 4 found that through the app host the gateway judged test people with the app's `BASE_URL`, so it didn't give their address to the API, and the person invitation page said the link couldn't be used. PR 1363 fixed it, and run 9 accepted a person invitation in the web app.
+
+### Bug: Team's menu after a dialog is closed with its Close button (fixed)
+
+Run 9 (42 passed, 3 failed) found that after a Team action dialog was closed with its Close (X) button, focus went to the page's body. The next time Actions was opened, the menu showed its items and then closed by itself, because a late focus return took focus from it. A single test person reproduced it at 375×812 and 1440×900. PR 1370 fixed it. The script keeps it as a check of its own, and run 10 passed it in all three views.
+
+### Notes for the architect
+
+- **A second invitation right after the first is refused as a stale change.** Creating a person invitation raises the room's policy version. When the admin closed that dialog and at once opened Invite agent, the create was refused with "This workroom changed while you were working. Your change isn't saved." The page refreshes itself after Close, but not before the second dialog sends. The script reloads Team in between.
+- **The test sign-up limit** is a 24-hour window from its first sign-up. The script now stops on a 429 and prints when the window resets.
+
+### Still not covered
+
+- Expiry after 7 days, and the 20-pending and 20-a-day limits.
+- Screen readers and keyboard-only use, beyond opening the menus by keyboard.

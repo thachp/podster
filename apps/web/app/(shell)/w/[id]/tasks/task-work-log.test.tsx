@@ -249,6 +249,16 @@ describe("the review page", () => {
     expect(screen.queryByText(/couldn't read this/)).toBeNull();
   });
 
+  it("shows a named tester's narrow read, whose submissions name nobody, the not-available state instead of failing", async () => {
+    // The narrow read (TESTING.md section 3) lists each submission's number, commit and time only, and the log read refuses them.
+    taskAnswer = () => json(200, { task: { id: "tsk_1", title: "Write the staff setup notes", reviewer: reviewerId, submission_no: 1 }, submissions: [{ submission_no: 1, commit_sha: null, created_at: 1 }], artifacts: [], files: [], messages: [], history: [], visible: { submissions: "own", conversation: false } });
+    reads = [];
+    page({ me: "per_guest" });
+    expect(await screen.findByText("The draft was erased")).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Today" }).closest("p")).toHaveTextContent("Today / The agent");
+    expect(screen.queryByText(/couldn't read this/)).toBeNull();
+  });
+
   it("speaks to the viewer when they are the task's reviewer", async () => {
     reviewerId = "per_me";
     reads = [log({ state: "draft", shared_by: null, shared_at: null, version: 1 })];

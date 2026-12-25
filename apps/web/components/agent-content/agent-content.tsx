@@ -214,8 +214,9 @@ function Body({ text, state, own, diagrams, cut }: { text: string; state: BodySt
  * `diagrams` draws ```mermaid fences as diagram panels (docs/spec/MERMAID.md D1), only on the surfaces that spec lists. Off,
  * a fence is ordinary code, which is always safe. Who wrote the text doesn't matter, and the drawing is inert either way.
  */
-export function AgentContent({ author, external = false, body, maxLength, ownText = false, bare = false, diagrams = false }: { author: AgentAuthor; external?: boolean; body: string; maxLength?: number; ownText?: boolean; bare?: boolean; diagrams?: boolean }) {
-  const own = ownText && author.viewer === true && author.kind === "person";
+/** `author` null shows no author line, where the read doesn't say who wrote it. */
+export function AgentContent({ author, external = false, body, maxLength, ownText = false, bare = false, diagrams = false }: { author: AgentAuthor | null; external?: boolean; body: string; maxLength?: number; ownText?: boolean; bare?: boolean; diagrams?: boolean }) {
+  const own = ownText && author?.viewer === true && author.kind === "person";
   const { text, truncated } = truncate(body, maxLength);
   const article = useRef<HTMLElement>(null);
   const state = useParsedBody(text, article);
@@ -226,7 +227,7 @@ export function AgentContent({ author, external = false, body, maxLength, ownTex
   }, [isLong]);
   return (
     <article ref={article} className={bare ? "min-w-0" : "min-w-0 rounded-lg border p-3"}>
-      {bare ? null : <AuthorLine author={author} external={external} />}
+      {bare || !author ? null : <AuthorLine author={author} external={external} />}
       {/* From the fifth level, nesting stops indenting, or 100 levels push text 1,000 px out of a Sheet at phone width. Without kerning,
           a long run of `*` or `_` lays out in 1 ms instead of 350 ms: kerning pairs make the shaper redo the run for every line. A code
           block marked `text`, as Runner's notes carry an agent's words, wraps like prose instead of scrolling sideways. */}

@@ -408,7 +408,7 @@ function Confirm({ title, text, confirm, onConfirm, onCancel }: { title: string;
 }
 
 type ReviewPageProps = { workspace: string; roomName: string; task: string; me: string; names: Names; role: string | undefined; archived: boolean };
-type TaskRead = { task: { id: string; title: string; reviewer: string; submission_no: number }; submissions: { submission_no: number; from: { id: string; org: string }; external: boolean; work_log?: WorkLogBrief }[] };
+type TaskRead = { task: { id: string; title: string; reviewer: string; submission_no: number }; submissions: { submission_no: number; /** Absent from a named tester's narrow read, as `external` is. */ from?: { id: string; org: string }; external?: boolean; work_log?: WorkLogBrief }[] };
 
 /**
  * The demo's "Review work log" page (`#k-wlog`), which the controller's notification and Today's card open: the task's
@@ -435,7 +435,7 @@ export function WorkLogReviewPage({ workspace, roomName, task, me, names, role, 
   }, [load]);
   const title = read ? plainLine(read.task.title) || "A task" : null;
   const reviewer: Reviewer = read ? { name: nameOf(read.task.reviewer, me, names), isMe: read.task.reviewer === me } : { name: "the reviewer", isMe: false };
-  const agent: Agent = { name: latest ? nameOf(latest.from.id, me, names) : "The agent", organization: latest?.from.org, external: latest?.external ?? false };
+  const agent: Agent = { name: latest?.from ? nameOf(latest.from.id, me, names) : "The agent", organization: latest?.from?.org, external: latest?.external ?? false };
   // Nothing here for this viewer: no task they can read, no latest submission, or no log of it they may read.
   const nothing = taskGone || (read !== null && latest === null) || gone;
   return (

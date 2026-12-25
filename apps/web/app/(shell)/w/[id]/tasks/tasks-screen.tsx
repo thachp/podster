@@ -104,12 +104,40 @@ function useSteadyNames(names: Names) {
 
 export type TasksRead = { room: Room; tasks: TaskSummary[]; cursor: string | null; me: string; names: Names; orgNames?: Names; /** Null if that read failed. */ plan?: PlanSummary | null; /** The room's cycles: off, on, or null if that read failed. */ cycles?: CyclesRead | null };
 
-/** What a refresh that fell over keeps showing. Access being lost never reaches here, because the page renders no tasks at all then. */
-export function KeptTasksScreen({ read }: { read: TasksRead | null }) {
+export type SheetOnly = Pick<TasksRead, "room" | "me" | "names" | "orgNames">;
+
+/**
+ * What a refresh that fell over keeps showing. `lost` is a failure that may mean access is gone: every task already loaded
+ * goes, and only `sheetOnly`, the task a link names, can still open from its own read. A later outage keeps that Sheet
+ * mounted, so a report half written in it isn't lost.
+ */
+export function KeptTasksScreen({ read, lost = false, sheetOnly = null }: { read: TasksRead | null; lost?: boolean; sheetOnly?: SheetOnly | null }) {
   const lastGood = useRef(read);
-  if (read) lastGood.current = read;
-  if (!lastGood.current) return <ReadFailure />;
-  return <TasksScreen {...lastGood.current} stale={read === null} />;
+  const lastSheet = useRef<SheetOnly | null>(null);
+  if (read) {
+    lastGood.current = read;
+    lastSheet.current = null;
+  }
+  if (lost) {
+    lastGood.current = null;
+    lastSheet.current = sheetOnly;
+  }
+  if (lastGood.current) return <TasksScreen {...lastGood.current} stale={read === null} />;
+  return (
+    <>
+      <ReadFailure />
+      {lastSheet.current ? <TaskSheetOnly {...lastSheet.current} /> : null}
+    </>
+  );
+}
+
+/**
+ * The task a link asks for, when the room's task list can't be shown. A guest who is only a task's named tester reads that
+ * task and nothing else (TESTING.md section 3), and their list may not have it. The Sheet makes its own read, which the
+ * server authorizes, and anyone that read refuses gets the Sheet's not-found notice. It never adds the task to a list.
+ */
+function TaskSheetOnly({ room, me, names, orgNames }: SheetOnly) {
+  return <TaskSheet me={me} names={names} orgNames={orgNames} room={room} resolve={(target) => ({ workspace: room.id, task: target })} />;
 }
 
 export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNames, orgNames, plan = null, cycles: cyclesRead = null, stale = false }: TasksRead & { stale?: boolean }) {

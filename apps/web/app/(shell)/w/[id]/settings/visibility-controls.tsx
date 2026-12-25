@@ -104,6 +104,7 @@ export function VisibilityControls({ roomId, state, isOwner, archived, ideaHold 
 
   const publish = () =>
     send<RoomVisibility>(`${base}/visibility`, { visibility: "public", view_hash: state.view_hash }, "This workroom is public now, under a new link.", {
+      authority: true,
       method: "PUT",
       explain: (code, status) => explainVisibilityRefusal(code, status, ideaHold),
       conflict: STALE_PREVIEW,
@@ -126,6 +127,7 @@ export function VisibilityControls({ roomId, state, isOwner, archived, ideaHold 
     const alsoDemos = demoRoomOnly && demos.length > 0;
     setDemoNote(null);
     const outcome = await send<RoomVisibility>(`${base}/visibility`, { visibility: "private", end_public_claims: endClaims }, privateText, {
+      authority: true,
       method: "PUT",
       explain: explainVisibilityRefusal,
       onOk: () => setEndClaims(false),

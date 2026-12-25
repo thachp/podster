@@ -50,7 +50,7 @@ export function RepositoryGrants({ roomId, grants, linked, runsRepository, isOrg
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/repository/grants`;
   const label = (id: string) => (id === viewerId ? "You" : plainName(names[id] ?? id));
 
-  const take = (grant: RepoGrant) => send(`${base}/${encodeURIComponent(grant.id)}`, {}, "Grant taken back.", { method: "DELETE", explain: explainGrantRefusal });
+  const take = (grant: RepoGrant) => send(`${base}/${encodeURIComponent(grant.id)}`, {}, "Grant taken back.", { authority: true, method: "DELETE", explain: explainGrantRefusal });
 
   // Taking back needs the room's policy version, which the API sends only to those who manage access.
   const mayTake = (grant: RepoGrant) => policyVersion !== null && (runsRepository || isOrgAdmin || grant.principal_id === viewerId);
@@ -133,7 +133,7 @@ export function RepositoryGrantForm({ roomId, viewerId, members, ownerId, names,
     setPending(true);
     const body: Record<string, unknown> = { principal_id: who, action };
     if (expiry.at !== null) body.expires_at = expiry.at;
-    await send(base, body, `Granted ${ACTION_LABELS[action].toLowerCase()} to ${label(who)}.`, { focus: true, explain: explainGrantRefusal, onOk: () => setDay("") });
+    await send(base, body, `Granted ${ACTION_LABELS[action].toLowerCase()} to ${label(who)}.`, { authority: true, focus: true, explain: explainGrantRefusal, onOk: () => setDay("") });
     setPending(false);
   };
 

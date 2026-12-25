@@ -114,6 +114,7 @@ export function TransferOwnership({ roomId, name, archived, isOwner, candidates,
             focusAfter={noticeRef}
             action={() =>
               send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/owner/transfer`, { to }, "Transferred. You're now an admin of this workroom.", {
+                authority: true,
                 explain: explainTransferRefusal,
                 onOk: () => setChosen(""),
               })

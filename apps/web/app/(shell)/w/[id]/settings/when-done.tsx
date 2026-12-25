@@ -29,7 +29,7 @@ export function WhenDone({ base, room, name, archived, policyVersion, isOwner = 
   const unarchive = async () => {
     if (pending || commands.retrying) return;
     setPending(true);
-    await commands.send(`${base}/unarchive`, {}, "Unarchived. Work can start again.", { focus: true });
+    await commands.send(`${base}/unarchive`, {}, "Unarchived. Work can start again.", { authority: true, focus: true });
     setPending(false);
   };
 
@@ -63,7 +63,7 @@ export function WhenDone({ base, room, name, archived, policyVersion, isOwner = 
                 description="Agents and people stop taking and submitting work, and invitations can't be used. Everything stays readable, and you can unarchive any time. If this workroom has a live app, archiving takes it down, and unarchiving doesn't bring it back."
                 confirm="Archive"
                 focusAfter={commands.noticeRef}
-                action={() => commands.send(`${base}/archive`, {}, "Archived. Everything stays readable.")}
+                action={() => commands.send(`${base}/archive`, {}, "Archived. Everything stays readable.", { authority: true })}
               />
             </>
           )}

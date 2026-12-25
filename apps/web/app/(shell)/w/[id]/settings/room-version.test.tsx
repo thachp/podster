@@ -1,4 +1,4 @@
-import { act, render, renderHook, screen } from "@testing-library/react";
+import { act, render, renderHook, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { ReactNode } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -7,11 +7,13 @@ import { RoomVersionScope, useRoomVersion } from "@/lib/room-version";
 import { GoalEditor } from "../overview/brief-editor";
 import { TagsEditor } from "../overview/tags-editor";
 import { PlanningSwitch } from "./planning-switch";
+import { WhenDone } from "./when-done";
 
 // PR 1376 fixed Team; Settings and Overview have the same shape. Every switch and editor there sends the room's one
 // `policy_version`, and each command moves it (Rust's audit). The page's refresh after a change lands later, so a second change
 // sent before it, from the same control or another one, must send the version the server now holds, read again, never a guess.
-// A change by someone else must still be refused as stale, and nothing retries by itself.
+// A change by someone else must still be refused as stale, also one landing between two of ours (the re-read is taken only
+// when it's exactly one more than what our command was accepted at), and nothing retries by itself.
 
 const ROOM = "/api/v1/workspaces/ws_1";
 const IDEAS = `${ROOM}/ideas/settings`;
@@ -32,7 +34,7 @@ beforeEach(() => {
     const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
     sent.push({ method, url, body });
     if (method === "GET" && (url === ROOM || url === IDEAS)) return Response.json({ policy_version: serverVersion });
-    if (method === "PUT") {
+    if (method === "PUT" || method === "POST") {
       if (otherChange) {
         otherChange = false;
         serverVersion += 1;
@@ -47,7 +49,8 @@ beforeEach(() => {
 
 afterEach(() => vi.unstubAllGlobals());
 
-const puts = () => sent.filter((request) => request.method === "PUT");
+/** Every command sent, switches (PUT) and Archive (POST) alike. */
+const puts = () => sent.filter((request) => request.method !== "GET");
 const reads = () => sent.filter((request) => request.method === "GET");
 const STALE = /This workroom changed while you were working/;
 
@@ -110,6 +113,49 @@ describe("a second Settings change before the page's refresh lands", () => {
   });
 });
 
+describe("someone else's change between two of ours", () => {
+  const WithArchive = () => (
+    <RoomVersionScope>
+      <PlanningSwitch roomId="ws_1" on={false} policyVersion={4} manages archived={false} />
+      <WhenDone base={ROOM} room="Launch room" archived={false} policyVersion={4} />
+    </RoomVersionScope>
+  );
+  const archive = async () => {
+    await userEvent.click(screen.getByRole("button", { name: "Archive workroom" }));
+    await userEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Archive" }));
+  };
+
+  it("is refused as stale for a low-risk switch: the read isn't one more than ours, so the page's version goes", async () => {
+    render(<Switches />);
+    await flip("Cycles");
+    serverVersion += 1;
+    await flip("Ideas");
+    expect(await screen.findByText(STALE)).toBeInTheDocument();
+    expect(puts().map((request) => request.body?.policy_version)).toEqual([4, 4]);
+    expect(reads()).toHaveLength(1);
+  });
+
+  it("is refused as stale for an authority command such as Archive", async () => {
+    render(<WithArchive />);
+    await flip("Cycles");
+    serverVersion += 1;
+    await archive();
+    expect(await screen.findByText(STALE)).toBeInTheDocument();
+    expect(screen.queryByText("Archived. Everything stays readable.")).toBeNull();
+    expect(puts().map((request) => request.body?.policy_version)).toEqual([4, 4]);
+  });
+
+  it("isn't there when the read is exactly one more, so Archive goes through at it", async () => {
+    render(<WithArchive />);
+    await flip("Cycles");
+    await archive();
+    expect(await screen.findByText("Archived. Everything stays readable.")).toBeInTheDocument();
+    expect(screen.queryByText(STALE)).toBeNull();
+    expect(puts().map((request) => request.body?.policy_version)).toEqual([4, 5]);
+    expect(reads().map((request) => request.url)).toEqual([ROOM]);
+  });
+});
+
 describe("Overview's editors", () => {
   it("send the goal after a tag with the version the tag left", async () => {
     render(
@@ -136,26 +182,34 @@ describe("Overview's editors", () => {
 
 describe("the shared version", () => {
   const scope = ({ children }: { children: ReactNode }) => <RoomVersionScope>{children}</RoomVersionScope>;
+  const unversioned = { version: null, trusted: false };
 
-  it("reads again after a change of ours sent without a version, such as a visibility change, which still moves it", async () => {
-    const { result } = renderHook(() => ({ unversioned: useRoomVersion(ROOM, null), versioned: useRoomVersion(ROOM, 4) }), { wrapper: scope });
+  it("after a change of ours sent without a version, reads again for a low-risk edit but not for an authority command", async () => {
+    const { result } = renderHook(() => ({ visibility: useRoomVersion(ROOM, null), form: useRoomVersion(ROOM, 4) }), { wrapper: scope });
     await act(async () => {
-      expect(await result.current.unversioned.current()).toBeNull();
+      expect(await result.current.visibility.current()).toEqual(unversioned);
     });
     serverVersion = 5;
-    result.current.unversioned.spent({}, null);
+    result.current.visibility.spent({}, unversioned);
     await act(async () => {
-      expect(await result.current.versioned.current()).toBe(5);
+      // Nothing to check the read against, so the authority command sends the page's version and the server decides.
+      expect(await result.current.form.current(true)).toEqual({ version: 4, trusted: true });
+    });
+    expect(reads()).toHaveLength(0);
+    await act(async () => {
+      expect(await result.current.form.current()).toEqual({ version: 5, trusted: false });
+      // A low-risk edit took the read; an authority command still doesn't.
+      expect(await result.current.form.current(true)).toEqual({ version: 4, trusted: true });
     });
     expect(reads()).toHaveLength(1);
   });
 
   it("takes a version the answer named without a read, and never goes below the page's", async () => {
     const { result } = renderHook(() => ({ first: useRoomVersion(ROOM, 4), second: useRoomVersion(ROOM, 9) }), { wrapper: scope });
-    result.current.first.spent({ policy_version: 7 }, 4);
+    result.current.first.spent({ policy_version: 5 }, { version: 4, trusted: true });
     await act(async () => {
-      expect(await result.current.first.current()).toBe(7);
-      expect(await result.current.second.current()).toBe(9);
+      expect(await result.current.first.current(true)).toEqual({ version: 5, trusted: true });
+      expect(await result.current.second.current()).toEqual({ version: 9, trusted: true });
     });
     expect(reads()).toHaveLength(0);
   });

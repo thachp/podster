@@ -4,7 +4,7 @@ import { useRouter } from "next/navigation";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { clientCommand } from "@/lib/gateway/client";
-import type { RoomVersion } from "@/lib/room-version";
+import type { Chosen, RoomVersion } from "@/lib/room-version";
 import { goToSignIn } from "../tasks/go-to-sign-in";
 import { explainRefusal } from "./model";
 import { Notice } from "@/components/design-system/layout";
@@ -40,9 +40,10 @@ type Notice = { kind: "ok" | "refused" | "conflict" | "unknown" | "signed-out"; 
 type Success<T> = string | ((data: T) => string | null);
 
 /** `refresh: false` where `onOk` renders the page again itself, such as after a delete, so the page isn't asked for twice. */
-type Options<T> = { method?: Method; focus?: boolean; onOk?: (data: T) => void; refresh?: boolean; onDone?: (outcome: Outcome<T>) => void; explain?: (code: string, status: number) => string; conflict?: string };
+type Options<T> = { method?: Method; focus?: boolean; onOk?: (data: T) => void; refresh?: boolean; onDone?: (outcome: Outcome<T>) => void; explain?: (code: string, status: number) => string; conflict?: string; /** A change to who may do what, or one confirmed in a dialog: it never sends a version it can't vouch for (lib/room-version). */ authority?: boolean };
 
-type Pending<T> = { attempt: Attempt; success: Success<T>; options: Options<T> };
+/** `sent` is the version the attempt carries and whether it holds only our own changes, which the next command checks against. */
+type Pending<T> = { attempt: Attempt; success: Success<T>; options: Options<T>; sent: Chosen };
 
 /** The same change, whatever version the page has read since. The body's own version stays frozen in the attempt. */
 function sameIntent(attempt: Attempt, path: string, method: Method, body: Record<string, unknown>) {
@@ -73,7 +74,7 @@ export function useCommands(version: number | null | RoomVersion) {
     const stillUnknown = outcome.kind === "unknown" || (retried && outcome.kind === "refused");
     pending.current = stillUnknown ? (unfinished as Pending<never>) : null;
     if (outcome.kind === "ok") {
-      source?.spent(outcome.data, typeof attempt.body.policy_version === "number" ? attempt.body.policy_version : null);
+      source?.spent(outcome.data, unfinished.sent);
       const text = typeof success === "function" ? success(outcome.data) : success;
       setNotice(text === null ? null : { kind: "ok", text });
       options.onOk?.(outcome.data);
@@ -101,9 +102,9 @@ export function useCommands(version: number | null | RoomVersion) {
     const unfinished = pending.current as Pending<T> | null;
     // The frozen attempt keeps the version it was first sent with, so a change that did commit gets its stored answer.
     if (unfinished && sameIntent(unfinished.attempt, path, method, body)) return run<T>({ ...unfinished, success, options }, true);
-    const current = source ? await source.current() : (version as number | null);
-    const full = current === null ? body : { policy_version: current, ...body };
-    return run<T>({ attempt: newAttempt(path, full, method), success, options }, false);
+    const sent: Chosen = source ? await source.current(options.authority === true) : { version: version as number | null, trusted: true };
+    const full = sent.version === null ? body : { policy_version: sent.version, ...body };
+    return run<T>({ attempt: newAttempt(path, full, method), success, options, sent }, false);
   };
 
   const tryAgain = async () => {

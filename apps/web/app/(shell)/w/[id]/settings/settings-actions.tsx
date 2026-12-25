@@ -24,9 +24,11 @@ export type SettingsActionsProps = {
  */
 export function SettingsActions({ repository, deploy }: SettingsActionsProps) {
   // One version for both, shared with the rest of the room, so a grant just given doesn't make the next one stale.
-  const roomId = repository?.roomId ?? deploy?.roomId ?? "";
-  const repositoryCommands = useCommands(useRoomVersion(roomPath(roomId), repository?.policyVersion ?? null));
-  const deployCommands = useCommands(useRoomVersion(roomPath(roomId), deploy?.policyVersion ?? null));
+  // With neither offered there's no room to read and nothing is sent; the path is never used then (a null version never reads).
+  const roomId = repository?.roomId ?? deploy?.roomId ?? null;
+  const readPath = roomId === null ? "" : roomPath(roomId);
+  const repositoryCommands = useCommands(useRoomVersion(readPath, roomId === null ? null : (repository?.policyVersion ?? null)));
+  const deployCommands = useCommands(useRoomVersion(readPath, roomId === null ? null : (deploy?.policyVersion ?? null)));
   const actions: TeamAction[] = [];
   if (repository)
     actions.push({

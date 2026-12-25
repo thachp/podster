@@ -19,7 +19,9 @@ use super::testing::{
     summary_json,
 };
 use super::*;
+use podster_core::release_status::{release_state_from_name, StopSeen};
 use podster_core::testing::{current_target, CurrentTarget, ReleaseKind, TestingStatus};
+use podster_policy::release::{authorize_release_list, ReleaseListView};
 use podster_policy::testing::{may_be_tester, may_name_preview, may_read_reports};
 
 /// The tasks one named-tester read looks at, newest naming first. Past it, `truncated` says so.
@@ -157,7 +159,14 @@ fn names_previews(sql: &SqlStorage, caller: &Caller) -> R<bool> {
 ///   `getPreview` shows the room's preview whatever its task;
 /// - production releases that were or are live, newest [`RELEASES_LISTED`]: only to whoever `listReleases` lists each to
 ///   (`lists_release`, by the task it was made for), and only while `releases_on`, with what `listReleases` shows (its ID
-///   and commit, never its build). Each says whether it contains this task's change.
+///   and commit, never its build). Each says whether it contains this task's change, and `live`, whether it's what the
+///   room serves now, exactly as `listReleases`' `served` says it (`release_list::ServedNow`). Its `number` in the room
+///   (r1, r2…) only to whoever `listReleases` numbers releases for (`ReleaseListView::Numbered`, who sees the whole room
+///   and so is listed every release); anyone else gets null, so no gap between two numbers counts a release hidden
+///   from them.
+///
+/// A preview row says `serving`: whether it's the release the room's preview slot serves now, as `getPreview`'s
+/// `serving` reads it (`preview::serving_now`).
 ///
 /// `current` marks the task's current target, as its testing status reads it, where that version is listed. It adds
 /// nothing beyond what the testing summary's status already says about which version is current.
@@ -167,6 +176,7 @@ pub(super) fn task_versions(
     task_id: &str,
     releases_on: bool,
     changes_shown: bool,
+    stop: StopSeen,
 ) -> R<Value> {
     person_only(&who.caller)?;
     let (task, named) = readable_task(sql, &who.caller, task_id)?;
@@ -192,6 +202,7 @@ pub(super) fn task_versions(
     let current = current_target(&versions);
     let mut out = Vec::new();
     if releases_on && names_previews(sql, &who.caller)? {
+        let serving = super::preview::serving_now(sql)?;
         for r in versions
             .releases
             .iter()
@@ -203,10 +214,16 @@ pub(super) fn task_versions(
             out.push(json!({
                 "kind": "preview", "release_id": r.id, "build_id": build, "commit_sha": r.commit_sha,
                 "contains_task": true, "current": current == CurrentTarget::Build(build.to_string()),
+                "serving": serving.as_deref() == Some(r.id.as_str()),
             }));
         }
     }
     if releases_on {
+        let numbered = matches!(
+            authorize_release_list(&who.caller),
+            Ok(ReleaseListView::Numbered)
+        );
+        let served_now = super::release_list::ServedNow::read(sql, stop)?;
         let mut listed = 0;
         for r in versions
             .releases
@@ -216,14 +233,21 @@ pub(super) fn task_versions(
             if listed == RELEASES_LISTED {
                 break;
             }
-            let made_for = rows(
+            let found = rows(
                 sql,
-                "SELECT task_id FROM release WHERE id = ?",
+                &format!(
+                    "SELECT r.task_id, r.state, r.script_name,
+                       (SELECT COUNT(*) FROM release p WHERE p.seq <= r.seq
+                          AND p.id NOT IN (SELECT release_id FROM release_environment WHERE environment = 'preview')) AS number
+                     FROM release r WHERE r.id = ? AND {}",
+                    super::preview::NOT_PREVIEW_R
+                ),
                 vec![r.id.as_str().into()],
-            )?
-            .first()
-            .and_then(|row| text(&row["task_id"]));
-            let made_for = match made_for {
+            )?;
+            let Some(row) = found.first() else {
+                continue;
+            };
+            let made_for = match text(&row["task_id"]) {
                 Some(id) => load_task(sql, &id)?,
                 None => None,
             };
@@ -231,9 +255,15 @@ pub(super) fn task_versions(
                 continue;
             }
             listed += 1;
+            // A stored state the room doesn't recognise is never said live.
+            let live = row["state"]
+                .as_str()
+                .and_then(release_state_from_name)
+                .is_some_and(|state| served_now.of(state, row["script_name"].as_str()));
             out.push(json!({
                 "kind": "release", "release_id": r.id, "commit_sha": r.commit_sha,
-                "contains_task": r.contains_task, "current": false,
+                "number": if numbered { json!(int(&row["number"])) } else { Value::Null },
+                "live": live, "contains_task": r.contains_task, "current": false,
             }));
         }
     }
@@ -260,4 +290,35 @@ pub(super) fn task_versions(
         out.push(json!({ "kind": "submission", "submission_no": no, "current": current == CurrentTarget::Submission(*no) }));
     }
     Ok(json!({ "versions": out }))
+}
+
+impl Workspace {
+    /// `listTaskTestVersions` with what it reads outside the room: the deployment's release switch, managed repositories,
+    /// and, for a release row's `live`, the content domain's stop. A refused caller is answered before any of them is
+    /// asked, and the stop only for a caller `listReleases` lets in while some release could be served by the room's
+    /// rows; unasked, it reads as stopped, so nothing is said live on a guess.
+    pub(super) async fn task_versions_read(
+        &self,
+        sql: &SqlStorage,
+        who: &Participant,
+        task_id: &str,
+    ) -> R<Value> {
+        person_only(&who.caller)?;
+        readable_task(sql, &who.caller, task_id)?;
+        let releases_on = crate::releases::switched_on(&self.env).await;
+        let changes_shown = super::provisioning::enabled(&self.env, sql)?;
+        let stop = if releases_on
+            && authorize_release_list(&who.caller).is_ok()
+            && super::release_list::could_be_served(sql).unwrap_or(true)
+        {
+            match crate::content_stop::read_from(&self.env).await {
+                crate::content_stop::Stop::Clear => StopSeen::Clear,
+                crate::content_stop::Stop::Stopped => StopSeen::Stopped,
+                crate::content_stop::Stop::Unreadable => StopSeen::Unread,
+            }
+        } else {
+            StopSeen::Unread
+        };
+        task_versions(sql, who, task_id, releases_on, changes_shown, stop)
+    }
 }

@@ -67,6 +67,26 @@ describe("the versions a reporter may name", () => {
     expect(versionsFromRead({ versions: [{ kind: "preview", release_id: "rel_x", current: false }, { kind: "commit", commit_sha: "nope", current: false }, { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false }, { kind: "commit", commit_sha: SHA, commit_match: "merge", current: false }] }).map((v) => v.key)).toEqual([`commit:${SHA}`]);
   });
 
+  it("names a release by its room number and says which is live and which preview build still serves, as the demo does", () => {
+    const versions = versionsFromRead({
+      versions: [
+        { kind: "preview", release_id: "rel_p2", build_id: "bld_2d8f61c4", commit_sha: PREVIEW, contains_task: true, serving: true, current: true },
+        { kind: "preview", release_id: "rel_p1", build_id: "bld_7c1e94a0", commit_sha: MERGE, contains_task: true, serving: false, current: false },
+        { kind: "release", release_id: "rel_3", commit_sha: MERGE, number: 3, live: true, contains_task: true, current: false },
+        { kind: "release", release_id: "rel_2", commit_sha: SHA, number: 2, live: false, contains_task: false, current: false },
+        { kind: "release", release_id: "rel_x", commit_sha: SHA, number: null, live: true, contains_task: false, current: false },
+      ],
+    });
+    expect(versions.map((v) => [v.label, v.sub])).toEqual([
+      ["Preview build bld_2d8f61c4", "commit c3c3c3c · serving now"],
+      ["Preview build bld_7c1e94a0", "commit b2b2b2b · replaced"],
+      ["Release 3", "commit b2b2b2b · live for customers"],
+      ["Release 2", "commit a1a1a1a · released to customers, without this task's change"],
+      // No number for a viewer who doesn't see the whole room: the short ID stays.
+      ["Release rel_x", "commit a1a1a1a · live for customers, without this task's change"],
+    ]);
+  });
+
   it("tells two releases of the same commit apart by their short IDs", () => {
     const two = versionsFromRead({ versions: [{ kind: "release", release_id: `rel_${"1a".repeat(16)}`, commit_sha: MERGE, contains_task: true, current: false }, { kind: "release", release_id: `rel_${"2b".repeat(16)}`, commit_sha: MERGE, contains_task: true, current: false }] });
     expect(two.map((v) => v.label)).toEqual(["Release rel_1a1a1a1a", "Release rel_2b2b2b2b"]);

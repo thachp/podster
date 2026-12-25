@@ -14,7 +14,7 @@ import { Button as DsButton } from "@/components/design-system/button";
 import { PageHeader, Panel } from "@/components/design-system/layout";
 import { Input } from "@/components/ui/input";
 import { textNameOf } from "../tasks/task-model";
-import { CommandNotice, useCommands, type Send } from "./commands";
+import { CommandNotice, useCommands, useRoomVersion, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { AccessSheet } from "../../../agents/agent-details-sheet";
 import { personProfilePath, profilePath } from "../../../agents/model";
@@ -71,16 +71,18 @@ export function TeamScreen(props: TeamProps) {
   const { roomId, roomName, archived = false, owner, roomOrg = null, policyVersion, members, viewer, names, orgNames, orgs, agents, agentsPartial = false, invitations, roles = { roles: [], external: false }, removed = null } = props;
   const canManage = policyVersion !== null;
   const isOwner = viewer.id === owner;
-  const commands = useCommands(policyVersion);
+  const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
+  // One version for every form here, so a second dialog sent before the page's refresh lands isn't refused as stale.
+  const version = useRoomVersion(base, policyVersion);
+  const commands = useCommands(version);
   // Each modal's commands live here, not in the modal, so an unknown outcome's frozen attempt survives closing it.
-  const addAgentCommands = useCommands(policyVersion);
-  const inviteAgentCommands = useCommands(policyVersion);
-  const addPersonCommands = useCommands(policyVersion);
-  const invitePersonCommands = useCommands(policyVersion);
-  const openingCommands = useCommands(policyVersion);
+  const addAgentCommands = useCommands(version);
+  const inviteAgentCommands = useCommands(version);
+  const addPersonCommands = useCommands(version);
+  const invitePersonCommands = useCommands(version);
+  const openingCommands = useCommands(version);
   const { noticeRef, send } = commands;
   const room = plainName(roomName);
-  const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
   const kinds = new Map(members.map((member) => [member.principal_id, member.kind]));
   // A person shows by the name the viewer can read, and otherwise a neutral word, never their ID (issue 784). The owner is a person.
   const label = (id: string) => (id === viewer.id ? "You" : nameOf(id, id === owner ? "person" : kinds.get(id), names));
@@ -240,7 +242,7 @@ export function TeamScreen(props: TeamProps) {
 
       {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
 
-      {canManage && removed !== null ? <RemovedAgents agents={removed} isOwner={isOwner} archived={archived} base={base} label={label} orgName={(id) => orgNameOf(id, orgNames)} openings={roles?.roles ?? []} policyVersion={policyVersion} send={send} focusAfter={noticeRef} /> : null}
+      {canManage && removed !== null ? <RemovedAgents agents={removed} isOwner={isOwner} archived={archived} base={base} label={label} orgName={(id) => orgNameOf(id, orgNames)} openings={roles?.roles ?? []} policyVersion={version} send={send} focusAfter={noticeRef} /> : null}
 
       <AccessSheet roomId={roomId} roomName={roomName} viewer={viewer} names={names} orgNames={orgNames} />
       <RoleSheet roomId={roomId} roomName={roomName} label={label} />

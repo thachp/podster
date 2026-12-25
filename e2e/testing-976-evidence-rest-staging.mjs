@@ -39,7 +39,7 @@
 // never printed; no file content, upload token, upload path or download path is printed, and each is checked absent at the
 // end.
 
-const USAGE = `usage: PODSTER_E2E_SIGNUP_SECRET=... node testing-976-evidence-rest-staging.mjs
+const USAGE = `usage: PODSTER_E2E_SIGNUP_SECRET=... node testing-976-evidence-rest-staging.mjs [--web-only]
 
 Checks the rest of Testing's evidence files on deployed staging (issue 976, slice T5): unfinished evidence reservations
 ending at once with their space freed on a task cancel, an uploader's departure and a tester taken off; unbound files
@@ -47,6 +47,9 @@ removed when their uploader leaves; the 100 MB an uploader holds for a report; r
 test string); and the web report form's Remove, its Cancel after a refusal, and its fit at 375px and in dark mode. Uses
 four new test people, one agent and one room; no repository or preview. Clean-up deletes the room, disconnects the agent and signs the people out. Output: IDs,
 states, codes, counts, byte deltas and booleans.
+
+--web-only  Runs only the web checks and what they need: two test people (the owner and R), the agent M, T2 and one
+            filed report with a file. Skips the reservation, departure, tester, API blocked-file and deletion checks.
 
 Exit 0 when every check passed; 1 when one failed, the run stopped or a clean-up step failed; 2 for an argument or a
 missing sign-up secret.`;
@@ -56,8 +59,10 @@ if (argv.includes("--help") || argv.includes("-h")) {
   console.log(USAGE);
   process.exit(0);
 }
-if (argv.length > 0) {
-  console.error(`testing-976-evidence-rest-staging.mjs takes no options (got ${JSON.stringify(argv[0])}); see --help`);
+const WEB_ONLY = argv.includes("--web-only");
+const unknownArg = argv.find((a) => a !== "--web-only");
+if (unknownArg !== undefined) {
+  console.error(`testing-976-evidence-rest-staging.mjs takes only --web-only (got ${JSON.stringify(unknownArg)}); see --help`);
   process.exit(2);
 }
 const signupSecret = (process.env.PODSTER_E2E_SIGNUP_SECRET ?? "").trim();
@@ -143,7 +148,14 @@ const sessions = [];
 const people = [];
 const agents = [];
 async function newPerson(label) {
-  const cookie = await Person.testSessionCookie(T, label, signupSecret);
+  // A refused sign-up stops the run and says when the 24-hour window frees a place, without waiting it out.
+  const res = await T.http("/api/auth/sign-up/e2e", { method: "POST", headers: { authorization: `Bearer ${signupSecret}` }, retry: false });
+  if (res.status === 429) {
+    const after = Number(res.headers.get("retry-after")) || 0;
+    throw new Stop(`test sign-up for ${label} got 429: Retry-After ${after}s, about ${new Date(Date.now() + after * 1000).toISOString().slice(0, 16)}Z`);
+  }
+  if (res.status !== 200) throw new Stop(`test sign-up for ${label} answered ${res.status}`);
+  const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   sessions.push(cookie);
   const p = await Person.fromCookie(T, label, cookie);
   people.push(p);
@@ -247,6 +259,34 @@ async function withPage(who, { width = 1440, height = 900, colorScheme = "light"
     // The statuses of the page's own file reads (the form's scan watch), and whether the page was ever hidden, for a
     // failed check's detail.
     page.fileReads = {};
+    // Each of the page's reads of one file, by file ID: when it started (seconds into the page), how it ended (a status, or
+    // failed/unanswered) and how long it took. Never its path, headers or body.
+    page.readLog = new Map();
+    const opened = Date.now();
+    const fileRead = (req) => {
+      const m = req.method() === "GET" && new URL(req.url()).pathname.match(/\/api\/v1\/workspaces\/[^/]+\/files\/([^/]+)$/);
+      return m ? decodeURIComponent(m[1]) : null;
+    };
+    const started = new Map();
+    page.on("request", (req) => {
+      const id = fileRead(req);
+      if (!id) return;
+      const entry = { at: (Date.now() - opened) / 1000, end: "unanswered", ms: null };
+      started.set(req, entry);
+      page.readLog.set(id, [...(page.readLog.get(id) ?? []), entry]);
+    });
+    page.on("requestfinished", async (req) => {
+      const entry = started.get(req);
+      if (!entry) return;
+      const res = await req.response().catch(() => null);
+      entry.end = res ? String(res.status()) : "no-response";
+      entry.ms = req.timing().responseEnd >= 0 ? Math.round(req.timing().responseEnd) : null;
+    });
+    page.on("requestfailed", (req) => {
+      const entry = started.get(req);
+      if (!entry) return;
+      entry.end = `failed:${(req.failure()?.errorText ?? "").replace(/[^A-Za-z_:]/g, "").slice(0, 40)}`;
+    });
     page.on("response", (res) => {
       if (res.request().method() === "GET" && /\/api\/v1\/workspaces\/[^/]+\/files\/[^/]+$/.test(new URL(res.url()).pathname)) page.fileReads[res.status()] = (page.fileReads[res.status()] ?? 0) + 1;
     });
@@ -304,6 +344,9 @@ async function attach(page, form, chosen, doneText = /·\s*checked\b/) {
     for (const id of ids) states.push(stateOf(await fileOf(R, id)));
     const hiddenNow = await page.evaluate(() => document.visibilityState).catch(() => "unknown");
     say(`NOTE attach: ${done} of ${files.length} rows showed the expected state after ${Math.round(SCAN_WAIT_MS / 1000)}s; API states=${states.join(",")} page file reads=${JSON.stringify(page.fileReads)} visibility=${hiddenNow} ${await formNow(form)}`);
+    ids.forEach((id, n) => say(`NOTE attach: file ${n + 1}'s reads by the page (start s, end, ms): ${(page.readLog.get(id) ?? []).map((e) => `${e.at.toFixed(1)}s ${e.end} ${e.ms ?? "-"}ms`).join("; ") || "none"}`));
+    stuck += 1;
+    throw new Stop("an attached file's row didn't show its state; the page's reads of it are above");
   }
   return { ids, checked: done, done };
 }
@@ -355,6 +398,7 @@ let stopped = null;
 let filed = null; // R's filed evidence file, for deletion
 let unbound = null; // R's unbound evidence file, for deletion
 const paths = {}; // their download paths, read before deletion
+let stuck = 0; // attach waits that ended with a row not showing its expected state
 try {
   // ---------------- setup ----------------
   const card = await T.http("/.well-known/agent-configuration", { headers: { accept: "application/json" } });
@@ -363,9 +407,11 @@ try {
   await owner.useNewOrg(`${RUN} team`);
   team = owner.org;
   R = await newPerson("qa976f-reporter");
-  S = await newPerson("qa976f-leaver");
-  Q = await newPerson("qa976f-guest");
-  for (const p of [R, S, Q]) {
+  if (!WEB_ONLY) {
+    S = await newPerson("qa976f-leaver");
+    Q = await newPerson("qa976f-guest");
+  }
+  for (const p of WEB_ONLY ? [R] : [R, S, Q]) {
     const { token } = await owner.must("POST", `/orgs/${team}/invitations`, { role: "member" });
     await p.must("POST", "/org-invitations/accept", { token });
     p.actingOrg = team;
@@ -374,9 +420,11 @@ try {
   room = await owner.createRoom(roomName);
   const addPerson = async (p, role) => owner.must("POST", `${W()}/members`, { principal_id: p.id, kind: "person", org_id: team, role, policy_version: await owner.policyVersion(room) });
   await addPerson(R, "member");
-  await addPerson(S, "member");
-  await addPerson(Q, "guest");
-  say(`     owner ${owner.id}; R ${R.id}; S ${S.id}; Q ${Q.id}; organization ${team}; room ${room}`);
+  if (!WEB_ONLY) {
+    await addPerson(S, "member");
+    await addPerson(Q, "guest");
+  }
+  say(`     owner ${owner.id}; R ${R.id}; ${WEB_ONLY ? "" : `S ${S.id}; Q ${Q.id}; `}organization ${team}; room ${room}`);
   M = await connect(owner, `${RUN} member M`);
   await owner.addAgent(room, M);
   say(`     M ${M.id}`);
@@ -384,12 +432,13 @@ try {
   rec("setup", "The owner turns Testing on in the private room", on.ok && on.body?.enabled === true, `${status(on)} enabled=${on.body?.enabled}`);
   if (!on.ok) throw new Stop("Testing couldn't be turned on");
   T2 = await newTask("Add the language picker", M);
-  T3 = await newTask("Remember the choice", null);
+  if (!WEB_ONLY) T3 = await newTask("Remember the choice", null);
   const at = { workspace_id: room, task_id: T2.id };
   const accepted = await M.must("accept_task", { ...at, version: T2.version });
   await M.must("submit_task", { ...at, version: accepted.version, note: "Ready for testing.", commit_sha: C2, artifacts: [] });
-  rec("setup", "T2 (M's) is submitted with a commit; T3 is open", (await taskRead(T2.id)).task?.status === "submitted" && (await taskRead(T3.id)).task?.status === "open", "");
+  rec("setup", WEB_ONLY ? "T2 (M's) is submitted with a commit" : "T2 (M's) is submitted with a commit; T3 is open", (await taskRead(T2.id)).task?.status === "submitted" && (WEB_ONLY || (await taskRead(T3.id)).task?.status === "open"), "");
 
+  if (!WEB_ONLY) {
   // ---------------- the 100 MB an uploader holds, then cancel ----------------
   const t3 = [];
   await step("limit", "100 MB together", async () => {
@@ -462,8 +511,22 @@ try {
     }
   });
 
+  }
+
+  // ---------------- web-only: one filed report with a file, for the 375px file list ----------------
+  if (WEB_ONLY) {
+    await step("setup", "a filed report with a file", async () => {
+      const up = await evidenceUpload(R, T2.id, { bytes: textFile() });
+      const seen = up.ok ? await watchScan(R, up.id) : { body: null };
+      const read = await taskRead(T2.id);
+      const res = up.ok ? await R.dash("POST", `${W()}/tasks/${T2.id}/test-reports`, { task_version: versionOf(read), results: twoItems(), overall: "pass", method: "manual", target: { kind: "commit", commit_sha: C2 }, notes: `Checked by hand. ${marker()}`, asset_ids: [up.id] }) : { ok: false, status: 0 };
+      for (const f of res.body?.files ?? []) hide(f.download_path);
+      rec("setup", "R files a report on T2 with one checked file", res.ok && seen.body?.state === "ready" && (res.body?.files ?? []).length === 1, `file=${stateOf(seen)} report=${status(res)} files=${(res.body?.files ?? []).length}`);
+    });
+  }
+
   // ---------------- deletion, part 1: R's files before deletion ----------------
-  await step("deletion", "before", async () => {
+  if (!WEB_ONLY) await step("deletion", "before", async () => {
     const up = await evidenceUpload(R, T2.id, { bytes: textFile() });
     if (up.ok) await watchScan(R, up.id);
     const read = await taskRead(T2.id);
@@ -480,6 +543,7 @@ try {
     rec("deletion", "Before deletion: R files a report on T2 with one file and keeps one unbound file; both download with their bytes", rep.ok && (rep.body?.files ?? []).length === 1 && df.status === 200 && df.sha === sha256(up.bytes) && du.status === 200 && du.sha === sha256(unbound?.bytes ?? Buffer.alloc(0)), `report=${status(rep)} files=${(rep.body?.files ?? []).length} filed download=${df.status} same=${df.sha === sha256(up.bytes ?? Buffer.alloc(0))} unbound download=${du.status} same=${du.sha === sha256(unbound?.bytes ?? Buffer.alloc(0))}`);
   });
 
+  if (!WEB_ONLY) {
   // ---------------- a blocked file (the EICAR test string, as m2-staging.mjs uses on staging) ----------------
   await step("blocked", "a blocked evidence file", async () => {
     const up = await evidenceUpload(R, T2.id, { bytes: EICAR });
@@ -491,6 +555,8 @@ try {
     const off = up.ok ? await R.dash("POST", `${W()}/files/${up.id}/remove`, {}) : { status: 0 };
     say(`     blocked file removed by R: ${status(off)}`);
   });
+
+  }
 
   // ---------------- web: Remove, and Cancel after a refusal ----------------
   await step("web", "a blocked file on the form", async () => {
@@ -613,7 +679,7 @@ try {
         const reads = [await fileOf(R, filed.id), await fileOf(R, unbound.id)];
         const downloads = [await personDownload(R, paths.filed), await personDownload(R, paths.unbound)];
         rec("deletion", "After the room is deleted, R's filed and unbound evidence files are workspace_not_found, and their downloads are refused", reads.every((r) => r.status === 404 && r.code === "workspace_not_found") && downloads.every((x) => x.status >= 400), `reads=${reads.map(status).join(",")} downloads=${downloads.map((x) => x.status).join(",")}`);
-      } else if (d.ok) {
+      } else if (d.ok && !WEB_ONLY) {
         rec("deletion", "After the room is deleted, R's evidence files are unreachable", null, "the files weren't made before deletion");
       }
     } catch (e) {

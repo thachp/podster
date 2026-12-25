@@ -5,7 +5,7 @@ import { Avatar } from "@/components/design-system/bits";
 import { Button as DsButton } from "@/components/design-system/button";
 import { Panel } from "@/components/design-system/layout";
 import { AgentInvitation } from "./agent-invitation";
-import { CommandNotice, useCommands, type Send } from "./commands";
+import { CommandNotice, useCommands, type RoomVersion, type Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { MOBILE_TARGET } from "./field";
 import { ANOTHER_ORGANIZATION, type RoleRead } from "./model";
@@ -28,7 +28,7 @@ const initials = (name: string) =>
  * organization. A withdrawal or disconnect by the agent's own organization isn't the room's to clear, so it gets no control.
  * The page shows what the read says and decides nothing: the API refuses anyone else, and a refusal is said plainly.
  */
-export function RemovedAgents({ agents, isOwner, archived, base, label, orgName, openings, policyVersion, send, focusAfter }: { agents: RemovedAgent[]; isOwner: boolean; archived: boolean; base: string; label: (id: string) => string; orgName: (id: string) => string; openings: RoleRead["roles"]; policyVersion: number | null; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
+export function RemovedAgents({ agents, isOwner, archived, base, label, orgName, openings, policyVersion, send, focusAfter }: { agents: RemovedAgent[]; isOwner: boolean; archived: boolean; base: string; label: (id: string) => string; orgName: (id: string) => string; openings: RoleRead["roles"]; policyVersion: number | null | RoomVersion; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const [inviting, setInviting] = useState<string | null>(null);
   const inviteCommands = useCommands(policyVersion);
   // After the invite closes, focus goes back to the agent's "Let back" line, since the control that closed it is gone.

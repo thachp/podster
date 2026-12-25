@@ -1,9 +1,9 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
-import { clientCommand } from "@/lib/gateway/client";
+import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import { goToSignIn } from "../tasks/go-to-sign-in";
 import { explainRefusal } from "./model";
 import { Notice } from "@/components/design-system/layout";
@@ -47,12 +47,48 @@ function sameIntent(attempt: Attempt, path: string, method: Method, body: Record
 }
 
 /**
+ * The room's policy version for the next command, shared by every form on a page. A change of ours that went through moves the
+ * version on the server, and the page's own copy stays behind until its refresh lands. A second dialog sent before then would
+ * be refused as stale although nobody else changed anything (docs/887-staging-check.md, "Notes for the architect"). So after
+ * our own success the next command reads the room again first, unless the answer named the new version itself. Nothing is
+ * guessed or counted up here, and a conflict, an unknown outcome or a refusal never makes the next command re-read: a change
+ * by someone else that the page hasn't seen still answers `version_conflict`. The server decides either way.
+ */
+export type RoomVersion = { current: () => Promise<number | null>; spent: (data: unknown) => void };
+
+export function useRoomVersion(roomPath: string, version: number | null): RoomVersion {
+  const known = useRef<{ version: number | null; stale: boolean }>({ version, stale: false });
+  // A new read from the page is the server's word, and supersedes anything learned here.
+  useEffect(() => {
+    known.current = { version, stale: false };
+  }, [version]);
+  return {
+    current: async () => {
+      if (version === null || !known.current.stale) return known.current.version;
+      try {
+        const read = await clientQuery<{ policy_version?: number | null }>(roomPath);
+        if (read.ok && typeof read.data.policy_version === "number") known.current = { version: read.data.policy_version, stale: false };
+      } catch {
+        // A failed read changes nothing: the old version goes, and the server answers whether it still holds.
+      }
+      return known.current.version;
+    },
+    spent: (data) => {
+      const named = data !== null && typeof data === "object" ? (data as { policy_version?: unknown }).policy_version : undefined;
+      known.current = typeof named === "number" ? { version: named, stale: false } : { ...known.current, stale: true };
+    },
+  };
+}
+
+/**
  * Sends a room's commands and reports what the server said. Never optimistic: the page changes only on the refresh. After an
  * unknown outcome, **Try again** or sending the same change again repeats the frozen attempt, so a change that did commit gets
  * its first answer and doesn't happen twice. A different command replaces it.
  */
-export function useCommands(version: number | null) {
-  // Null is a command with no version to send, such as recovery, whose caller can't read one.
+export function useCommands(version: number | null | RoomVersion) {
+  // Null is a command with no version to send, such as recovery, whose caller can't read one. A RoomVersion is shared by a
+  // page's forms, so one form's success is known to the next.
+  const source = version !== null && typeof version === "object" ? version : null;
   const router = useRouter();
   const [notice, setNotice] = useState<Notice>(null);
   const [retrying, setRetrying] = useState(false);
@@ -67,6 +103,7 @@ export function useCommands(version: number | null) {
     const stillUnknown = outcome.kind === "unknown" || (retried && outcome.kind === "refused");
     pending.current = stillUnknown ? (unfinished as Pending<never>) : null;
     if (outcome.kind === "ok") {
+      source?.spent(outcome.data);
       const text = typeof success === "function" ? success(outcome.data) : success;
       setNotice(text === null ? null : { kind: "ok", text });
       options.onOk?.(outcome.data);
@@ -89,11 +126,13 @@ export function useCommands(version: number | null) {
     return outcome;
   }
 
-  const send = <T,>(path: string, body: Record<string, unknown>, success: Success<T>, options: Options<T> = {}) => {
+  const send = async <T,>(path: string, body: Record<string, unknown>, success: Success<T>, options: Options<T> = {}) => {
     const method = options.method ?? "POST";
-    const full = version === null ? body : { policy_version: version, ...body };
     const unfinished = pending.current as Pending<T> | null;
-    if (unfinished && sameIntent(unfinished.attempt, path, method, full)) return run<T>({ ...unfinished, success, options }, true);
+    // The frozen attempt keeps the version it was first sent with, so a change that did commit gets its stored answer.
+    if (unfinished && sameIntent(unfinished.attempt, path, method, body)) return run<T>({ ...unfinished, success, options }, true);
+    const current = source ? await source.current() : (version as number | null);
+    const full = current === null ? body : { policy_version: current, ...body };
     return run<T>({ attempt: newAttempt(path, full, method), success, options }, false);
   };
 

@@ -273,20 +273,20 @@ async function hydrated(page) {
  * Opens Team › Actions › `group` › `item` by keyboard, as a11y.mjs does: a pointer click on a submenu item can be taken by
  * the page (the first 887 run). Answers the dialog named `title`.
  */
-async function openAction(page, group, item, title) {
+async function openAction(page, group, item, title, keyTimeout = 30_000) {
   await hydrated(page);
   const dialog = page.getByRole("dialog", { name: title });
   const menu = page.getByRole("button", { name: "Actions", exact: true });
   for (let n = 0; n < 3 && !(await dialog.isVisible()); n++) {
-    await menu.press("Enter");
+    await menu.press("Enter", { timeout: keyTimeout });
     const trigger = page.getByRole("menuitem", { name: group, exact: true });
     await trigger.waitFor({ state: "visible", timeout: 15_000 });
     await page.waitForFunction(() => document.activeElement?.getAttribute("role") === "menuitem", null, { timeout: 15_000 }).catch(() => {});
     // Each key goes to the element it names, focused first, so a key sent before Radix moves focus can't land elsewhere.
-    await trigger.press("ArrowRight");
+    await trigger.press("ArrowRight", { timeout: keyTimeout });
     const entry = page.getByRole("menuitem", { name: item, exact: true });
     await entry.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
-    if (await entry.isVisible()) await entry.press("Enter");
+    if (await entry.isVisible()) await entry.press("Enter", { timeout: keyTimeout });
     await dialog.waitFor({ state: "visible", timeout: 10_000 }).catch(() => {});
     if (!(await dialog.isVisible())) {
       const seen = await page.evaluate(() => ({ items: [...document.querySelectorAll('[role="menuitem"]')].map((e) => e.textContent?.trim()), active: document.activeElement?.getAttribute("role") ?? document.activeElement?.tagName, dialogs: [...document.querySelectorAll('[role="dialog"]')].length }));
@@ -480,7 +480,22 @@ try {
         const answer = await page.goto(`${APP}/w/${encodeURIComponent(room)}/team`, { waitUntil: "load", timeout: 60_000 });
         await page.getByRole("button", { name: "Actions", exact: true }).waitFor({ state: "visible", timeout: 60_000 });
         for (const [group, title, button] of [["Invite person", "Invite a person from another organization", "Invite person"], ["Invite agent", "Invite an agent from another organization", "Create invitation"]]) {
-          const dialog = await openAction(page, group, "From another organization", title);
+          let dialog;
+          if (group === "Invite agent") {
+            // Team's menu again after the first dialog was closed, with no reload, as a person would. Run 9 found the
+            // submenu's trigger wouldn't take a key here; if it fails, what the page was in is recorded, then the page is
+            // reloaded so the dialog itself is still measured.
+            try {
+              dialog = await openAction(page, group, "From another organization", title, 10_000);
+              rec("screens", `Web at ${view.name}: Team's menu opens Invite agent's dialog again after Invite person's dialog is closed, with no reload`, true, "opened");
+            } catch (error) {
+              const state = await page.evaluate(() => ({ active: `${document.activeElement?.tagName}/${document.activeElement?.getAttribute("role") ?? "-"}/${(document.activeElement?.textContent ?? "").trim().slice(0, 30)}`, bodyPointer: getComputedStyle(document.body).pointerEvents, menus: document.querySelectorAll('[role="menu"]').length, dialogs: document.querySelectorAll('[role="dialog"]').length, overlays: document.querySelectorAll("[data-radix-popper-content-wrapper]").length, ariaHidden: document.querySelectorAll("body > [aria-hidden=true]").length })).catch(() => null);
+              rec("screens", `Web at ${view.name}: Team's menu opens Invite agent's dialog again after Invite person's dialog is closed, with no reload`, false, `${String(error?.message ?? error).replace(/\s+/g, " ").slice(0, 700)} state=${JSON.stringify(state)}`);
+              await page.reload({ waitUntil: "load", timeout: 60_000 });
+              await page.getByRole("button", { name: "Actions", exact: true }).waitFor({ state: "visible", timeout: 60_000 });
+              dialog = await openAction(page, group, "From another organization", title);
+            }
+          } else dialog = await openAction(page, group, "From another organization", title);
           await dialog.getByRole("button", { name: button, exact: true }).waitFor({ state: "visible", timeout: 10_000 });
           const l = await layoutOf(page, '[role="dialog"]');
           const dialogBox = await dialog.boundingBox();

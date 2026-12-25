@@ -6,6 +6,7 @@ import { useEarlyInput } from "@/hooks/use-early-input";
 import { Button } from "@/components/design-system/button";
 import { SettingsRow } from "@/components/design-system/layout";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { MOBILE_TARGET } from "../team/field";
 import { Group } from "./group";
 import { allowsShell, changesOf, explainRulesRefusal, FIXED_LINE, MAX_SITES, RUN_LIMITS, runLimitText, revisionText, rulesPath, sameRules, siteOf, toBody, validSite, withShell, type RunnerRules, type RunnerRulesAnswer } from "./runner-rules-model";
@@ -91,7 +92,7 @@ export function RunnerRulesView({ answer, note }: { answer: RunnerRulesAnswer; n
  */
 export function RunnerRulesForm({ roomId, answer, policyVersion }: { roomId: string; answer: RunnerRulesAnswer; policyVersion: number }) {
   const saved = answer.rules;
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(rulesPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState<RunnerRules | null>(null);
   const [siteDraft, setSiteDraft] = useState("");

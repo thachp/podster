@@ -4,6 +4,7 @@ import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { explainRefusal } from "../team/model";
 import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { SHIP_OFF_CONFIRM, SHIP_WHO } from "./planning-text";
@@ -17,7 +18,7 @@ const explain = (code: string, status: number) => (code === "workspace_archived"
  * optimistic: it shows the server's value, and Rust decides each request again (`setShip`).
  */
 export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archived }: { roomId: string; on: boolean; locked: boolean; policyVersion: number | null; manages: boolean; archived: boolean }) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const [pending, setPending] = useState(false);
   const [asking, setAsking] = useState(false);
   const who = useId();

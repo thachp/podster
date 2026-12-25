@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { ButtonGroup } from "@/components/design-system/controls";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { ConfirmChange } from "./confirm-change";
 import { agents, claimantOrgs, explainJoinRefusal, type JoinState, type PublicClaims } from "./rules-model";
@@ -31,7 +32,7 @@ const VisibilityLink = ({ roomId, children }: { roomId: string; children: React.
  * other one asks first; the page changes only on the server's answer. Rust decides each request.
  */
 export function WhoCanJoin({ roomId, state, archived }: { roomId: string; state: Exclude<JoinState, { kind: "hidden" | "failed" }>; archived: boolean }) {
-  const commands = useCommands(null);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const [asked, setAsked] = useState<Join | null>(null);
   const claims = state.claims;
   const here = claims ? claims.claimants.length : 0;
@@ -101,7 +102,7 @@ export function WhoCanJoin({ roomId, state, archived }: { roomId: string; state:
  * blocked. IDs only: another organization's name isn't something this viewer can read. Rust decides each request.
  */
 export function BlockedOrgs({ roomId, claims, archived }: { roomId: string; claims: PublicClaims; archived: boolean }) {
-  const commands = useCommands(null);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const orgPath = (org: string) => `${claimsPath(roomId)}/blocked-orgs/${encodeURIComponent(org)}`;
   const claimers = claimantOrgs(claims);
   return (

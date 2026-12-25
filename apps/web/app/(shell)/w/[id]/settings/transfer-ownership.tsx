@@ -5,6 +5,7 @@ import { useEarlyInput } from "@/hooks/use-early-input";
 import { useState } from "react";
 import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { CompactRow } from "./compact-row";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD } from "../team/field";
@@ -35,7 +36,7 @@ type Transfer = { roomId: string; name: string; policyVersion: number; archived:
  * button and its panel away, and the answer, and the focus on it, have to outlive them.
  */
 export function OwnershipRow({ id, description, note, children, ...transfer }: Transfer & { id: string; description: string; note?: React.ReactNode; children?: React.ReactNode }) {
-  const commands = useCommands(transfer.policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(transfer.roomId), transfer.policyVersion));
   return (
     <CompactRow
       id={id}

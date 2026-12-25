@@ -4,6 +4,7 @@ import { useId, useState } from "react";
 import { cn } from "cn";
 import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { explainApplicationRefusal, type PublicApplication } from "./rules-model";
 
@@ -18,7 +19,7 @@ const WHO = "Only the workroom's owner and admins who are people can change this
  * server's value and changes only on its answer; the body is exactly `{ auto_accept }`. Rust decides each request.
  */
 export function AutoAcceptSwitch({ roomId, on, archived }: { roomId: string; on: boolean; archived: boolean }) {
-  const commands = useCommands(null);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const [pending, setPending] = useState(false);
   const who = useId();
 
@@ -76,7 +77,7 @@ const day = (ms: number) => (Number.isFinite(ms) ? new Date(ms).toISOString().sl
  * check run again; a refused claim leaves the application waiting. Rust decides each request.
  */
 export function PendingApplications({ roomId, applications, roleTitles, archived }: { roomId: string; applications: PublicApplication[]; roleTitles: Record<string, string>; archived: boolean }) {
-  const commands = useCommands(null);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   return (
     <div className="space-y-3">
       <CommandNotice commands={commands} />

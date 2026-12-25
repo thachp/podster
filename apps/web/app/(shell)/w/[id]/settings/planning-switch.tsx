@@ -6,6 +6,7 @@ import { seedDesignNav } from "@/components/shell/design-nav";
 import { seedIdeasNav } from "@/components/shell/ideas-nav";
 import { seedTestingNav } from "@/components/shell/testing-nav";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { explainRefusal } from "../team/model";
 import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { IDEAS_WHO, MERGE_WHEN_APPROVED_WHO, WHO_SWITCHES } from "./planning-text";
@@ -19,13 +20,14 @@ const SWITCHES = {
   // Issue 837: the demo has no Decisions switch, so it's the Cycles switch's pattern, sent to its own route.
   decisions: { path: "decision-log", field: "decisions", label: "Decisions", off: "Decisions turned off. Nothing can be proposed or changed, and every record is kept.", on: "Decisions turned on. Every record is back as it was.", who: WHO_SWITCHES },
   // Ideas (issue 919, IDEAS.md section 2): the owner's alone, at the room's policy version, beside Cycles as the demo has it.
-  ideas: { path: "ideas/settings", field: "enabled", label: "Ideas", off: "Ideas turned off. New submissions are closed, and existing ideas are kept.", on: "Ideas turned on. People here can send ideas.", who: IDEAS_WHO },
+  ideas: { read: "ideas/settings", path: "ideas/settings", field: "enabled", label: "Ideas", off: "Ideas turned off. New submissions are closed, and existing ideas are kept.", on: "Ideas turned on. People here can send ideas.", who: IDEAS_WHO },
   // Issue 952: "Allow agent ideas", the owner's alone, on the same route; it counts only while Ideas is on.
-  agentIdeas: { path: "ideas/settings", field: "agents_enabled", label: "Allow agent ideas", off: "Agent ideas turned off. New agent ideas are refused, and the ones sent are kept.", on: "Agent ideas turned on. Member agents here can send ideas.", who: IDEAS_WHO },
+  agentIdeas: { read: "ideas/settings", path: "ideas/settings", field: "agents_enabled", label: "Allow agent ideas", off: "Agent ideas turned off. New agent ideas are refused, and the ones sent are kept.", on: "Agent ideas turned on. Member agents here can send ideas.", who: IDEAS_WHO },
   // Testing (issue 976, TESTING.md section 2): the owner's or a human admin's, at the room's policy version, beside Decisions.
-  testing: { path: "testing/settings", field: "enabled", label: "Testing", off: "Testing turned off. New reports are refused, and every report is kept.", on: "Testing turned on. People and agents here can file test reports.", who: WHO_SWITCHES },
+  testing: { read: "testing/settings", path: "testing/settings", field: "enabled", label: "Testing", off: "Testing turned off. New reports are refused, and every report is kept.", on: "Testing turned on. People and agents here can file test reports.", who: WHO_SWITCHES },
   // Deliverables (issue 977, DELIVERABLES.md section 5): the owner's or a human admin's, at the room's policy version, beside Testing.
   deliverables: {
+    read: "deliverables/settings",
     path: "deliverables/settings",
     field: "enabled",
     label: "Require a deliverable on new tasks",
@@ -58,7 +60,7 @@ const explain = (code: string, status: number) => (code === "workspace_archived"
  */
 export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, setting = "cycles" }: { roomId: string; on: boolean; policyVersion: number | null; manages: boolean; archived: boolean; setting?: keyof typeof SWITCHES }) {
   const which = SWITCHES[setting];
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion("read" in which ? `${roomPath(roomId)}/${which.read}` : roomPath(roomId), policyVersion));
   const [pending, setPending] = useState(false);
   const who = useId();
   const toasts = useFeatureToast(commands, which.label, !on);

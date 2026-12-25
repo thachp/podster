@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Panel } from "@/components/design-system/layout";
 import { Button } from "@/components/ui/button";
 import { CommandNotice, useCommands } from "../team/commands";
+import { useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { DeleteWorkroom } from "../team/delete-workroom";
 import { MOBILE_TARGET } from "../team/field";
@@ -22,7 +23,7 @@ const WORDS = "min-w-0 flex-1 basis-64 text-sm";
  * shows holding the room, which words a `payments_open` refusal (Ruling 111).
  */
 export function WhenDone({ base, room, name, archived, policyVersion, isOwner = false, ideaHold = null }: { base: string; room: string; name?: string; archived: boolean; policyVersion: number; isOwner?: boolean; ideaHold?: IdeaRewardsHold | null }) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(base, policyVersion));
   const [pending, setPending] = useState(false);
 
   const unarchive = async () => {

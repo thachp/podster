@@ -5,6 +5,7 @@ import { useState } from "react";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { MOBILE_TARGET } from "../team/field";
 import { Notice } from "@/components/design-system/layout";
 import { explainReviewRefusal, reviewRuleText } from "./rules-model";
@@ -16,7 +17,7 @@ import { visibilityHref } from "./settings-model";
  */
 export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived, isPublic }: { roomId: string; requirePerson: boolean; policyVersion: number; archived: boolean; isPublic: boolean | null }) {
   const early = useEarlyInput<HTMLDivElement>();
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   // Null until the person changes it, so a change from elsewhere shows after a refresh.
   const [draft, setDraft] = useState<boolean | null>(null);

@@ -5,6 +5,7 @@ import { ReadFailure } from "@/components/shell/read-failure";
 import { Button } from "@/components/ui/button";
 import { plainName } from "@/components/agent-content/text";
 import { CommandNotice, useCommands, type Send } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
 import type { Member } from "../team/model";
@@ -34,7 +35,7 @@ export type DeployGrantsProps = {
  * only where they say this viewer manages it. Rust decides each grant again, and checks it again at every release.
  */
 export function DeployGrants({ roomId, read, policyVersion, viewerId, names }: DeployGrantsProps) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send } = commands;
   const titleId = useId();
   const after = useRef<HTMLDivElement>(null);

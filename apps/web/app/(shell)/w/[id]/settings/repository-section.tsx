@@ -4,6 +4,7 @@ import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { visibleText } from "@/lib/public/visible-text";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { FIELD } from "../team/field";
 import { StateBadge } from "./state-badge";
@@ -43,7 +44,7 @@ function Warning({ name, organization }: { name?: string; organization: string |
  * owner's and admins' controls are offered from it as a hint, and Rust decides every request.
  */
 export function RepositorySection({ roomId, state, runsRepository, archived, relink = null }: { roomId: string; state: RoomRepository; runsRepository: boolean; archived: boolean; relink?: Relink | null }) {
-  const commands = useCommands(null);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const { send, clear, retrying } = commands;
   const ids = { name: useId(), problem: useId(), hint: useId() };
   const [name, setName] = useState("");

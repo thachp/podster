@@ -297,8 +297,10 @@ describe("deployment grants in the section", () => {
     expect(sent[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/repository/grants", body: { principal_id: "per_owner", action: "deploy" } });
     await userEvent.selectOptions(within(form).getByLabelText("Who"), "per_m");
     await userEvent.click(within(form).getByRole("button", { name: "Give the grant" }));
-    await waitFor(() => expect(sent).toHaveLength(2));
-    expect(sent[1]).toMatchObject({ body: { principal_id: "per_m", action: "deploy" } });
+    // The first grant moved the room's version, so the second reads the room again before it's sent (lib/room-version).
+    await waitFor(() => expect(sent).toHaveLength(3));
+    expect(sent[1]).toMatchObject({ method: "GET", url: "/api/v1/workspaces/ws_1" });
+    expect(sent[2]).toMatchObject({ method: "POST", body: { principal_id: "per_m", action: "deploy" } });
   });
 
   it("offers a guest person and another organization's agent, but no person from another organization", async () => {

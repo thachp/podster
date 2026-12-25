@@ -5,6 +5,7 @@ import { useEarlyInput } from "@/hooks/use-early-input";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { MOBILE_TARGET } from "../team/field";
 
 const MAX_NAME_BYTES = 200;
@@ -15,7 +16,7 @@ const MAX_NAME_BYTES = 200;
  */
 export function RoomControls({ roomId, name, policyVersion, archived }: { roomId: string; name: string; policyVersion: number; archived: boolean }) {
   const early = useEarlyInput();
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   // Null until the person edits, so a rename from elsewhere shows after a refresh, and their own text survives a conflict.
   const [draft, setDraft] = useState<string | null>(null);

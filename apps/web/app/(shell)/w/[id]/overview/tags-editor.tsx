@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/design-system/button";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { CommandNotice, useCommands } from "../team/commands";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { explainRefusal } from "../team/model";
 
 /** The API's limits (issue 782, ruling 3): 10 tags a room, 32 characters each once trimmed and lowercased. */
@@ -59,7 +60,7 @@ const BOX =
  * describes, in a polite live region.
  */
 export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: string; policyVersion: number | null; canEdit: boolean; tags: string[] }) {
-  const commands = useCommands(policyVersion);
+  const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState("");
   const [pending, setPending] = useState(false);

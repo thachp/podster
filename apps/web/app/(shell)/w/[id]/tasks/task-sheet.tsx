@@ -552,10 +552,10 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
             </p>
             {"filesOnly" in submission ? (
               <p className="text-xs text-muted-foreground">Only its files are shown to you.</p>
-            ) : submission.note ? (
-              <AgentContent author={author(submission.from, me, names, orgNames)} external={submission.external} body={submission.note} diagrams />
+            ) : !submission.from ? null : submission.note ? (
+              <AgentContent author={author(submission.from, me, names, orgNames)} external={submission.external ?? false} body={submission.note} diagrams />
             ) : (
-              <AuthorLine author={author(submission.from, me, names, orgNames)} external={submission.external} />
+              <AuthorLine author={author(submission.from, me, names, orgNames)} external={submission.external ?? false} />
             )}
             {!("filesOnly" in submission) && submission.commit_sha ? (
               <p className="text-xs break-all text-muted-foreground">
@@ -564,7 +564,7 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
             ) : null}
             <SubmissionFiles files={files.filter((file) => file.submission_no === submission.submission_no)} overseen={overseen} />
             {/* Its Agent work log (issue 980), where the read gives one; oversight reads it through its own route, read-only. */}
-            {!("filesOnly" in submission) && submission.work_log && overseen && overseenIn ? (
+            {!("filesOnly" in submission) && submission.from && submission.work_log && overseen && overseenIn ? (
               <SubmissionWorkLog
                 workspace={overseenIn.workspace}
                 overseenAgent={overseenIn.agent}
@@ -575,11 +575,11 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
                 names={names}
                 role={undefined}
                 archived
-                agent={{ name: author(submission.from, me, names, orgNames).name, organization: orgNames[submission.from.org] ?? submission.from.org, external: submission.external }}
+                agent={{ name: author(submission.from, me, names, orgNames).name, organization: orgNames[submission.from.org] ?? submission.from.org, external: submission.external ?? false }}
                 reviewer={{ name: nameOf(task.reviewer, me, names), isMe: task.reviewer === me }}
               />
             ) : null}
-            {!("filesOnly" in submission) && submission.work_log && !overseen && place ? (
+            {!("filesOnly" in submission) && submission.from && submission.work_log && !overseen && place ? (
               <SubmissionWorkLog
                 workspace={place.workspace}
                 task={task.id}
@@ -589,7 +589,7 @@ export function SubmissionList({ data, me, names, orgNames, overseen = false, pl
                 names={names}
                 role={roleOf(place.room, me)}
                 archived={isArchivedRoom(place.room)}
-                agent={{ name: author(submission.from, me, names, orgNames).name, organization: orgNames[submission.from.org] ?? submission.from.org, external: submission.external }}
+                agent={{ name: author(submission.from, me, names, orgNames).name, organization: orgNames[submission.from.org] ?? submission.from.org, external: submission.external ?? false }}
                 reviewer={{ name: nameOf(task.reviewer, me, names), isMe: task.reviewer === me }}
               />
             ) : null}

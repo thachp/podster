@@ -112,6 +112,15 @@ export function KeptTasksScreen({ read }: { read: TasksRead | null }) {
   return <TasksScreen {...lastGood.current} stale={read === null} />;
 }
 
+/**
+ * The task a link asks for, when the room's task list can't be shown. A guest who is only a task's named tester reads that
+ * task and nothing else (TESTING.md section 3), and their list may not have it. The Sheet makes its own read, which the
+ * server authorizes, and anyone that read refuses gets the Sheet's not-found notice. It never adds the task to a list.
+ */
+export function TaskSheetOnly({ room, me, names, orgNames }: Pick<TasksRead, "room" | "me" | "names" | "orgNames">) {
+  return <TaskSheet me={me} names={names} orgNames={orgNames} room={room} resolve={(target) => ({ workspace: room.id, task: target })} />;
+}
+
 export function TasksScreen({ room, tasks: firstPage, cursor, me, names: readNames, orgNames, plan = null, cycles: cyclesRead = null, stale = false }: TasksRead & { stale?: boolean }) {
   const early = useEarlyInput<HTMLDivElement>();
   const pathname = usePathname();

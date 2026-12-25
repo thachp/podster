@@ -2,12 +2,13 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { SheetApi } from "@/components/sheet/target-sheet";
 
-const state = vi.hoisted(() => ({ reads: [] as string[], sent: [] as { path: string; body: unknown; method?: string }[], keys: [] as (string | undefined)[], answers: [] as (() => Promise<unknown>)[], list: null as unknown, settings: null as unknown }));
+const state = vi.hoisted(() => ({ reads: [] as string[], sent: [] as { path: string; body: unknown; method?: string }[], keys: [] as (string | undefined)[], answers: [] as (() => Promise<unknown>)[], list: null as unknown, settings: null as unknown, versions: null as unknown }));
 vi.mock("@/lib/gateway/client", () => ({
   clientQuery: async (path: string) => {
     state.reads.push(path);
     if (path.endsWith("/testing/settings")) return state.settings;
     if (path.includes("/test-reports")) return state.list;
+    if (path.endsWith("/test-versions")) return state.versions;
     if (path.endsWith("/tasks?limit=100")) return { ok: true, data: { tasks: [{ id: "tsk_2", title: "Bug", key: "ORD-2" }] } };
     return { ok: false, status: 404, code: "not_found" };
   },
@@ -51,6 +52,7 @@ beforeEach(() => {
   state.answers.length = 0;
   state.list = { ok: true, data: { status: { status: "stale", report_id: "trp_1", reports: 1 }, reports: [report] } };
   state.settings = { ok: true, data: { enabled: true, can: { change: false } } };
+  state.versions = { ok: true, data: { versions: [{ kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: true }, { kind: "submission", submission_no: 1, current: false }] } };
 });
 
 describe("a task's Testing section (issue 976)", () => {
@@ -101,6 +103,132 @@ describe("a task's Testing section (issue 976)", () => {
     await show({ me: "per_other_guest", over: { room: { ...room, members: [...room.members, { principal_id: "per_other_guest", kind: "person", org_id: "org_a", role: "guest" }] } } });
     expect(screen.queryByRole("button", { name: "Report a test" })).toBeNull();
     expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("You can't report on this task.");
+  });
+});
+
+const PREVIEW_SHA = "c3".repeat(20);
+const MERGE_SHA = "b2".repeat(20);
+/** The read for a person who may view the room's previews: a served preview build, a live release, then commits and submissions. */
+const withPreviews = {
+  versions: [
+    { kind: "preview", release_id: "rel_prev", build_id: "bld_2d8f61c4", commit_sha: PREVIEW_SHA, contains_task: true, current: true },
+    { kind: "release", release_id: "rel_live", commit_sha: MERGE_SHA, contains_task: true, current: false },
+    { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false },
+    { kind: "commit", commit_sha: MERGE_SHA, commit_match: "merge", current: false },
+    { kind: "submission", submission_no: 1, current: false },
+  ],
+};
+
+describe("Report a test's version picker (listTaskTestVersions)", () => {
+  it("offers the preview builds and releases the server's read lists, and sends the picked one's target", async () => {
+    state.versions = { ok: true, data: withPreviews };
+    await show();
+    expect(state.reads).toContain("/api/v1/workspaces/ws_1/tasks/tsk_1/test-versions");
+    const form = fillReport();
+    const picker = within(form).getByRole("group", { name: "Version you tested" });
+    const radios = within(picker).getAllByRole("radio");
+    expect(radios.map((r) => r.closest("label")?.textContent)).toEqual([
+      "Preview build bld_2d8f61c4 · currentcommit c3c3c3c",
+      "Release rel_livecommit b2b2b2b · released to customers",
+      "Commit a1a1a1asubmission 1",
+      "Commit b2b2b2bthis task's merge",
+      "Submission 1commit a1a1a1a",
+    ]);
+    // The task's current target is picked to start with.
+    expect(radios[0]).toBeChecked();
+    fireEvent.click(radios[1]);
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(state.sent[0]?.body).toMatchObject({ target: { kind: "release", release_id: "rel_live" } });
+  });
+
+  it("shows a viewer whose read omits previews no preview build, and with no current version starts on a commit, never the release", async () => {
+    state.versions = { ok: true, data: { versions: withPreviews.versions.filter((v) => v.kind !== "preview") } };
+    await show();
+    const form = fillReport();
+    const picker = within(form).getByRole("group", { name: "Version you tested" });
+    expect(picker).not.toHaveTextContent("Preview build");
+    const radios = within(picker).getAllByRole("radio");
+    expect(radios).toHaveLength(4);
+    expect(radios[0]).not.toBeChecked();
+    expect(radios[1]).toBeChecked();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(state.sent[0]?.body).toMatchObject({ target: { kind: "commit", commit_sha: SHA } });
+  });
+
+  it("picks nothing when the read lists only releases, so the person chooses", async () => {
+    state.versions = { ok: true, data: { versions: [withPreviews.versions[1]] } };
+    await show();
+    const form = fillReport();
+    expect(within(within(form).getByRole("group", { name: "Version you tested" })).getByRole("radio")).not.toBeChecked();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(form).toHaveTextContent("Pick the version you tested.");
+    expect(state.sent).toEqual([]);
+  });
+
+  it("sends a preview row as a preview target with its release_id", async () => {
+    state.versions = { ok: true, data: withPreviews };
+    await show();
+    const form = fillReport();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect((state.sent[0]?.body as { target: unknown }).target).toEqual({ kind: "preview", release_id: "rel_prev" });
+  });
+
+  it("reads the versions again after version_unknown, so the dead row goes, also after Cancel and reopening", async () => {
+    state.versions = { ok: true, data: withPreviews };
+    state.answers.push(async () => ({ ok: false, status: 409, code: "version_unknown" }));
+    await show();
+    const form = fillReport();
+    const reads = state.reads.filter((r) => r.endsWith("/test-versions")).length;
+    state.versions = { ok: true, data: { versions: withPreviews.versions.slice(1) } };
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(state.reads.filter((r) => r.endsWith("/test-versions")).length).toBe(reads + 1);
+    expect(within(form).getByRole("group", { name: "Version you tested" })).not.toHaveTextContent("Preview build");
+    // The picked row went, so the person picks again before anything is sent.
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(form).toHaveTextContent("Pick the version you tested.");
+    expect(state.sent).toHaveLength(1);
+    fireEvent.click(within(form).getByRole("button", { name: "Cancel" }));
+    fireEvent.click(screen.getByRole("button", { name: "Report a test" }));
+    const again = within(screen.getByRole("form", { name: "Report a test" })).getByRole("group", { name: "Version you tested" });
+    expect(again).not.toHaveTextContent("Preview build");
+    expect(within(again).getAllByRole("radio")[1]).toBeChecked();
+  });
+
+  it("keeps the list it has when the versions read fails again", async () => {
+    state.versions = { ok: true, data: withPreviews };
+    state.answers.push(async () => ({ ok: false, status: 409, code: "version_unknown" }));
+    await show();
+    const form = fillReport();
+    state.versions = { ok: false, status: 503, code: "unavailable" };
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(within(within(form).getByRole("group", { name: "Version you tested" })).getAllByRole("radio")).toHaveLength(5);
+    expect(screen.getByRole("region", { name: /Testing/ })).not.toHaveTextContent("Couldn't load the versions");
+  });
+
+  it("offers no report when the read fails or lists nothing, rather than building a list of its own", async () => {
+    state.versions = { ok: false, status: 503, code: "unavailable" };
+    await show();
+    expect(screen.queryByRole("button", { name: "Report a test" })).toBeNull();
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("Couldn't load the versions you can report on.");
+    document.body.innerHTML = "";
+    state.versions = { ok: true, data: { versions: [] } };
+    await show();
+    expect(screen.queryByRole("button", { name: "Report a test" })).toBeNull();
+    expect(screen.getByRole("region", { name: /Testing/ })).toHaveTextContent("Nothing to test yet.");
   });
 });
 

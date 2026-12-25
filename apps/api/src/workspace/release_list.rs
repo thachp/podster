@@ -49,7 +49,7 @@ fn room_public(sql: &SqlStorage) -> R<bool> {
 
 /// Whether any production release could be said served now, by the room's rows: release on in the room, the room
 /// public, and a release recorded `served` whose script the default host is set to. Only then is the stop read.
-fn could_be_served(sql: &SqlStorage) -> R<bool> {
+pub(super) fn could_be_served(sql: &SqlStorage) -> R<bool> {
     let Some(script) = default_script(sql)? else {
         return Ok(false);
     };
@@ -64,6 +64,46 @@ fn could_be_served(sql: &SqlStorage) -> R<bool> {
             vec![script.as_str().into()],
         )?
         .is_empty())
+}
+
+/// What says whether one production release is what the room serves now, read once a request: the room's own rows and
+/// the content domain's stop as read (or not). `listReleases`' `served` and `listTaskTestVersions`' `live` both ask it,
+/// so the two never disagree about one release.
+pub(super) struct ServedNow {
+    script: Option<String>,
+    held: bool,
+    app_suspended: bool,
+    room_public: bool,
+    room_on: bool,
+    stop: StopSeen,
+}
+
+impl ServedNow {
+    pub(super) fn read(sql: &SqlStorage, stop: StopSeen) -> R<ServedNow> {
+        Ok(ServedNow {
+            script: default_script(sql)?,
+            held: rows(sql, "SELECT cause FROM release_hold", vec![])?
+                .first()
+                .is_some_and(|row| !row["cause"].is_null()),
+            app_suspended: super::takedown::app_suspended(sql)?,
+            room_public: room_public(sql)?,
+            room_on: room_release_on(sql)?,
+            stop,
+        })
+    }
+
+    /// Whether a release in `state` with `script_name` is served now: release on in the room, and core's
+    /// `attempt_served` on the room's default host.
+    pub(super) fn of(&self, state: ReleaseState, script_name: Option<&str>) -> bool {
+        let host = HostHeld {
+            default_script: self.script.as_deref(),
+            held: self.held,
+            app_suspended: self.app_suspended,
+            room_public: self.room_public,
+            stop: self.stop,
+        };
+        self.room_on && attempt_served(state, script_name, &host)
+    }
 }
 
 impl Workspace {
@@ -117,18 +157,7 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant, url: &Url, stop: StopSee
         super::cursor::Resume::Start => -NEWEST,
         super::cursor::Resume::After(position) => position,
     };
-    let script = default_script(sql)?;
-    let held = rows(sql, "SELECT cause FROM release_hold", vec![])?
-        .first()
-        .is_some_and(|row| !row["cause"].is_null());
-    let host = HostHeld {
-        default_script: script.as_deref(),
-        held,
-        app_suspended: super::takedown::app_suspended(sql)?,
-        room_public: room_public(sql)?,
-        stop,
-    };
-    let room_on = room_release_on(sql)?;
+    let served_now = ServedNow::read(sql, stop)?;
     let numbered = view == ReleaseListView::Numbered;
     // Narrowed to the caller's own tasks when they don't see the whole room, and checked again row by row.
     let query = format!(
@@ -176,7 +205,7 @@ pub(super) fn read(sql: &SqlStorage, who: &Participant, url: &Url, stop: StopSee
                 Some(target) if listed(sql, who, row["rollback_task"].as_str())? => Some(target),
                 _ => None,
             };
-            let served = room_on && attempt_served(state, row["script_name"].as_str(), &host);
+            let served = served_now.of(state, row["script_name"].as_str());
             Ok(Some(json!({
                 "id": text(&row["id"]),
                 "number": if numbered { json!(int(&row["number"])) } else { Value::Null },

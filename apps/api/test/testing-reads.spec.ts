@@ -35,6 +35,8 @@ async function api(who: Who, method: string, path: string, body?: unknown) {
 
 const stub = (id: string) => BINDINGS.WORKSPACE.get(BINDINGS.WORKSPACE.idFromName(id));
 const inRoom = <T>(id: string, fn: (sql: any) => T) => runInDurableObject(stub(id), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
+const moderation = () => BINDINGS.MODERATION.get(BINDINGS.MODERATION.idFromName("moderation"));
+const inModeration = <T>(fn: (sql: any) => T) => runInDurableObject(moderation(), (_: any, state: any) => fn(state.storage.sql)) as Promise<T>;
 
 const AGENT_ORG = "org_trd_agents";
 const agents = {
@@ -259,9 +261,9 @@ describe("the versions a report may name", () => {
       const read = await api(r.member, "GET", path(r, `/tasks/${t.id}/test-versions`));
       expect(read.status, read.text).toBe(200);
       expect(read.body.versions).toEqual([
-        { kind: "preview", release_id: preview, build_id: build, commit_sha: MERGE_SHA, contains_task: true, current: true },
-        { kind: "release", release_id: live, commit_sha: MERGE_SHA, contains_task: true, current: false },
-        { kind: "release", release_id: other, commit_sha: MERGE_SHA, contains_task: true, current: false },
+        { kind: "preview", release_id: preview, build_id: build, commit_sha: MERGE_SHA, contains_task: true, current: true, serving: false },
+        { kind: "release", release_id: live, commit_sha: MERGE_SHA, number: 2, live: false, contains_task: true, current: false },
+        { kind: "release", release_id: other, commit_sha: MERGE_SHA, number: 1, live: false, contains_task: true, current: false },
         { kind: "commit", commit_sha: OTHER_SHA, commit_match: "submission", submission_no: 2, current: false },
         { kind: "commit", commit_sha: SHA, commit_match: "submission", submission_no: 1, current: false },
         { kind: "commit", commit_sha: MERGE_SHA, commit_match: "merge", current: false },
@@ -278,6 +280,139 @@ describe("the versions a report may name", () => {
       // An agent names commits from the task it reads; this read is people's.
       expect((await api(agents.member, "GET", path(r, `/tasks/${t.id}/test-versions`))).code).toBe("person_only");
     });
+  });
+
+  /**
+   * `seeded`, with the room public and its release on: the live release served on the default host, the preview slot serving
+   * the served preview, an earlier preview build of the task replaced, and a person who reads only their own tasks, the
+   * task's reviewer.
+   */
+  async function liveRoom() {
+    const seed = await seeded();
+    const { r, t, preview, live } = seed;
+    const older = `rel_${"b8".repeat(16)}`;
+    const olderBuild = `bld_${"c9".repeat(16)}`;
+    // Reads only its own tasks: the reviewer of the task, so it's listed that task's release, but not the room's numbers.
+    const own: Who = { id: `${r.member.id}_own`, org: r.member.org };
+    await inRoom(r.id, (sql) => {
+      sql.exec("UPDATE workspace SET visibility = 'public', public_handle = ?, published_at = 1", `pub_${crypto.randomUUID().replace(/-/g, "")}`);
+      sql.exec("CREATE TABLE test_content_provider_off (x INTEGER)");
+      sql.exec("INSERT INTO release_config (singleton, enabled, version, release_epoch, set_by, set_at, updated_at) VALUES (1, 1, 1, 0, ?, 1, 1)", r.owner.id);
+      // The live release's marker came back, and the room's default host serves its script.
+      sql.exec("UPDATE release SET state = 'served' WHERE id = ?", live);
+      sql.exec("INSERT INTO serve_state (host, kind, label, label_current, release_id, script_name, version, updated_at) VALUES ('trdlabel.trd.example', 'default', 'trdlabel', 1, ?, ?, 1, 1)", live, `trdlabel.${live}`);
+      // An earlier preview build of the task, replaced: the preview slot serves the newer one.
+      sql.exec("INSERT INTO app_label (label, kind, created_at) VALUES ('trdpv', 'preview', 1)");
+      sql.exec("INSERT INTO release (id, seq, commit_sha, task_id, state, label, config_version, release_epoch, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, served_at, updated_at) VALUES (?, 4, ?, ?, 'replaced', 'trdpv', 1, 0, ?, ?, ?, 1, ?, 1, 2, 2)", older, MERGE_SHA, t.id, `trdpv.${older}`, older, r.owner.id, r.owner.id);
+      sql.exec("INSERT INTO release_environment (release_id, environment) VALUES (?, 'preview')", older);
+      sql.exec("INSERT INTO release_build (release_id, build_id, tree_sha, form_version) VALUES (?, ?, ?, 'v1')", older, olderBuild, MERGE_SHA);
+      sql.exec("UPDATE release SET label = 'trdpv', script_name = ? WHERE id = ?", `trdpv.${preview}`, preview);
+      sql.exec("INSERT INTO preview_slot (id, label, current, default_release_id, default_version, created_at, updated_at) VALUES (?, 'trdpv', 1, ?, 1, 1, 1)", `pvw_${"ab".repeat(16)}`, preview);
+      sql.exec("INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES (?, 'person', ?, 'member', ?, 1)", own.id, own.org, r.owner.id);
+      sql.exec("INSERT INTO access_grant (principal_id, tasks, artifacts, conversations, review, granted_by, updated_at) VALUES (?, 'own', 'all', 'all', 'when_named', ?, 1)", own.id, r.owner.id);
+      sql.exec("UPDATE task SET reviewer_id = ? WHERE id = ?", own.id, t.id);
+    });
+    return { ...seed, older, olderBuild, own };
+  }
+
+  it("numbers releases only for whoever sees the whole room, and says which release is live and which preview build serves now", async () => {
+    const { r, t, preview, build, live, other, older, olderBuild, own } = await liveRoom();
+    await withReleases(async () => {
+      const shown = (v: any) => [v.kind, v.release_id, v.build_id ?? null, v.number ?? null, v.live ?? null, v.serving ?? null];
+      const read = await api(r.member, "GET", path(r, `/tasks/${t.id}/test-versions`));
+      expect(read.status, read.text).toBe(200);
+      expect(read.body.versions.filter((v: any) => v.release_id).map(shown)).toEqual([
+        ["preview", older, olderBuild, null, null, false],
+        ["preview", preview, build, null, null, true],
+        ["release", live, null, 2, true, null],
+        ["release", other, null, 1, false, null],
+      ]);
+      // A caller listed only its own tasks' releases gets no number, so no gap counts a release hidden from it.
+      const narrow = await api(own, "GET", path(r, `/tasks/${t.id}/test-versions`));
+      expect(narrow.status, narrow.text).toBe(200);
+      expect(narrow.body.versions.filter((v: any) => v.kind === "release").map(shown)).toEqual([["release", live, null, null, true, null]]);
+      expect(narrow.text).not.toContain(other);
+      // The guest named tester still gets the previews, with whether each serves, and no release.
+      const guest = await api(r.guest, "GET", path(r, `/tasks/${t.id}/test-versions`));
+      expect(guest.body.versions.filter((v: any) => v.release_id).map(shown)).toEqual([
+        ["preview", older, olderBuild, null, null, false],
+        ["preview", preview, build, null, null, true],
+      ]);
+      // Agents still get no previews: the read stays people's.
+      expect((await api(agents.member, "GET", path(r, `/tasks/${t.id}/test-versions`))).code).toBe("person_only");
+      // Once the room's release is off, nothing is said live.
+      await inRoom(r.id, (sql) => sql.exec("UPDATE release_config SET enabled = 0"));
+      const off = await api(r.member, "GET", path(r, `/tasks/${t.id}/test-versions`));
+      expect(off.body.versions.filter((v: any) => v.kind === "release").map((v: any) => v.live)).toEqual([false, false]);
+    });
+  });
+
+  it("says no release is live while the content domain's stop reads stopped, or can't be read", async () => {
+    const { r, t, live, other } = await liveRoom();
+    const lives = async () => {
+      const read = await api(r.member, "GET", path(r, `/tasks/${t.id}/test-versions`));
+      expect(read.status, read.text).toBe(200);
+      return read.body.versions.filter((v: any) => v.kind === "release").map((v: any) => [v.release_id, v.live]);
+    };
+    await withReleases(async () => {
+      expect(await lives()).toEqual([[live, true], [other, false]]);
+      await moderation().fetch("https://do/content-stop");
+      await inModeration((sql) => void sql.exec("INSERT INTO content_stop (singleton, stopped, reason, at, version, updated_at) VALUES (1, 1, 'illegal', 1, 1, 1) ON CONFLICT (singleton) DO UPDATE SET stopped = 1, reason = 'illegal', at = 1, version = version + 1"));
+      try {
+        expect(await lives()).toEqual([[live, false], [other, false]]);
+      } finally {
+        await inModeration((sql) => void sql.exec("UPDATE content_stop SET stopped = 0, reason = NULL, at = NULL, version = version + 1"));
+      }
+      await inModeration((sql) => void sql.exec("CREATE TABLE IF NOT EXISTS test_stop_unreadable (x INTEGER)"));
+      try {
+        expect(await lives()).toEqual([[live, false], [other, false]]);
+      } finally {
+        await inModeration((sql) => void sql.exec("DROP TABLE IF EXISTS test_stop_unreadable"));
+      }
+      expect(await lives()).toEqual([[live, true], [other, false]]);
+    });
+  });
+
+  it("asks outside the room only for a caller it answers, and the stop only when a release it lists could be live", async () => {
+    const { r, t, hidden } = await liveRoom();
+    await inRoom(r.id, (sql) => void sql.exec("CREATE TABLE test_versions_outside_reads (what TEXT)"));
+    await inModeration((sql) => void sql.exec("CREATE TABLE IF NOT EXISTS test_stop_reads (n INTEGER)"));
+    const stops = () => inModeration((sql) => sql.exec("SELECT count(*) AS n FROM test_stop_reads").one().n as number);
+    const outside = () => inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM test_versions_outside_reads").one().n as number);
+    const read = (who: Who, taskId = t.id) => api(who, "GET", path(r, `/tasks/${taskId}/test-versions`));
+    try {
+      await withReleases(async () => {
+        // Control: a member listed the live release, so the switches are read and the stop is asked once.
+        const before = await stops();
+        expect((await read(r.member)).status).toBe(200);
+        expect([await outside(), await stops()]).toEqual([1, before + 1]);
+        // Refused before the switches, managed repositories or the stop are read: an agent, a task the caller can't
+        // read, a task that doesn't exist, and someone outside the room.
+        expect((await read(agents.member)).code).toBe("person_only");
+        expect((await read(r.guest, hidden.id)).code).toBe("task_not_found");
+        expect((await read(r.member, `tsk_${"0".repeat(32)}`)).code).toBe("task_not_found");
+        expect((await read(r.outsider)).code).toBe("workspace_not_found");
+        expect([await outside(), await stops()]).toEqual([1, before + 1]);
+        // A guest named tester is answered, but listReleases doesn't let it in, so the stop isn't asked.
+        const guest = await read(r.guest);
+        expect(guest.status, guest.text).toBe(200);
+        expect([await outside(), await stops()]).toEqual([2, before + 1]);
+        // Newer preview attempts push the room's production releases out of what the read looks at: no release row, and
+        // the stop isn't asked, though the room could still be serving one.
+        await inRoom(r.id, (sql) => {
+          sql.exec(`WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+            INSERT INTO release (id, commit_sha, task_id, state, label, config_version, release_epoch, requested_by, requested_at, updated_at)
+            SELECT 'rel_' || printf('%032x', 4096 + i), ?, ?, 'awaiting_approval', 'trdpv', 1, 0, ?, 1, 1 FROM n`, MERGE_SHA, t.id, r.owner.id);
+          sql.exec("INSERT INTO release_environment (release_id, environment) SELECT id, 'preview' FROM release WHERE seq > 4");
+        });
+        const pushed = await read(r.member);
+        expect(pushed.status, pushed.text).toBe(200);
+        expect(pushed.body.versions.some((v: any) => v.kind === "release")).toBe(false);
+        expect([await outside(), await stops()]).toEqual([3, before + 1]);
+      });
+    } finally {
+      await inModeration((sql) => void sql.exec("DROP TABLE IF EXISTS test_stop_reads"));
+    }
   });
 
   it("lists only the submissions getTask lists to a caller with a narrow artifact view", async () => {

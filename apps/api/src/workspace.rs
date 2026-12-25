@@ -5996,13 +5996,7 @@ impl Workspace {
                 // The caller's named-tester tasks with no report yet, and the versions a report on a task may name
                 // (issue 976): people only, each version only to whoever already reads it.
                 ["testing", "named-tasks"] => testing_reads::named_untested(&sql, &who),
-                ["tasks", id, "test-versions"] => testing_reads::task_versions(
-                    &sql,
-                    &who,
-                    id,
-                    crate::releases::switched_on(&self.env).await,
-                    provisioning::enabled(&self.env, &sql)?,
-                ),
+                ["tasks", id, "test-versions"] => self.task_versions_read(&sql, &who, id).await,
                 // The room's decision log (DECISIONS.md), for anyone in it, as its Brief is.
                 ["decisions"] => decisions::read_list(&sql, &who.caller, &url),
                 ["decisions", decision] => decisions::read_one(&sql, &who.caller, decision),

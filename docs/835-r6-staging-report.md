@@ -61,3 +61,37 @@ The owner approved the rerun on 2026-12-04 ("Yes, rerun RB-05"). It ran from 23:
 | RB-05 | **PASS** | Release was set back to the Preview branch (configuration version 3). Task `tsk_9457f41263e647e6a20568a994698bb5` then merged as `be53afbe`. The candidate was `be53afbe`, state `would_discard_live`. GitHub's compare of the live commit `798619d5` with `be53afbe` read `diverged`, because the promotion's merge commit exists only on the Release branch. Both forms of request, task and candidate, got 409 `release_would_discard_live`, and the marker still named `rel_6fc5061d…`. A rollback to the base release, `rel_160585a7e04f4a27ac5c28047f124e30`, was asked by the admin, approved by the owner and served in 47 s. It went through the kept script, with no upload: the marker named the base release, `rel_e5a126c0…`, as the kept script's own release, and the live page was base's (`/khmer` answered 404). History lists `rel_160585a7…` with `rollback_to` = `rel_e5a126c0…`, and the promoted release as `replaced`. The candidate then read `ready`, with `rel_160585a7…` as the live release. |
 
 The rollback stays distinguishable: it's its own release record, with `rollback_to` set. It skipped the would-discard block that had refused the normal releases, while those normal requests were refused.
+
+## Web UI check (2026-12-25)
+
+The first run, above, was API-only, and issue 951's check never saw step 1's "Confirming merge" row. This check drove Ship in the web app, as test people, through the stages a person sees. The script is `e2e/ship-835-web-staging.mjs`. RB-06 is still left out, for the reason above.
+
+- **Date:** 2026-12-25, 06:24 to 06:28 UTC, against `gateway-staging.podster.dev` and `app-staging.podster.dev`. Staging wasn't deployed or changed for it.
+- **People and agents:** two test people from staging's test sign-up, an owner and a room admin with merge and deploy grants, and one coding agent made under the owner. The browser was headless Chromium, started with the allow-listed environment from `e2e/child-env.mjs`, and carried only one test person's session at a time.
+- **Room:** a new public room in a new test organization, with person review and release on.
+- **GitHub:** Podster's provisioning App made one throwaway public repository in `podsterdev` for the room. The agent pushed only `podster/e2e-*` branches to it. **The repository was left for the owner to delete.**
+- **Result:** **84 passed, 0 failed, 0 not run.** Clean-up passed, and no secret, session or agent token reached the output.
+- **An earlier attempt** stopped during setup with no check run. The script asked for the admin's deploy grant before the room was public, and staging refused it with 409 `release_needs_public_room`, as it should. The script now gives that grant last. That attempt's room was deleted, but its repository was left too.
+
+| Stage | Result | What was seen |
+| --- | --- | --- |
+| "Confirming merge" row (issue 951) | **PASS, caught** | The owner's Ship page was reloaded straight after the admin asked for the base task's merge. It loaded 1.2 s after the request, while the merge was still `requested`. Step 1 listed the task under "Approved, merge not confirmed yet", with "Confirming merge" and the line saying Podster is still reading the merges back from GitHub. Once the merge was confirmed, a reload listed the task as merged, with its merge commit, and the row was gone. The same "after" check passed for the second merge. |
+| Release-branch setting | **PASS** | In Ship › Settings › Branches, the owner saw the Preview branch as Ready and the Release branch as "Same branch". The form refused a name under `podster/` before anything was sent. The confirm dialog named the new branch, said Podster creates and protects it, and said what's live stays live. "Set up" was accepted, and the page said it was setting up. The configuration read `ready` 13 s later, and after a reload the panel showed the new branch as Ready, with "Only Podster's promotions write this branch" and the way back to the Preview branch. |
+| Promotion | **PASS** | A second task merged into the Preview branch. The candidate stayed the Release branch's head. Step 2's promote block said customers get only what's on the Release branch and offered the promotion. Opening and cancelling its dialog asked for nothing. The owner's promotion was accepted, and the page said nothing goes live now. Podster merged it in 13 s, and the candidate became the promotion's merge commit, `ready`. After a reload the block said "Promoted", naming that commit as the release candidate. |
+| Step 3 card, before preview | **PASS** | It read "From the Release branch at that commit · includes 2 tasks" and "Not previewed yet", and it offered both "Preview the release candidate" and "Release to customers". |
+| Preview of the candidate | **PASS** | The owner's preview request was accepted from step 3. The preview served the candidate as a preview of no task, with a build, 10 s later. After a reload, step 3 said "The preview shows this build" and stopped offering the preview. |
+| Request and approval | **PASS** | The admin asked from step 3. The dialog named the previewed build and the candidate's commit on the Release branch. The page said the release waits for approval, and the room listed it as `awaiting_approval`. The owner approved it from the approval card in step 3. That dialog named the build in full and had an "Asked for by" row. The release was served 10 s later, and the app's live marker named it at the candidate's commit. |
+| Live | **PASS** | The live banner said "Release 1 is live". Step 3 said nothing is new on the Release branch since r1 and pointed to promoting first. Step 1 had nothing approved waiting: the release carried both tasks. |
+| Screens at 375 px and in dark mode | **PASS** | Ship › Settings, Ship › Releases at four stages (a promotion to make, a promoted candidate, a release waiting for approval, and live) and the promote dialog were checked at 375×812 light, 375×812 dark and 1440×900 dark: 52 checks. None scrolled sideways, and every text line was inside the screen. The lowest text contrast was 4.88:1 in light mode (a small section heading) and 5.28:1 in dark mode (faint secondary text). Each page really was light or dark. |
+
+### Notes
+
+- **No Podster bug was found.** Every screen said what the spec and the demo say, and every answer matched the R6 run's API results.
+- Uploads didn't slow this run. The room's only two uploads, the candidate's preview and the release, were both in the same hour.
+- The 1440×900 light view was used to do the actions, but it wasn't measured. The brief asked for 375 px and dark mode.
+
+### Not covered
+
+- RB-06, as before.
+- A merge ending `outcome_unknown`, the `merge_not_confirmed` panel in a browser, and the "Release the newest instead" and "Roll back…" buttons.
+- Screen readers, and keyboard-only use.

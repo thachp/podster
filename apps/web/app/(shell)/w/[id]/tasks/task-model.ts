@@ -89,8 +89,12 @@ export type Artifact = { id: string; submission_no: number; uri: string; label: 
  * `submission_no`. Through oversight a file has only `id`, `submission_no`, `name` and `state`, so the rest are optional.
  */
 export type TaskFile = { id: string; submitted?: boolean; submission_no: number | null; label?: string | null; name: string | null; size?: number; sha256?: string; media_type?: string | null; state: string | null; download_path: string | null; from?: From; external?: boolean; created_at?: number };
-/** `work_log` is the submission's Agent work log as the viewer may see it (issue 980), never its text; absent from an older read. */
-export type Submission = { submission_no: number; task_version: number; note: string | null; commit_sha: string | null; from: From; external: boolean; created_at: number; work_log?: WorkLogBrief };
+/**
+ * `work_log` is the submission's Agent work log as the viewer may see it (issue 980), never its text; absent from an older read.
+ * Someone reading the task only as its named tester (TESTING.md section 3) gets each submission's number, commit and time and
+ * nothing else, so `task_version`, `note`, `from` and `external` are absent from that read.
+ */
+export type Submission = { submission_no: number; task_version?: number; note?: string | null; commit_sha: string | null; from?: From; external?: boolean; created_at: number; work_log?: WorkLogBrief };
 /**
  * What a `task.specialist_ran` entry says (issue 749, slice 5): Runner's record from its own gate, a catalog ID, fixed codes
  * and counts. Never anything the model wrote.
@@ -254,9 +258,20 @@ export const verbFor = (event: Pick<HistoryEvent, "type" | "prior_status"> & { r
   event.type === "task.specialist_ran" ? specialistVerb(event.specialist_run) :
   isReofferingEdit(event) ? "edited the instructions or criteria, so this needs accepting again" : isSelfReviewedMerge({ type: event.type, reason: event.reason ?? null }) ? (SELF_REVIEWED_VERBS[event.type] ?? "changed this task") : (VERBS[event.type] ?? "changed this task");
 
+/**
+ * Whether this is the narrow read someone gets who reads the task only as its named tester (TESTING.md section 3), told by
+ * what that read leaves out: no history at all (every other read has at least the task's creation), no `change` key and no
+ * conversation. It only decides what to leave unsaid; the server decided what the read holds.
+ */
+export const isTesterOnlyRead = (detail: Pick<TaskDetail, "history" | "change" | "visible">) => detail.history.length === 0 && detail.change === undefined && detail.visible?.conversation === false;
+
 /** Who wrote the brief: the last person to create or edit it. The history is the only place that carries an organization and `external` for it. */
-/** Who the task's brief is attributed to: the last editor, for the author line only. It never makes links clickable, since an edit of any field counts. */
-export function briefAuthor(detail: Pick<TaskDetail, "task" | "history">) {
+/**
+ * Who the task's brief is attributed to: the last editor, for the author line only. It never makes links clickable, since an
+ * edit of any field counts. Null for a named tester's narrow read, whose empty history says nothing about who wrote it.
+ */
+export function briefAuthor(detail: Pick<TaskDetail, "task" | "history" | "change" | "visible">) {
+  if (isTesterOnlyRead(detail)) return null;
   // The first event creates the task, and it's `task.offered` when the task starts with an assignee. Later offers change nothing in the brief.
   const event = detail.history.findLast((entry) => entry.type === "task.updated" || isReofferingEdit(entry)) ?? detail.history[0];
   return event ? { id: event.from.id, org: event.from.org, external: event.external } : { id: detail.task.requester, org: undefined, external: false };

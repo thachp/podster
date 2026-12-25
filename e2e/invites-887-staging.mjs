@@ -105,8 +105,24 @@ const people = [];
 const agents = [];
 const tokens = [];
 const secretsSeen = [];
+/**
+ * A new test person, from staging's test sign-up. It isn't retried on a 429: the limit is a 24-hour window from its first
+ * sign-up, and a refused request doesn't count, so the run stops at once and says when the window resets, from the answer's
+ * Retry-After. The secret goes only in the header, and nothing of the answer but its status and that header is printed.
+ */
 async function newPerson(label) {
-  const cookie = await Person.testSessionCookie(T, label, signupSecret);
+  const res = await T.http("/api/auth/sign-up/e2e", { method: "POST", headers: { authorization: `Bearer ${signupSecret}` }, retry: false });
+  if (res.status === 429) {
+    const after = res.headers.get("retry-after");
+    await res.body?.cancel().catch(() => {});
+    const resets = after && /^\d{1,6}$/.test(after) ? new Date(Date.now() + Number(after) * 1000).toISOString() : "unknown";
+    throw new Stop(`test sign-up for ${label} answered 429: the sign-up limit's window resets in ${after ?? "?"} s, at ${resets}; nothing more was signed up`);
+  }
+  if (res.status !== 200) {
+    await res.body?.cancel().catch(() => {});
+    throw new Stop(`test sign-up for ${label} answered ${res.status}. A 404 means it's off on this deployment, or PODSTER_E2E_SIGNUP_SECRET is wrong.`);
+  }
+  const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
   sessions.push(cookie);
   const p = await Person.fromCookie(T, label, cookie);
   people.push(p);

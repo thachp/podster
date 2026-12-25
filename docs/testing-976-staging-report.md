@@ -460,11 +460,11 @@ This run was **clean: 17 passed, 0 failed, 0 not run**, using 2 test sign-ups.
 
 ## Report a test's version picker and named-tester rows (2026-12-25)
 
-[PR 1366](https://github.com/thachp/podster/pull/1366) made Report a test's picker list what `listTaskTestVersions` gives, and added a named tester's untested tasks to the Testing page. [PR 1368](https://github.com/thachp/podster/pull/1368) added a release's number and whether a release or preview is live. Both were checked on 2026-12-25, at about 06:40 UTC, with the new `e2e/testing-976-picker-staging.mjs`, against staging deployed at `fb37c492` or later.
+[PR 1366](https://github.com/thachp/podster/pull/1366) made Report a test's picker list what `listTaskTestVersions` gives, and added a named tester's untested tasks to the Testing page. [PR 1368](https://github.com/thachp/podster/pull/1368) added a release's number and whether a release or preview is live. Both were checked on 2026-12-25 with the new `e2e/testing-976-picker-staging.mjs`: runs 1 and 2 at about 06:40 UTC against staging at `fb37c492` or later, and run 3 at about 11:20 UTC.
 
 The script uses three test people. The owner makes the room. M, a member, is the task's reviewer and merger and asks for the release. G, a guest, is the task's named tester. The owner also links one coding agent, the task's assignee. Task 1 is merged through a pull request in a managed public repository. M asks for a production release of the merge, and the owner approves it (release 1, served). Then the owner asks for a preview of the same merge (served). That's the room's 2 uploads in the hour. No report is filed. The web checks ran in Playwright's Chromium, started with `e2e/child-env.mjs`'s environment.
 
-There were two runs, with the same result each time: **run 2 had 21 passed, 1 failed, 0 not run**. Run 1 had 20 passed and 1 failed (the same failure, before the guest task-read check and the failure details were added). They used 6 test sign-ups.
+There were three runs. Runs 1 and 2 found a product bug: the guest couldn't open the task's Sheet (described below). [PR 1378](https://github.com/thachp/podster/pull/1378) fixed it. Run 3, against staging at `4262c21d`, was **clean: 23 passed, 0 failed, 0 not run**. The three runs used 9 test sign-ups. The table is run 3's.
 
 | Check | Result | What was seen |
 | --- | --- | --- |
@@ -473,14 +473,15 @@ There were two runs, with the same result each time: **run 2 had 21 passed, 1 fa
 | The owner's default | PASS | A new report started on the current row, the preview, marked "· current". Not the release. |
 | The member's picker | PASS | M's picker showed exactly what M's read gave: five rows covering previews, releases, commits and submissions. It started on the current row, the preview. |
 | The guest's read | PASS | G's read, as the named tester, had three rows: the preview, and no release. G's task read carries the testing summary. |
-| **The guest's picker** | **FAIL (both runs)** | **G couldn't reach the picker.** The Testing page's link went to the room's Board page with the task's Sheet asked for. The page answered 200, but after 60 seconds it showed no Sheet: no dialog, no Testing section, no Report a test, and no "not found" wording. The API's task read and versions read both answered 200 for G at the same moment. |
+| The guest's picker | PASS (run 3); FAIL (runs 1, 2) | In run 3, G opened the task's Sheet from the Testing page's link. G's picker showed exactly what G's read gave: three rows, the preview and no release. |
+| The guest's default | PASS (run 3) | G's new report started on the current row, the preview. Not a release. |
 | Named-tester read | PASS | `listNamedTesterTasks` listed the task for G, with no report yet. |
 | Named tester on the Testing page | PASS | G's Testing page listed the task as "You're a named tester". |
 | 375px, light and dark | PASS | On the owner's Report a test, all five picker rows and the form fit the width. Nothing scrolled sideways. |
 | Dark mode | PASS | At 375px the Sheet with the picker painted a dark background (luminance 0.005). |
 
-**Product finding (not fixed here).** A guest who is only a named tester can't open the task's Sheet from the web, so they can't report a test there, although the API lets them read the task and its versions. The likely cause is that the Board page (`tasks-read.tsx`) shows its read failure, with no Sheet, when the guest's `listTasks` read doesn't succeed. This wasn't confirmed: the script records only booleans about what the page showed. Earlier runs never opened a guest person's Sheet. Their named testers were agents, or they reported through the API.
+**Product finding, fixed by PR 1378.** In runs 1 and 2, a guest who was only a named tester couldn't open the task's Sheet from the web, so they couldn't report a test there. The page answered 200 but showed no Sheet after 60 seconds: no dialog, no Testing section, no Report a test. Meanwhile the API's task read and versions read both answered 200 for G. The cause was that the named tester's narrow task read leaves out a submission's `from`, and the Sheet's submissions list crashed on it. Earlier runs never opened a guest person's Sheet: their named testers were agents, or they reported through the API.
 
-**Clean-up.** After each run the preview was deleted, release was switched off (production unpublished), the room was made private and deleted (then 404), every grant was taken back, the agent was disconnected and the people were signed out. The output check found no secret or session. Two repositories are left on GitHub for the owner to remove: `podsterdev/e2e-m6-qa976p-202612250641-eac2` and `podsterdev/e2e-m6-qa976p-202612250645-f9a5`.
+**Clean-up.** After every run the preview was deleted, release was switched off (production unpublished), the room was made private and deleted (then 404), every grant was taken back, the agent was disconnected and the people were signed out. The output check found no secret or session. Three repositories are left on GitHub for the owner to remove: `podsterdev/e2e-m6-qa976p-202612250641-eac2`, `podsterdev/e2e-m6-qa976p-202612250645-f9a5` and `podsterdev/e2e-m6-qa976p-202612251123-b6c8`.
 
-**Not covered.** The guest's picker and default, because of the finding above. A release that doesn't hold the task's change ("without this task's change"). A preview that's no longer serving. A viewer who gets releases without numbers.
+**Not covered.** A release that doesn't hold the task's change ("without this task's change"). A preview that's no longer serving. A viewer who gets releases without numbers.

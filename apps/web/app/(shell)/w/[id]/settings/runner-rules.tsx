@@ -124,6 +124,7 @@ export function RunnerRulesForm({ roomId, answer, policyVersion }: { roomId: str
     if (busy || !draft || changes.length === 0) return;
     setPending(true);
     await send<RunnerRulesAnswer>(rulesPath(roomId), toBody(draft), (data) => `Saved revision ${data.revision}. Machines apply it when they next check in.`, {
+      authority: true,
       method: "PUT",
       focus: true,
       explain: explainRulesRefusal,

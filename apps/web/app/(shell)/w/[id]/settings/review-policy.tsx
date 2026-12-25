@@ -50,6 +50,7 @@ export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived, i
     if (pending || retrying || !changed) return;
     setPending(true);
     await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/review-policy`, { require_person: value }, value ? "Saved. Only people can review in this workroom now." : "Saved. Agents can be named reviewer in this workroom again.", {
+      authority: true,
       method: "PUT",
       focus: true,
       explain: explainReviewRefusal,

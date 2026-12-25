@@ -294,14 +294,14 @@ function AddParticipants({ show, base, isOwner, canAdd, orgs, agents, agentsPart
     const chosen = available.find((option) => option.id === agent);
     if (!chosen) return;
     setPending("agent");
-    await send(`${base}/members`, { principal_id: chosen.id, kind: "agent", org_id: chosen.org_id, role: agentRole }, "Agent added. It will see this at its next session or wake.", { focus: true, onOk: () => setAgent("") });
+    await send(`${base}/members`, { principal_id: chosen.id, kind: "agent", org_id: chosen.org_id, role: agentRole }, "Agent added. It will see this at its next session or wake.", { authority: true, focus: true, onOk: () => setAgent("") });
     setPending(null);
   };
 
   const addPerson = async (event: FormEvent) => {
     event.preventDefault();
     setPending("person");
-    await send(`${base}/members`, { principal_id: person.trim(), kind: "person", org_id: personOrg, role: personRole }, "Person added.", { focus: true, onOk: () => setPerson("") });
+    await send(`${base}/members`, { principal_id: person.trim(), kind: "person", org_id: personOrg, role: personRole }, "Person added.", { authority: true, focus: true, onOk: () => setPerson("") });
     setPending(null);
   };
 
@@ -429,7 +429,7 @@ function PendingInvitations({ openings, base, room, archived, invitations, orgLa
                 confirm="Withdraw invitation"
                 destructive
                 focusAfter={focusAfter}
-                action={() => send(`${base}/invitations/${encodeURIComponent(invitation.id)}`, {}, "Invitation withdrawn. Its link no longer works.", { method: "DELETE" })}
+                action={() => send(`${base}/invitations/${encodeURIComponent(invitation.id)}`, {}, "Invitation withdrawn. Its link no longer works.", { authority: true, method: "DELETE" })}
               />
               )}
             </li>

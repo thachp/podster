@@ -204,6 +204,49 @@ describe("the shared version", () => {
     expect(reads()).toHaveLength(1);
   });
 
+  it("keeps an authority command to the page's version after an unchecked low-risk success", async () => {
+    const { result } = renderHook(() => ({ visibility: useRoomVersion(ROOM, null), form: useRoomVersion(ROOM, 4) }), { wrapper: scope });
+    serverVersion = 5;
+    result.current.visibility.spent({}, unversioned);
+    let tags: Awaited<ReturnType<typeof result.current.form.current>> = unversioned;
+    await act(async () => {
+      tags = await result.current.form.current();
+    });
+    expect(tags).toEqual({ version: 5, trusted: false });
+    // The tags went through at that unchecked 5; the next read is one more, but the chain started unchecked.
+    serverVersion = 6;
+    result.current.form.spent({}, tags);
+    await act(async () => {
+      expect(await result.current.form.current(true)).toEqual({ version: 4, trusted: true });
+    });
+  });
+
+  it("keeps a version named in the answer to an unchecked send unchecked for an authority command", async () => {
+    const { result } = renderHook(() => useRoomVersion(ROOM, 4), { wrapper: scope });
+    result.current.spent({ policy_version: 6 }, { version: 5, trusted: false });
+    await act(async () => {
+      expect(await result.current.current(true)).toEqual({ version: 4, trusted: true });
+      expect(await result.current.current()).toEqual({ version: 6, trusted: false });
+    });
+    expect(reads()).toHaveLength(0);
+  });
+
+  it("counts a sheet's own send as checked only at the version the page can vouch for", async () => {
+    const { result } = renderHook(() => ({ sheet: useRoomVersion(ROOM, null), form: useRoomVersion(ROOM, 4) }), { wrapper: scope });
+    // The sheet read 4, as the page did, and its change took the room to 5.
+    result.current.sheet.spentFresh({}, 4);
+    serverVersion = 5;
+    await act(async () => {
+      expect(await result.current.form.current(true)).toEqual({ version: 5, trusted: true });
+    });
+    // Its next change was sent at 6, past anything the page has shown, so the version after it stays unchecked.
+    result.current.sheet.spentFresh({}, 6);
+    serverVersion = 7;
+    await act(async () => {
+      expect(await result.current.form.current(true)).toEqual({ version: 5, trusted: true });
+    });
+  });
+
   it("takes a version the answer named without a read, and never goes below the page's", async () => {
     const { result } = renderHook(() => ({ first: useRoomVersion(ROOM, 4), second: useRoomVersion(ROOM, 9) }), { wrapper: scope });
     result.current.first.spent({ policy_version: 5 }, { version: 4, trusted: true });

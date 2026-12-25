@@ -10,6 +10,7 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { useRoomVersion } from "@/lib/room-version";
 import type { Workroom } from "@/lib/workroom";
 import { kindOf } from "../tasks/task-model";
 import type { Send } from "./commands";
@@ -118,6 +119,7 @@ export function AddOpening({ base, room, hasLead, send }: { base: string; room: 
     setPending(true);
     const body = isLead ? { title: title.trim(), responsibilities: responsibilities.trim(), is_lead: true } : { title: title.trim(), responsibilities: responsibilities.trim(), capacity: openings, preset, ...(claimable && canBePublic(preset, false) ? { publicly_claimable: true } : {}) };
     await send(`${base}/roles`, body, `Opening added to “${room}”. It's empty until an agent you invite claims it.`, {
+      authority: true,
       focus: true,
       explain: explainRoleRefusal,
       onOk: () => {
@@ -229,6 +231,8 @@ function RoleWithStatus({ api, base, label }: { api: SheetApi<Loaded>; base: str
 
 function RoleBody({ api, base, label, setDone, statusRef }: { api: SheetApi<Loaded>; base: string; label: (id: string) => string; setDone: (text: string) => void; statusRef: RefObject<HTMLParagraphElement | null> }) {
   const { data, run, saving, dirty, setDirty, close } = api;
+  // This sheet reads the room itself, so its success is told to the room's other forms, or their next command would be stale.
+  const shared = useRoomVersion(base, null);
   const { role, members, archived } = data;
   const [title, setTitle] = useState(role.title);
   const [responsibilities, setResponsibilities] = useState(role.responsibilities);
@@ -253,7 +257,12 @@ function RoleBody({ api, base, label, setDone, statusRef }: { api: SheetApi<Load
   const act = async (intent: string, send: (key: string, version: number | null) => ReturnType<typeof clientCommand>, success: string) => {
     setDone("");
     const key = keyFor(intent);
-    const result = await run(({ version }) => send(key, version), explainRoleRefusal);
+    let sentAt: number | null = null;
+    const result = await run(({ version }) => {
+      sentAt = version;
+      return send(key, version);
+    }, explainRoleRefusal);
+    if (result?.ok) shared.spentFresh(result.data, sentAt);
     // Past a re-read, an unknown attempt that landed answers this: the version in the body has moved, so it's no longer the
     // same request. Explaining says to check, and the key has done its job either way.
     if (result?.ok || (result && !result.ok && result.code === "idempotency_mismatch")) keys.current.delete(intent);

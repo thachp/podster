@@ -81,7 +81,7 @@ export function PlannedLines({ roomId, lines, external, roles, canManage, archiv
                     description="This changes nobody's access and no task. Add the line again if you change your mind."
                     confirm="Remove line"
                     focusAfter={noticeRef}
-                    action={() => send(`${base}/${encodeURIComponent(line.id)}`, {}, "Planned line removed.", { method: "DELETE", explain: explainPlannedRefusal })}
+                    action={() => send(`${base}/${encodeURIComponent(line.id)}`, {}, "Planned line removed.", { authority: true, method: "DELETE", explain: explainPlannedRefusal })}
                   />
                 ) : null}
               </li>

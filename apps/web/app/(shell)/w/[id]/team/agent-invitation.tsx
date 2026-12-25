@@ -71,6 +71,7 @@ export function AgentInvitation({ openings, others, base, send, focusAfter, fixe
     // A retry's stored answer never repeats the secret, so that link can't be shown again and there's nothing to copy.
     const success = (created: Created) => (created.token ? (created.agent_id ? "Invitation created for that agent. Copy its link now and send it to an admin of the agent's organization: it's shown only once." : "Invitation created. Copy its link now and send it to an admin of that organization: it's shown only once.") : null);
     await send<Created>(`${base}/invitations`, body, success, {
+      authority: true,
       onOk: (created) => {
         // The next link starts with no opening or agent named, so nothing is offered by leftover choice.
         setOpening("");

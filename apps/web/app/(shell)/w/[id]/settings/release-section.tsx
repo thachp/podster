@@ -51,6 +51,7 @@ export function ReleaseSection({ roomId, view, mayConfigure, archived, setByName
   const base = `/api/v1/workspaces/${encodeURIComponent(roomId)}/release-config`;
   const setEnabled = (enabled: boolean) =>
     send(base, { enabled, expected_version: config.version }, enabled ? "Release is on. Nothing is published until a release is asked for and approved." : "Release is off. This workroom's app is being unpublished.", {
+      // A no-op today: this command sends no policy version. Kept so it can't take an unchecked one if it ever gains one.
       authority: true,
       method: "PUT",
       explain: explainReleaseRefusal,

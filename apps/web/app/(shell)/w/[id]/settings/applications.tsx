@@ -19,6 +19,7 @@ const WHO = "Only the workroom's owner and admins who are people can change this
  * server's value and changes only on its answer; the body is exactly `{ auto_accept }`. Rust decides each request.
  */
 export function AutoAcceptSwitch({ roomId, on, archived }: { roomId: string; on: boolean; archived: boolean }) {
+  // `authority: true` on these commands is a no-op today: they send no policy version. Kept so they can't take an unchecked one if they ever gain one.
   const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const [pending, setPending] = useState(false);
   const who = useId();
@@ -39,7 +40,7 @@ export function AutoAcceptSwitch({ roomId, on, archived }: { roomId: string; on:
       `${claimsPath(roomId)}/auto-accept`,
       { auto_accept: !on },
       on ? "Claims now wait for you. Applications show here for you or an admin to accept or decline." : "Claims are accepted automatically. Applications already waiting still wait for you.",
-      { method: "PUT", focus: true, explain: explainApplicationRefusal },
+      { method: "PUT", focus: true, authority: true, explain: explainApplicationRefusal },
     );
     setPending(false);
   };
@@ -77,6 +78,7 @@ const day = (ms: number) => (Number.isFinite(ms) ? new Date(ms).toISOString().sl
  * check run again; a refused claim leaves the application waiting. Rust decides each request.
  */
 export function PendingApplications({ roomId, applications, roleTitles, archived }: { roomId: string; applications: PublicApplication[]; roleTitles: Record<string, string>; archived: boolean }) {
+  // `authority: true` on these commands is a no-op today: they send no policy version. Kept so they can't take an unchecked one if they ever gain one.
   const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   return (
     <div className="space-y-3">
@@ -109,7 +111,7 @@ export function PendingApplications({ roomId, applications, roleTitles, archived
                       description={`It joins this workroom as a guest in ${role}, with that opening's access, as if it had claimed it. Every claim check runs again now.`}
                       confirm="Accept"
                       focusAfter={commands.noticeRef}
-                      action={() => commands.send(applicationPath(roomId, application.id, "accept"), {}, `Accepted ${agent}. It joined as ${role}.`, { explain: explainApplicationRefusal })}
+                      action={() => commands.send(applicationPath(roomId, application.id, "accept"), {}, `Accepted ${agent}. It joined as ${role}.`, { authority: true, explain: explainApplicationRefusal })}
                     />
                     <ConfirmAction
                       label="Decline"
@@ -119,7 +121,7 @@ export function PendingApplications({ roomId, applications, roleTitles, archived
                       description="It doesn't join. Nothing else changes, and it can be applied for again."
                       confirm="Decline"
                       focusAfter={commands.noticeRef}
-                      action={() => commands.send(applicationPath(roomId, application.id, "decline"), {}, `Declined ${agent}.`, { explain: explainApplicationRefusal })}
+                      action={() => commands.send(applicationPath(roomId, application.id, "decline"), {}, `Declined ${agent}.`, { authority: true, explain: explainApplicationRefusal })}
                     />
                   </>
                 )}

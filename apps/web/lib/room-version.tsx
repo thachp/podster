@@ -1,6 +1,6 @@
 "use client";
 
-import { createContext, useContext, useRef, type ReactNode, type RefObject } from "react";
+import { createContext, useContext, useEffect, useRef, type ReactNode, type RefObject } from "react";
 import { clientQuery } from "@/lib/gateway/client";
 
 /**
@@ -19,12 +19,14 @@ type Learned = {
   sentAt: number | null;
   /** Whether that version was the page's own or one checked here, so the version after it is ours alone. */
   sentTrusted: boolean;
+  /** The highest version a page in this room has read and shown, for a sheet that reads the room itself. */
+  page: number | null;
 };
 
 /** The room read, which reports `policy_version` to those who manage the room. */
 export const roomPath = (roomId: string) => `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
 
-const fresh = (): Learned => ({ known: null, loose: null, stale: false, sentAt: null, sentTrusted: false });
+const fresh = (): Learned => ({ known: null, loose: null, stale: false, sentAt: null, sentTrusted: false, page: null });
 
 const Scope = createContext<RefObject<Learned> | null>(null);
 
@@ -60,13 +62,39 @@ export type Chosen = { version: number | null; trusted: boolean };
  * A command of ours accepted at version N means the server stood at exactly N then, so a page read above N was taken after it
  * and needs no extra read.
  */
-export type RoomVersion = { current: (authority?: boolean) => Promise<Chosen>; spent: (data: unknown, sent: Chosen) => void };
+export type RoomVersion = {
+  current: (authority?: boolean) => Promise<Chosen>;
+  spent: (data: unknown, sent: Chosen) => void;
+  /**
+   * For a sheet that reads the room itself and sends what it read (Team's access and role-opening sheets): its success is
+   * ours too, so the next command here knows. What it sent counts as checked only if it's the version this room's pages can
+   * vouch for; one that saw someone else's change the page hasn't shown stays unchecked, so an authority command still conflicts.
+   */
+  spentFresh: (data: unknown, sentVersion: number | null) => void;
+};
 
 export function useRoomVersion(readPath: string, version: number | null): RoomVersion {
   const shared = useContext(Scope);
   // Outside a room's scope, such as a component rendered on its own, the form keeps its own.
   const local = useRef<Learned>(fresh());
   const learned = shared ?? local;
+  useEffect(() => {
+    if (version !== null) learned.current.page = higher(version, learned.current.page);
+  }, [learned, version]);
+  const spent = (data: unknown, sent: Chosen) => {
+    const state = learned.current;
+    const named = data !== null && typeof data === "object" ? (data as { policy_version?: unknown }).policy_version : undefined;
+    if (typeof named === "number") {
+      // The server's version right after our change: ours alone if what we sent was.
+      if (sent.version !== null && sent.trusted) state.known = higher(named, state.known);
+      else state.loose = higher(named, state.loose);
+      state.stale = false;
+    } else {
+      state.stale = true;
+      state.sentAt = sent.version;
+      state.sentTrusted = sent.version !== null && sent.trusted;
+    }
+  };
   const read = async () => {
     try {
       const answer = await clientQuery<{ policy_version?: number | null }>(readPath);
@@ -100,19 +128,11 @@ export function useRoomVersion(readPath: string, version: number | null): RoomVe
       const best = higher(vouched, state.loose);
       return { version: best, trusted: best === vouched };
     },
-    spent: (data, sent) => {
+    spent,
+    spentFresh: (data, sentVersion) => {
       const state = learned.current;
-      const named = data !== null && typeof data === "object" ? (data as { policy_version?: unknown }).policy_version : undefined;
-      if (typeof named === "number") {
-        // The server's version right after our change: ours alone if what we sent was.
-        if (sent.version !== null && sent.trusted) state.known = higher(named, state.known);
-        else state.loose = higher(named, state.loose);
-        state.stale = false;
-      } else {
-        state.stale = true;
-        state.sentAt = sent.version;
-        state.sentTrusted = sent.version !== null && sent.trusted;
-      }
+      const vouched = state.page === null ? null : higher(state.page, state.known);
+      spent(data, { version: sentVersion, trusted: sentVersion !== null && sentVersion === vouched });
     },
   };
 }

@@ -40,6 +40,7 @@ export function PersonInvitation({ base, send, focusAfter }: { base: string; sen
     // address replaces the pending one, so inviting them again is all it takes.
     const success = (created: Created) => (created.token ? "Invitation created. Copy its link now and send it to them yourself: it's shown only once." : "The invitation was created, but its link is shown only once and that answer was lost. Invite them again: a new invitation replaces this one, and its link stops working.");
     await send<Created>(`${base}/invitations`, body, success, {
+      authority: true,
       onOk: (created) => {
         if (created.token) {
           setLink(`${window.location.origin}/invitations/${created.token}`);

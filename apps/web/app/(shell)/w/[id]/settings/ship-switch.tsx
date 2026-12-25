@@ -51,7 +51,7 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
     setAsking(false);
     // The confirm button that has focus is about to go: focus comes back to the switch once it's enabled again.
     if (toasts) refocus();
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { method: "PUT", focus: !toasts, explain });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { authority: true, method: "PUT", focus: !toasts, explain });
     setPending(false);
   };
 

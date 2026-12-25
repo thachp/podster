@@ -7,6 +7,7 @@ import { AuthorLine } from "@/components/agent-content/agent-content";
 import { plainName } from "@/components/agent-content/text";
 import type { SheetApi } from "@/components/sheet/target-sheet";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
+import { roomPath, useRoomVersion } from "@/lib/room-version";
 import type { Workroom } from "@/lib/workroom";
 import { AgentActionsMenu } from "../../../agents/agent-actions-menu";
 import type { AgentConnection } from "../../../agents/model";
@@ -70,6 +71,8 @@ type Confirming = "revoke" | "withdraw" | "disconnect";
  */
 export function AccessBody({ api, data, roomId, roomName, viewer, label, orgName, onEnded, menuSlot }: { api: SheetApi<unknown>; data: Access; roomId: string; roomName: string; viewer: Viewer; label: string; orgName: string; onEnded: (how: Ended) => void; menuSlot: HTMLElement | null }) {
   const { run, saving, dirty, setDirty, close } = api;
+  // This sheet reads the room itself, so its success is told to the room's other forms, or their next command would be stale.
+  const shared = useRoomVersion(roomPath(roomId), null);
   const { member, policyVersion, connection } = data;
   const canManage = policyVersion !== null && data.ended === null;
   // An archived room can still lose a participant, but its roles can't change.
@@ -106,6 +109,7 @@ export function AccessBody({ api, data, roomId, roomName, viewer, label, orgName
   const end = async (how: Ended, send: (target: string, version: number | null) => ReturnType<typeof clientCommand>) => {
     await run(async ({ target, version }) => {
       const result = await send(target, version);
+      if (result.ok) shared.spentFresh(result.data, version);
       // Set before the Sheet reloads, so the reload shows this result.
       if (result.ok) onEnded(how);
       return result;
@@ -116,7 +120,11 @@ export function AccessBody({ api, data, roomId, roomName, viewer, label, orgName
   const save = async () => {
     // A preset by name when the form matches one, which also sets the role that goes with it. Otherwise the scopes themselves.
     const body = preset ? { preset } : { scopes };
-    const result = await run(({ target, version }) => clientCommand(`${memberPath}/${encodeURIComponent(target)}/access`, { policy_version: version, ...body }, { method: "PUT", idempotencyKey: saveKey.current }));
+    const result = await run(async ({ target, version }) => {
+      const answer = await clientCommand(`${memberPath}/${encodeURIComponent(target)}/access`, { policy_version: version, ...body }, { method: "PUT", idempotencyKey: saveKey.current });
+      if (answer.ok) shared.spentFresh(answer.data, version);
+      return answer;
+    });
     if (!result?.ok) showTop();
   };
 

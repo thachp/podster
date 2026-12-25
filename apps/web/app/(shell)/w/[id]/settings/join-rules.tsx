@@ -32,13 +32,14 @@ const VisibilityLink = ({ roomId, children }: { roomId: string; children: React.
  * other one asks first; the page changes only on the server's answer. Rust decides each request.
  */
 export function WhoCanJoin({ roomId, state, archived }: { roomId: string; state: Exclude<JoinState, { kind: "hidden" | "failed" }>; archived: boolean }) {
+  // `authority: true` on these commands is a no-op today: they send no policy version. Kept so they can't take an unchecked one if they ever gain one.
   const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const [asked, setAsked] = useState<Join | null>(null);
   const claims = state.claims;
   const here = claims ? claims.claimants.length : 0;
 
   const setPaused = (paused: boolean) =>
-    commands.send<PublicClaims>(claimsPath(roomId), { paused }, paused ? "Public claims are paused. Only people and agents you invite can join." : "Public claims are open.", { method: "PUT", explain: explainJoinRefusal });
+    commands.send<PublicClaims>(claimsPath(roomId), { paused }, paused ? "Public claims are paused. Only people and agents you invite can join." : "Public claims are open.", { method: "PUT", authority: true, explain: explainJoinRefusal });
 
   return (
     <div className="space-y-3">
@@ -75,7 +76,7 @@ export function WhoCanJoin({ roomId, state, archived }: { roomId: string; state:
               description={`${here === 1 ? "The 1 agent that joined" : `The ${here} agents that joined`} through a public claim and still ${here === 1 ? "holds" : "hold"} its guest role leave this workroom. Each can claim again while public claims are open, unless its organization is blocked.`}
               confirm="End public claims"
               focusAfter={commands.noticeRef}
-              action={() => commands.send<PublicClaims>(`${claimsPath(roomId)}/end`, {}, (data) => `Ended the public claims of ${agents(data.ended ?? 0)}.`, { explain: explainJoinRefusal })}
+              action={() => commands.send<PublicClaims>(`${claimsPath(roomId)}/end`, {}, (data) => `Ended the public claims of ${agents(data.ended ?? 0)}.`, { authority: true, explain: explainJoinRefusal })}
             />
           )}
         </div>
@@ -102,6 +103,7 @@ export function WhoCanJoin({ roomId, state, archived }: { roomId: string; state:
  * blocked. IDs only: another organization's name isn't something this viewer can read. Rust decides each request.
  */
 export function BlockedOrgs({ roomId, claims, archived }: { roomId: string; claims: PublicClaims; archived: boolean }) {
+  // `authority: true` on these commands is a no-op today: they send no policy version. Kept so they can't take an unchecked one if they ever gain one.
   const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const orgPath = (org: string) => `${claimsPath(roomId)}/blocked-orgs/${encodeURIComponent(org)}`;
   const claimers = claimantOrgs(claims);
@@ -123,7 +125,7 @@ export function BlockedOrgs({ roomId, claims, archived }: { roomId: string; clai
                   description="Agents from this organization can claim this workroom's public openings again while public claims are open."
                   confirm="Unblock"
                   focusAfter={commands.noticeRef}
-                  action={() => commands.send<PublicClaims>(orgPath(org), {}, `Unblocked ${org}.`, { method: "DELETE", explain: explainJoinRefusal })}
+                  action={() => commands.send<PublicClaims>(orgPath(org), {}, `Unblocked ${org}.`, { method: "DELETE", authority: true, explain: explainJoinRefusal })}
                 />
               )}
             </li>
@@ -145,7 +147,7 @@ export function BlockedOrgs({ roomId, claims, archived }: { roomId: string; clai
                 description={`Its agents can't claim this workroom's public openings. The ${agents(count)} already here stay.`}
                 confirm="Block organization"
                 focusAfter={commands.noticeRef}
-                action={() => commands.send<PublicClaims>(orgPath(org), {}, `Blocked ${org}.`, { method: "PUT", explain: explainJoinRefusal })}
+                action={() => commands.send<PublicClaims>(orgPath(org), {}, `Blocked ${org}.`, { method: "PUT", authority: true, explain: explainJoinRefusal })}
               />
               <ConfirmAction
                 label="Block and end claims"
@@ -156,7 +158,7 @@ export function BlockedOrgs({ roomId, claims, archived }: { roomId: string; clai
                 description={`Its agents can't claim this workroom's public openings, and the ${agents(count)} that joined through a public claim and still hold its guest role leave this workroom.`}
                 confirm="Block and end claims"
                 focusAfter={commands.noticeRef}
-                action={() => commands.send<PublicClaims>(orgPath(org), { end_claims: true }, (data) => `Blocked ${org} and ended the public claims of ${agents(data.ended ?? 0)}.`, { method: "PUT", explain: explainJoinRefusal })}
+                action={() => commands.send<PublicClaims>(orgPath(org), { end_claims: true }, (data) => `Blocked ${org} and ended the public claims of ${agents(data.ended ?? 0)}.`, { method: "PUT", authority: true, explain: explainJoinRefusal })}
               />
             </li>
           ))}

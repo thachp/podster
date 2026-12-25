@@ -5,6 +5,7 @@ import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import { plainName } from "@/components/agent-content/text";
 import { SheetFailureSlot, type SheetApi } from "@/components/sheet/target-sheet";
+import { returnFocusIfFree } from "@/components/shell/return-focus";
 import { AlertDialog, AlertDialogCancel, AlertDialogContent, AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle } from "@/components/ui/alert-dialog";
 import { Button } from "@/components/ui/button";
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "@/components/ui/dropdown-menu";
@@ -89,7 +90,7 @@ function RenameAgentDialog({ rename, open, onClose, returnTo, menuDisabled }: { 
   useEffect(() => {
     if (open || menuDisabled || !refocus.current) return;
     refocus.current = false;
-    returnTo.current?.focus();
+    returnFocusIfFree(returnTo.current);
   }, [open, menuDisabled, returnTo]);
   // Opened afresh with the name as it's shown now.
   const value = typed ?? plainName(name);
@@ -125,9 +126,9 @@ function RenameAgentDialog({ rename, open, onClose, returnTo, menuDisabled }: { 
       <AlertDialogContent
         onEscapeKeyDown={(event) => pending && event.preventDefault()}
         onCloseAutoFocus={(event) => {
-          // Back to the menu's button, which opened it, as soon as it can take focus.
+          // Back to the menu's button, which opened it, as soon as it can take focus, unless the menu has been opened again.
           event.preventDefault();
-          if (returnTo.current && !returnTo.current.disabled) returnTo.current.focus();
+          if (returnTo.current && !returnTo.current.disabled) returnFocusIfFree(returnTo.current);
           else refocus.current = true;
         }}
       >

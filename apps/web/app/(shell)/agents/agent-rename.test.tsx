@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
@@ -57,6 +57,23 @@ async function openRename() {
 }
 
 describe("renaming an agent from its Sheet", () => {
+  it("keeps the menu open when it's opened again before focus has gone back to its button", async () => {
+    const dialog = await openRename();
+    // Radix gives focus back on a timer after the dialog has gone, and focus landing on the button then would close the menu.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+      expect(screen.queryByRole("alertdialog")).toBeNull();
+      fireEvent.keyDown(screen.getByRole("button", { name: "More actions" }), { key: "Enter" });
+      act(() => vi.runOnlyPendingTimers());
+    } finally {
+      vi.useRealTimers();
+    }
+    const menu = screen.getByRole("menu");
+    expect(menu.contains(document.activeElement)).toBe(true);
+    expect(within(menu).getByRole("menuitem", { name: "Rename agent" })).toBeInTheDocument();
+  });
+
   it("sends the trimmed name, then shows the server's answer after the reload", async () => {
     special = (url, init) => {
       if (url === "/api/agents/agt_1/rename" && init.method === "POST") {

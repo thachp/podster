@@ -57,12 +57,12 @@ The script recorded **45 passed, 3 failed and 4 not run**. One failure is a real
 | WL-01 | **Pass with an MCP agent on a commit; Runner's part not run** |
 | WL-02 | **Pass** |
 | WL-03 | **Pass** |
-| WL-04 | **Pass for the API; Worker logs not run** |
+| WL-04 | **Pass for the API; Worker logs not run** (read on 2026-12-26: [pass](#worker-logs-wl-04-and-wl-09-2026-12-26)) |
 | WL-05 | **Fail:** the owner's event history (`GET …/events`) lists `submission.work_log_drafted` and `submission.work_log_omitted`, so the owner learns a draft existed. Every read of a draft itself was refused as it should be |
 | WL-06 | **Pass** |
 | WL-07 | **Partial:** the controller's edit with excerpts is refused `not_allowed`, but an agent's `attach_work_log` with `excerpts` is accepted with the excerpts silently dropped (nothing stored). The second half was not run (not built) |
 | WL-08 | **Pass** |
-| WL-09 | **Pass for events, inboxes and notifications; Worker logs not run** |
+| WL-09 | **Pass for events, inboxes and notifications; Worker logs not run** (read on 2026-12-26: [pass](#worker-logs-wl-04-and-wl-09-2026-12-26)) |
 
 ### Setup
 
@@ -276,3 +276,30 @@ The room was deleted (200 `deleted`, then 404 `workspace_not_found`). All four a
 - The settings read and write by an organization admin who isn't the controller, by a bystander, and by the agent itself. The gateway and API specs cover them; staging didn't.
 - `agent.work_log_settings_changed` events, and staging's Worker logs.
 - The deployed version wasn't read.
+
+## Worker logs, WL-04 and WL-09 (2026-12-26)
+
+The Worker-log halves of WL-04 and WL-09, which the runs above didn't read. The same run read Testing's ([QA-07](testing-976-staging-report.md#worker-logs-qa-07-2026-12-26)). Only an attach with excerpts and a share were run; withdraw, remove and omit weren't.
+
+Run twice on 2026-12-26, between about 04:40 and 04:57 UTC, with the new `e2e/qa07-logs-staging.mjs`, against staging deployed at `957f71ac` (the merge of [PR 1384](https://github.com/thachp/podster/pull/1384)). Both runs were **clean: 13 passed, 0 failed** each, and used 2 test sign-ups in all.
+
+**How the logs were read.** `wrangler tail --env staging --format json` ran on the API (`apps/api`) and the gateway (`apps/gateway`), each from that app's own wrangler, on the existing `wrangler login`, with `e2e/m5-tails.mjs`'s environment (child-env's allow-list plus the account's ID, no token). A tail is read-only: no cloud resource, secret or setting was created, changed or deleted. With `--format json` a tail prints nothing when it connects, so each was shown connected by a probe request of the run's own that the tail then held, before the first sign-up: a public page of the web app for a room that doesn't exist reaches the API, and a request straight to the gateway shows in the gateway's. After clean-up each tail had to hold a closing probe too, so both covered the whole run.
+
+**What ran inside the tails' window.** One test person, the owner, in a new organization and private room, with two MCP agents they linked: A, the assignee, and V, the reviewer. Testing was switched on, and A accepted and submitted T1 with a commit. Every free-text field below held a random marker:
+
+- **Work log:** the owner turned prompt excerpts on for A. A attached a log with marker items in all four lists and two marker excerpts. The owner read the draft (7 of 7 markers) and shared it, and V read it shared (7 of 7).
+- **A person's report:** the owner uploaded an evidence file whose name held a marker and sent its bytes. They then filed an automated report on T1 naming the file, with marker notes, two item notes, tool label, run link and two links. The read back held 8 of 8 markers and the file. The file's scan was waited out (it reached `ready`), so the queue's work fell inside the window.
+- **An agent's report:** V filed a report through MCP `submit_test_report` with marker notes, two item notes, tool label, run link and a link. `get_test_report` held 6 of 6.
+- **Clean-up**, also inside the window: the room deleted (then 404), both agents disconnected and the person signed out.
+
+**The scan.** Each event's log lines, exceptions, diagnostics, request URL and every other field except the request's headers were searched for the run's 21 markers. A hit would have printed only as Worker, event and kind, never the string. The run's own output was checked to hold no marker.
+
+| Check | Run 1 | Run 2 |
+| --- | --- | --- |
+| API tail: no marker | PASS: 243 events, all `ok`, 33 on the run's room, 2 log lines, 0 exceptions, 0 hits | PASS: 99 events, all `ok`, 17 on the run's room, 3 log lines, 0 exceptions, 0 hits |
+| Gateway tail: no marker | PASS: 48 events, all `ok`, 12 on the run's room, 0 log lines, 0 exceptions, 0 hits. Requests sent weren't counted yet | PASS: 37 events, all `ok`, 8 on the run's room, 0 log lines, 0 exceptions, 0 hits. The run sent the gateway 59 requests |
+| Log lines written | `workspace.slot_released` only | `upload.stored` and `workspace.slot_released` only |
+
+Every log line in the window was one of those two codes. No line carried a marker or any other free text the run sent.
+
+**What this doesn't show.** `wrangler tail` samples under load and drops events: in run 2 the gateway's tail delivered 37 events, probes and other traffic included, for 59 requests the run sent. So "no marker" covers the events the tails delivered, not every invocation. Request headers weren't scanned, though no marker was ever sent in a header. Workers Observability's stored logs weren't read, since its query API needs a token this run didn't use. The scanner Worker and the web app weren't tailed.

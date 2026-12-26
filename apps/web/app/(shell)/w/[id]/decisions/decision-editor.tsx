@@ -63,7 +63,7 @@ const hasDetails = (draft: Draft) => templateOf(draft.category).some(({ field })
  * presses Accept on an incomplete record, so those fields show as missing and the first one takes focus. Never optimistic: the
  * page changes only once the server answers, and the server decides whether the caller may.
  */
-export function DecisionEditor({ roomId, record, category: initial = "architecture", tasks, onDone, accepting = [] }: { roomId: string; record: Decision | null; category?: Category; tasks: TaskChoice[]; onDone?: () => void; accepting?: BodyField[] }) {
+export function DecisionEditor({ roomId, record, category: initial = "architecture", tasks, onDone, accepting = [] }: { roomId: string; record: Decision | null; category?: Category; tasks: TaskChoice[]; onDone?: (saved?: Decision) => void; accepting?: BodyField[] }) {
   const router = useRouter();
   const commands = useCommands(null);
   // What someone types or picks before the page hydrates is handed to React, not lost.
@@ -115,7 +115,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
       explain,
       conflict: "Someone changed this decision while you were editing. Your changes aren't saved.",
       refresh: !creating,
-      onOk: (made) => (creating ? router.push(decisionHref(roomId, made.id)) : onDone?.()),
+      onOk: (made) => (creating ? router.push(decisionHref(roomId, made.id)) : onDone?.(made)),
     });
     setPending(false);
   };
@@ -258,7 +258,7 @@ export function DecisionEditor({ roomId, record, category: initial = "architectu
       <div className="flex flex-wrap items-center gap-2">
         <span className="flex-1" />
         {onDone ? (
-          <Button type="button" kind="ghost" disabled={busy} onClick={onDone}>
+          <Button type="button" kind="ghost" disabled={busy} onClick={() => onDone()}>
             Cancel
           </Button>
         ) : null}

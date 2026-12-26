@@ -1,4 +1,5 @@
 import type { Workroom } from "@/lib/workroom";
+import { isVersioned } from "@/lib/answered-record";
 import { membersOf, roleLabel } from "../team/model";
 import type { IdeaRewardLine } from "./reward-model";
 
@@ -231,3 +232,16 @@ export function roleIn(room: Pick<Workroom, "owner" | "members">, person: string
 /** Whether the server would refuse to block this person: the owner and human admins can't be blocked (ruling 35). Display only. */
 export const unblockable = (room: Pick<Workroom, "owner" | "members">, person: string) => room.owner === person || membersOf(room).some((row) => row.principal_id === person && row.kind === "person" && row.role === "admin");
 
+
+/**
+ * An idea command's answer as the idea it names, or null for anything else. Every idea command answers the idea as our change
+ * left it, told to us as the sheet's read tells it (`can` included), so the sheet can show and send that until its refresh
+ * lands (lib/answered-record). Display only: Rust decides each move again.
+ */
+export function ideaOf(data: unknown): Idea | null {
+  if (!isVersioned(data)) return null;
+  const body = data as Partial<Idea>;
+  if (typeof body.key !== "string" || typeof body.status !== "string" || typeof body.submitter_id !== "string") return null;
+  if (!body.can || typeof body.can !== "object" || !Array.isArray(body.history)) return null;
+  return data as Idea;
+}

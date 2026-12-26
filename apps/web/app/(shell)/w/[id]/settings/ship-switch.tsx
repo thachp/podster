@@ -20,7 +20,7 @@ const explain = (code: string, status: number) => (code === "workspace_archived"
  */
 export function ShipSwitch({ roomId, on: read, locked, policyVersion, manages, archived }: { roomId: string; on: boolean; locked: boolean; policyVersion: number | null; manages: boolean; archived: boolean }) {
   // What our own last change set, until the page's read catches up, so a second change before the refresh lands starts from it.
-  const { value: on, keep } = useOwnLatest(roomId, read, policyVersion);
+  const { value: on, pageOnly, keep } = useOwnLatest(roomId, "ship", read, policyVersion);
   const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const [pending, setPending] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -54,7 +54,7 @@ export function ShipSwitch({ roomId, on: read, locked, policyVersion, manages, a
     setAsking(false);
     // The confirm button that has focus is about to go: focus comes back to the switch once it's enabled again.
     if (toasts) refocus();
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { authority: true, method: "PUT", focus: !toasts, explain, onOk: (_data, sent) => keep(next, sent) });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { authority: true, pageOnly, method: "PUT", focus: !toasts, explain, onOk: (_data, sent) => keep(next, sent) });
     setPending(false);
   };
 

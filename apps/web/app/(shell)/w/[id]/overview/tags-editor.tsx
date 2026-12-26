@@ -69,7 +69,7 @@ const BOX =
  * describes, in a polite live region.
  */
 export function TagsEditor({ roomId, policyVersion, canEdit, tags: read }: { roomId: string; policyVersion: number | null; canEdit: boolean; tags: string[] }) {
-  const { value: tags, keep } = useOwnLatest(roomId, read, policyVersion);
+  const { value: tags, pageOnly, keep } = useOwnLatest(roomId, "tags", read, policyVersion);
   const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState("");
@@ -104,6 +104,7 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags: read }: { roo
     await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/tags`, { tags: next }, success, {
       method: "PUT",
       whole: true,
+      pageOnly,
       explain,
       onOk: (data, sent) => {
         kept(next)(data, sent);
@@ -129,6 +130,7 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags: read }: { roo
     await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/tags`, { tags: remaining }, `Removed the tag “${tag}”.`, {
       method: "PUT",
       whole: true,
+      pageOnly,
       explain,
       onOk: kept(remaining),
       onDone: (outcome) => {

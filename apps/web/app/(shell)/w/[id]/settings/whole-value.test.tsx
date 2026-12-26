@@ -37,8 +37,9 @@ beforeEach(() => {
     const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
     sent.push({ method, url, body });
     if (method === "GET") return Response.json({ policy_version: server.version });
-    // The public-claims commands send no version: they're accepted and move it all the same.
+    // Every command here has a body; one without is a mistake in the test.
     if (body === null) return Response.json({ error: { code: "invalid_argument" } }, { status: 400 });
+    // The public-claims commands send no version: they're accepted and move it all the same.
     if ("policy_version" in body && body.policy_version !== server.version) return Response.json({ error: { code: "version_conflict" } }, { status: 409 });
     server.version += 1;
     if (url === `${ROOM}/tags`) {
@@ -113,14 +114,27 @@ describe("the room's tags", () => {
     );
     await userEvent.click(screen.getByRole("switch", { name: "Accept claims automatically" }));
     await waitFor(() => expect(commands()).toHaveLength(1));
-    // Someone else's change too, after ours: a read can't tell the two apart, so the tags go at the page's version.
-    server.tags = ["go"];
-    server.version += 1;
+    // Nobody else changed anything, but a read couldn't tell ours from theirs, so the tags go at the page's version, unread.
     await userEvent.type(screen.getByRole("textbox", { name: "New tag" }), "beta{Enter}");
     expect(await screen.findByText(STALE)).toBeInTheDocument();
     expect(commands().at(-1)?.body).toEqual({ policy_version: 4, tags: ["rust", "beta"] });
     expect(sent.filter((request) => request.method === "GET")).toHaveLength(0);
-    expect(server.tags).toEqual(["go"]);
+    expect(server.tags).toEqual(["rust"]);
+  });
+
+  it("keep our first tag when the editor is drawn again from the old read before the refresh lands", async () => {
+    const { rerender } = render(<RoomVersionScope>{show()}</RoomVersionScope>);
+    await add("alpha");
+    // Another Settings section and back: the editor goes, then comes again with the page's old read.
+    rerender(<RoomVersionScope>{null}</RoomVersionScope>);
+    rerender(<RoomVersionScope>{show()}</RoomVersionScope>);
+    expect(chips()).toEqual(["rust", "alpha"]);
+    await add("beta");
+    expect(commands().map((request) => request.body)).toEqual([
+      { policy_version: 4, tags: ["rust", "alpha"] },
+      { policy_version: 5, tags: ["rust", "alpha", "beta"] },
+    ]);
+    expect(server.tags).toEqual(["rust", "alpha", "beta"]);
   });
 
   it("compose from the page's read once it's newer than our change, someone else's later change included", async () => {
@@ -177,6 +191,23 @@ describe("the Runner rules", () => {
     expect(await screen.findByText(STALE)).toBeInTheDocument();
     expect(server.rules).toEqual({ ...RULES_READ, max_run_minutes: 30 });
   });
+
+  it("go at the page's version after an answer that can't be read as the rules, so a stale set is refused", async () => {
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      const body = init.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
+      sent.push({ method: init.method ?? "GET", url, body });
+      if (body?.policy_version !== server.version) return Response.json({ error: { code: "version_conflict" } }, { status: 409 });
+      server.version += 1;
+      return Response.json({});
+    });
+    render(<RoomVersionScope>{show()}</RoomVersionScope>);
+    await userEvent.click(screen.getByRole("switch", { name: "Require approval before each run" }));
+    await save();
+    await userEvent.click(screen.getByRole("switch", { name: "Owner checks each run before it's sent" }));
+    await userEvent.click(screen.getByRole("button", { name: /^Save \d+ changes?$/ }));
+    expect(await screen.findByText(STALE)).toBeInTheDocument();
+    expect(commands().map((request) => request.body?.policy_version)).toEqual([4, 4]);
+  });
 });
 
 describe("a switch flipped twice before the page's refresh lands", () => {
@@ -227,6 +258,23 @@ describe("a switch flipped twice before the page's refresh lands", () => {
     expect(commands().map((request) => request.body)).toEqual([
       { policy_version: 4, ship: true },
       { policy_version: 5, ship: false },
+    ]);
+  });
+
+  it("refuses Ship's second change as stale when someone else changed the room in between", async () => {
+    render(
+      <RoomVersionScope>
+        <ShipSwitch roomId="ws_1" on={false} locked={false} policyVersion={4} manages archived={false} />
+      </RoomVersionScope>,
+    );
+    await flip("Ship");
+    server.version += 1;
+    await userEvent.click(screen.getByRole("switch", { name: "Ship" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Turn off Ship" }));
+    expect(await screen.findByText(STALE)).toBeInTheDocument();
+    expect(commands().map((request) => request.body)).toEqual([
+      { policy_version: 4, ship: true },
+      { policy_version: 4, ship: false },
     ]);
   });
 });
@@ -289,5 +337,37 @@ describe("Ideas per person saved twice before the page's refresh lands", () => {
       { policy_version: 5, monthly_limit: 3 },
     ]);
     expect(sent.filter((request) => request.method === "GET").map((request) => request.url)).toEqual([IDEAS]);
+  });
+
+  it("is refused as stale when someone else changed the room in between", async () => {
+    render(
+      <RoomVersionScope>
+        <IdeasLimit roomId="ws_1" limit={3} policyVersion={4} mayChange archived={false} />
+      </RoomVersionScope>,
+    );
+    const select = screen.getByRole("combobox", { name: "Ideas per person each month" });
+    await userEvent.selectOptions(select, "5");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: /^Sav/ })).toBeNull());
+    server.version += 1;
+    await userEvent.selectOptions(select, "3");
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText(STALE)).toBeInTheDocument();
+    expect(commands().map((request) => request.body?.policy_version)).toEqual([4, 4]);
+  });
+});
+
+describe("person review drawn twice, as Code and Rules both draw it", () => {
+  it("keeps our save when the form is drawn again before the refresh lands", async () => {
+    const view = (shown: boolean) => (
+      <RoomVersionScope>{shown ? <ReviewPolicy roomId="ws_1" requirePerson={false} policyVersion={4} archived={false} isPublic={false} /> : null}</RoomVersionScope>
+    );
+    const { rerender } = render(view(true));
+    await userEvent.click(screen.getByRole("checkbox", { name: /Require a person to review/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save review setting" }));
+    await waitFor(() => expect(commands()).toHaveLength(1));
+    rerender(view(false));
+    rerender(view(true));
+    expect(screen.getByRole("checkbox", { name: /Require a person to review/ })).toBeChecked();
   });
 });

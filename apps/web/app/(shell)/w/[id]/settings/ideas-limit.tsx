@@ -16,7 +16,7 @@ import { IDEAS_WHO } from "./planning-text";
  */
 export function IdeasLimit({ roomId, limit: read, policyVersion, mayChange, archived }: { roomId: string; limit: number; policyVersion: number | null; mayChange: boolean; archived: boolean }) {
   // What our own last save set, until the page's read catches up, so choosing the old number again can still be saved.
-  const { value: limit, keep } = useOwnLatest(roomId, read, policyVersion);
+  const { value: limit, pageOnly, keep } = useOwnLatest(roomId, "ideas-limit", read, policyVersion);
   const commands = useCommands(useRoomVersion(`${roomPath(roomId)}/ideas/settings`, policyVersion));
   const [pending, setPending] = useState(false);
   const [chosen, setChosen] = useState(limit);
@@ -31,7 +31,7 @@ export function IdeasLimit({ roomId, limit: read, policyVersion, mayChange, arch
   const change = async (next: number) => {
     if (next === limit || pending || commands.retrying) return;
     setPending(true);
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/settings`, { monthly_limit: next }, `From the next idea, each person can send ${next} a month.`, { method: "PUT", focus: true, explain: explainRefusal, onOk: (_data, sent) => keep(next, sent) });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/settings`, { monthly_limit: next }, `From the next idea, each person can send ${next} a month.`, { method: "PUT", whole: true, pageOnly, focus: true, explain: explainRefusal, onOk: (_data, sent) => keep(next, sent) });
     setPending(false);
   };
   return (

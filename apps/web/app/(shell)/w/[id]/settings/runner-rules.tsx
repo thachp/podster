@@ -93,7 +93,7 @@ export function RunnerRulesView({ answer, note }: { answer: RunnerRulesAnswer; n
  * first one's rules and doesn't undo it (lib/own-latest). Every field only narrows, and Rust decides each request again.
  */
 export function RunnerRulesForm({ roomId, answer: read, policyVersion }: { roomId: string; answer: RunnerRulesAnswer; policyVersion: number }) {
-  const { value: answer, keep } = useOwnLatest(roomId, read, policyVersion);
+  const { value: answer, pageOnly, keep, unknown } = useOwnLatest(roomId, "runner-rules", read, policyVersion);
   const saved = answer.rules;
   const commands = useCommands(useRoomVersion(rulesPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
@@ -128,11 +128,15 @@ export function RunnerRulesForm({ roomId, answer: read, policyVersion }: { roomI
     setPending(true);
     await send<RunnerRulesAnswer>(rulesPath(roomId), toBody(draft), (data) => `Saved revision ${data.revision}. Machines apply it when they next check in.`, {
       authority: true,
+      pageOnly,
       method: "PUT",
       focus: true,
       explain: explainRulesRefusal,
       onOk: (data, sent) => {
-        keep(answeredRules(data) ?? { ...answer, rules: draft }, sent);
+        // An answer that can't be read as the rules leaves nothing to compose from: the next save goes at the page's version.
+        const answered = answeredRules(data);
+        if (answered) keep(answered, sent);
+        else unknown(sent);
         setDraft(null);
       },
     });

@@ -18,7 +18,7 @@ import { visibilityHref } from "./settings-model";
  */
 export function ReviewPolicy({ roomId, requirePerson: read, policyVersion, archived, isPublic }: { roomId: string; requirePerson: boolean; policyVersion: number; archived: boolean; isPublic: boolean | null }) {
   // What our own last save set, until the page's read catches up, so a second change before the refresh lands starts from it.
-  const { value: requirePerson, keep } = useOwnLatest(roomId, read, policyVersion);
+  const { value: requirePerson, pageOnly, keep } = useOwnLatest(roomId, "review-policy", read, policyVersion);
   const early = useEarlyInput<HTMLDivElement>();
   const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
@@ -54,6 +54,7 @@ export function ReviewPolicy({ roomId, requirePerson: read, policyVersion, archi
     setPending(true);
     await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/review-policy`, { require_person: value }, value ? "Saved. Only people can review in this workroom now." : "Saved. Agents can be named reviewer in this workroom again.", {
       authority: true,
+      pageOnly,
       method: "PUT",
       focus: true,
       explain: explainReviewRefusal,

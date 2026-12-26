@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { forwardHeld, heldAfter, latestOf } from "./own-latest";
+import { forwardHeld, heldAfter, latestOf, pageOnlyOf, unknownAfter } from "./own-latest";
 
 describe("our own latest value of a room", () => {
   it("is held only after a change sent at a version we can vouch for", () => {
@@ -25,5 +25,15 @@ describe("our own latest value of a room", () => {
     expect(forwardHeld(second, first)).toBe(second);
     expect(forwardHeld(second, null)).toBe(second);
     expect(forwardHeld(null, first)).toBe(first);
+  });
+
+  it("sends the page's version, composing from the read, while our last change's value can't be told", () => {
+    const unknown = unknownAfter<string[]>("ws_1", { version: 4, trusted: true });
+    expect(unknown).toEqual({ room: "ws_1", sentAt: 4, unknown: true });
+    expect(latestOf("ws_1", ["a"], 4, unknown)).toEqual(["a"]);
+    expect(pageOnlyOf("ws_1", 4, unknown)).toBe(true);
+    // Once the page reads past it, the read is ours or newer, and the usual choice applies.
+    expect(pageOnlyOf("ws_1", 5, unknown)).toBe(false);
+    expect(pageOnlyOf("ws_1", 4, heldAfter("ws_1", ["a"], { version: 4, trusted: true }))).toBe(false);
   });
 });

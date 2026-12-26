@@ -57,6 +57,8 @@ type Options<T> = {
    * (architect ruling on issue 1386). The form composes it from our own latest (lib/own-latest).
    */
   whole?: boolean;
+  /** Send the page's own version: the form can't tell what our last change left, so a stale value is refused (lib/own-latest). */
+  pageOnly?: boolean;
 };
 
 /** `sent` is the version the attempt carries and whether it holds only our own changes, which the next command checks against. */
@@ -119,7 +121,7 @@ export function useCommands(version: number | null | RoomVersion) {
     const unfinished = pending.current as Pending<T> | null;
     // The frozen attempt keeps the version it was first sent with, so a change that did commit gets its stored answer.
     if (unfinished && sameIntent(unfinished.attempt, path, method, body)) return run<T>({ ...unfinished, success, options }, true);
-    const sent: Chosen = source ? await source.current(options.authority === true || options.whole === true) : { version: version as number | null, trusted: true };
+    const sent: Chosen = source ? await source.current(options.authority === true || options.whole === true, options.pageOnly === true) : { version: version as number | null, trusted: true };
     const full = sent.version === null ? body : { policy_version: sent.version, ...body };
     return run<T>({ attempt: newAttempt(path, full, method), success, options, sent }, false);
   };

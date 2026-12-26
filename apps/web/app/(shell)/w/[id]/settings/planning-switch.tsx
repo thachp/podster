@@ -62,7 +62,7 @@ const explain = (code: string, status: number) => (code === "workspace_archived"
 export function PlanningSwitch({ roomId, on: read, policyVersion, manages, archived, setting = "cycles" }: { roomId: string; on: boolean; policyVersion: number | null; manages: boolean; archived: boolean; setting?: keyof typeof SWITCHES }) {
   const which = SWITCHES[setting];
   // What our own last flip set, until the page's read catches up, so a second flip before the refresh lands flips that.
-  const { value: on, keep } = useOwnLatest(roomId, read, policyVersion);
+  const { value: on, pageOnly, keep } = useOwnLatest(roomId, `switch:${setting}`, read, policyVersion);
   const commands = useCommands(useRoomVersion("read" in which ? `${roomPath(roomId)}/${which.read}` : roomPath(roomId), policyVersion));
   const [pending, setPending] = useState(false);
   const who = useId();
@@ -88,15 +88,17 @@ export function PlanningSwitch({ roomId, on: read, policyVersion, manages, archi
     await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, {
       method: "PUT",
       whole: true,
+      pageOnly,
       focus: !toasts,
       explain,
       onOk: (data, sent) => {
         // The value as the server answered it where it names one, else what we sent.
         const answered = data !== null && typeof data === "object" ? (data as Record<string, unknown>)[which.field] : undefined;
-        keep(typeof answered === "boolean" ? answered : next, sent);
-        if (setting === "ideas") seedIdeasNav(roomId, next);
-        else if (setting === "testing") seedTestingNav(roomId, next);
-        else if (setting === "design") seedDesignNav(roomId, next);
+        const now = typeof answered === "boolean" ? answered : next;
+        keep(now, sent);
+        if (setting === "ideas") seedIdeasNav(roomId, now);
+        else if (setting === "testing") seedTestingNav(roomId, now);
+        else if (setting === "design") seedDesignNav(roomId, now);
       },
     });
     setPending(false);

@@ -303,3 +303,80 @@ Run twice on 2026-12-26, between about 04:40 and 04:57 UTC, with the new `e2e/qa
 Every log line in the window was one of those two codes. No line carried a marker or any other free text the run sent.
 
 **What this doesn't show.** `wrangler tail` samples under load and drops events: in run 2 the gateway's tail delivered 37 events, probes and other traffic included, for 59 requests the run sent. So "no marker" covers the events the tails delivered, not every invocation. Request headers weren't scanned, though no marker was ever sent in a header. Workers Observability's stored logs weren't read, since its query API needs a token this run didn't use. The scanner Worker and the web app weren't tailed.
+
+## Web screens and settings authority (2026-12-26)
+
+This covers what the earlier "Not covered" lists left: the web's item editor and its "Leave it out" button (edit and omit were earlier done through the API only), the settings section on the agent Sheet as seen by a plain member and a bystander, the admin's switch in the web, and `agent.work_log_settings_changed` events. Settings authority over the API and the controller's and admin's Sheet were already checked in [the 2026-12-15 re-check](980-staging-check.md#2026-12-15-re-check-settings-access-the-web-sections-a2a-and-rulings-115-and-116); this run checks them again in the same room.
+
+- **Date:** 2026-12-26, 10:52 to 10:53 UTC. Main was at `150a564d` (the merge of PR 1385), and no deploy was running. This run didn't read the deployed version.
+- **Script:** [`e2e/work-log-980-screens-staging.mjs`](../e2e/work-log-980-screens-staging.mjs). Three test people came from staging's test sign-up: C, the controller, who made an organization (CO) and the room; D, an admin of CO who isn't the controller; and B, a bystander with an organization of their own, who later joined CO as a plain member. A (submitter) and R (reviewer) were connected through hosted MCP. Web checks used Playwright Chromium (headless, 1440×900) with `e2e/child-env.mjs`'s environment. Output held only IDs, statuses, codes, counts and booleans. Every log item was a random marker, and no marker was printed.
+- **No deploys, cloud changes or GitHub writes** were made, apart from this report's PR.
+
+### Result: 22 passed, 0 failed (first run)
+
+| | ID |
+| --- | --- |
+| Organization (CO) | `org_d8d10f59db614cf1a7b9b6ac9f9dc450` |
+| Room | `ws_97b9d183e1214c4f814c55a810ac0082` |
+| A, MCP submitter | `agt_302b00594647498caa28162127778962` |
+| R, MCP reviewer | `agt_39dafb59bc734068951b17779f4cf89a` |
+
+### The web's item editor
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Draft | PASS | A's attach with four items (one instruction, two choices, one check) answered `draft`, and C read all four. |
+| The page | PASS | C's Review work log page showed the four items, each with Edit and Remove (4 and 4). |
+| Edit, then Cancel | PASS | Typing into the editor and pressing Cancel sent nothing: the version stayed 1 and the typed text was nowhere. |
+| Edit, then Save | PASS | The instruction was rewritten: version 1 to 2, the new text in, the old one out, the other three kept, still `draft`, and the page showed "edited by you". |
+| Remove | PASS | Remove on the second choice dropped only it, on the page and in the API (version 3). |
+| Read back | PASS | A's `get_work_log` read the draft with the edit and without the removed and old items. R got `work_log_not_found`. |
+| Shared in the web | PASS | After "Share with the submission", R read it `shared` with the edited item and the two untouched ones, and neither the old nor the removed item. |
+
+### The web's "Leave it out"
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Asks first | PASS | "Leave it out…" opened the "Leave the work log out?" box. Cancel kept the draft (version unchanged, Share still offered). |
+| Leave it out | PASS | Confirming showed "Not shared" with "You left it out.", and after a reload the same, with none of the log's text and no Share button. |
+| Read back | PASS | C read `omitted` with no items, A read `omitted`, R got `work_log_not_found`, and R's `get_task` read the submission's `work_log.state` as `none`. None of the log's text was in any read. |
+
+### Settings authority over the API
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Controller and admin | PASS | C read and set (200, `set_by` C). D read C's value and set (200, `set_by` D). |
+| Bystander | PASS | B, acting as their own organization, got 404 `agent_not_found` for the read and the write. Naming CO without being in it answered 403 `not_allowed`. |
+| Plain member | PASS | After joining CO as a member, B got 404 `agent_not_found` for both. |
+| Nothing changed | PASS | The settings still read D's value, `set_by` D. |
+| The agent itself | PASS | A's MCP tool list held no settings tool, and calling an invented `set_work_log_settings` was refused. The settings were unchanged. |
+
+### The settings section on the agent Sheet
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Controller | PASS | The "Share without review" switch read off, as stored. A click turned it on, in the API too, `set_by` C. |
+| Admin, not the controller | PASS | D's Sheet showed the stored values (share on, excerpts off). D's click on "Prompt excerpts" turned it on in the API with share kept on, `set_by` D. |
+| Plain member | PASS | B's Agents page listed A with "Details are for this organization's admins" and "We can't find that. It may not exist, or you may not have access to it." No Work log section and no switch. |
+| Bystander | PASS | No Work log section and no switch. |
+| Nothing changed | PASS | The settings still read D's last write. |
+
+### `agent.work_log_settings_changed` stays ID-only
+
+The event is written only to the agent's `Principal`, in `agent_event`, whose columns are `type`, `actor_id`, `reason` and `created_at` (`apps/api/src/principal/archive.rs`), with no setting or value. No route reads that table, so staging can't show the event itself. What the run checked is that nothing readable carries it:
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| No readable feed | PASS | After the settings changes by C and D, through the API and the web, none of these held a `work_log_settings` event, a setting's name or value, or any of the run's log text: the room's events and activity (C, 200 each), A's inbox through oversight (C, 200) and through A's own `read_inbox` (4 events), R's inbox (6 events), and C's and D's notifications (200 each). |
+| The room's work-log events | PASS | The one work-log event the room lists, `submission.work_log_shared` (drafts and omits are never listed), had only `actor_id`, `actor_org`, `created_at`, `id`, `new_status`, `prior_status`, `reason`, `seq`, `task_id`, `task_version` and `type`. |
+
+### Clean-up
+
+The room was deleted (200 `deleted`, then 404 `workspace_not_found`). A and R were disconnected (200 each). The three people signed out (200 each). CO and B's organization were left, as earlier staging runs leave theirs. No podsterdev repository was made: the room had no repository. The run used **3 test sign-ups** and none answered 429.
+
+### Not covered
+
+- The `agent_event` rows themselves on staging: no route reads them. Their ID-only shape rests on the table's columns and `apps/api/test/work-log-settings.spec.ts`.
+- Staging's Worker logs for this run (the [QA-07 run](#worker-logs-wl-04-and-wl-09-2026-12-26) read them for attach and share only).
+- Phone widths, dark mode and screen readers.
+- The deployed version wasn't read.

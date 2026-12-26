@@ -272,7 +272,7 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const branches = guarded(id, "branches", () => branchesOf(config), null);
   const settings = (
     <>
-      {branches ? <BranchesSection roomId={id} branches={branches} controls={manages && !archived} /> : null}
+      {branches ? <BranchesSection key={id} roomId={id} branches={branches} controls={manages && !archived} /> : null}
       <section aria-label="Environment variables" data-slot="panel" className="flex flex-col gap-3 rounded-[14px] border border-border bg-surface px-5 py-4">
         <h2 className="text-sm font-semibold">Environment variables</h2>
         <p className="text-sm text-muted-foreground">What the app needs to run, on the live site and in previews.</p>

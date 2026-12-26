@@ -8,7 +8,8 @@ import { visibleText } from "@/lib/public/visible-text";
 import { CommandNotice, useCommands } from "../team/commands";
 import { ConfirmAction, ConfirmDialog } from "../team/confirm-action";
 import { FIELD, MOBILE_TARGET } from "../team/field";
-import { branchesConflict, branchNameProblem, explainBranchRefusal, setupReason, stateChip, type Branches } from "./branches-model";
+import { forwardConfig, releaseConfigOf, type ReleaseConfig } from "../settings/release-model";
+import { branchesConflict, branchesOf, branchNameProblem, explainBranchRefusal, setupReason, stateChip, type Branches } from "./branches-model";
 
 const Mono = ({ children }: { children: string }) => <span className="font-mono">{visibleText(children)}</span>;
 
@@ -18,8 +19,14 @@ const Mono = ({ children }: { children: string }) => <span className="font-mono"
  * configuration read answers, so only they reach this; `controls` is false in an archived room. Rust decides each change
  * again, and refuses a name GitHub already has, and any change while a setup runs.
  */
-export function BranchesSection({ roomId, branches, controls }: { roomId: string; branches: Branches; controls: boolean }) {
+export function BranchesSection({ roomId, branches: read, controls }: { roomId: string; branches: Branches; controls: boolean }) {
   const commands = useCommands(null);
+  // Each change answers the configuration as it left it. Ship's refresh renders the whole page again and the read stays
+  // behind until it lands, so the section shows, and sends the version of, that answer until then: a second change isn't
+  // refused as stale (issue 1380). Someone else's change still moves the server past it and is refused as a conflict.
+  const [answered, setAnswered] = useState<ReleaseConfig | null>(null);
+  const fromAnswer = answered !== null && answered.version > read.version ? branchesOf(answered) : null;
+  const branches = fromAnswer ?? read;
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
   const [form, setForm] = useState(false);
@@ -34,6 +41,7 @@ export function BranchesSection({ roomId, branches, controls }: { roomId: string
       method: "PUT",
       explain: (code, status) => explainBranchRefusal(code, status, name),
       conflict: branchesConflict,
+      onOk: (data: unknown) => setAnswered((shown) => forwardConfig(shown, releaseConfigOf(data))),
       onDone: (outcome) => {
         if (outcome.kind === "ok") setForm(false);
       },

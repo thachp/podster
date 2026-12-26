@@ -12,7 +12,7 @@ import type { RoomVisibility } from "../settings/visibility-model";
 import { membersOf, nameOf, roomPeopleNamesOf } from "../team/model";
 import { DemoHostname } from "./demo-hostname";
 import { demoHostnameRead } from "./hostname-model";
-import { DemoAccess, DemoGrants, DemoShowPicker, PublishFromMain, RevisionActions, SeedDesignNav } from "./design-controls";
+import { DemoAccess, DemoAccessLabel, DemoAccessScope, DemoGrants, DemoShowPicker, PublishFromMain, RevisionActions, SeedDesignNav } from "./design-controls";
 import { day, DEMO_NOT_APP, grantsOf, mainHeadOf, type DemoMainHead, demoShowOf, demoUrl, designHref, failureText, isDraft, limitsText, mayBeCurrent, OFF_WHY, ONLY_MANAGERS, revisionChips, revisionFrom, revisionWhen, serves, shortBuild, shortCommit, shortRevision, shownIn, type Demo, type DemoRevision, type DesignSettings } from "./model";
 
 type Search = Record<string, string | string[] | undefined>;
@@ -222,7 +222,9 @@ export default async function Design({ params, searchParams }: { params: Promise
           </>
         ) : null}
         <dt className="text-muted-foreground">Access</dt>
-        <dd>{demo.access === "public" ? "Anyone with the link" : "Room only"}</dd>
+        <dd>
+          <DemoAccessLabel access={demo.access} version={demo.version} />
+        </dd>
       </dl>
     </Panel>
   ) : (
@@ -271,87 +273,91 @@ export default async function Design({ params, searchParams }: { params: Promise
   );
 
   return (
-    <section className="flex flex-col gap-6">
-      <SeedDesignNav roomId={id} on={settings.enabled} />
-      <PageHeader title="Design" description={head} actions={writable && !guest ? <PublishFromMain roomId={id} why={manageWhy ?? (off ? OFF_WHY : null)} head={mainHead} /> : null} />
-      <NotApp />
-      {off ? (
-        <Panel className="flex flex-col gap-2.5 px-5 py-[18px]">
-          <p role="status" className="font-semibold">
-            Design is off in this workroom
-          </p>
-          <p className="text-muted-foreground">
-            {settings.changed_by ? `${who(settings.changed_by)} turned it off. ` : ""}Podster refuses new publishing, making a revision current, making the Demo public, giving grants and changes to the hostname, including when an agent asks. Turning Design off takes nothing down:{" "}
-            {demo.current_revision_id ? "the current Demo keeps serving until someone retires it." : "nothing is current, and approved revisions keep serving until someone retires them."} Retiring a revision, making the Demo Room only, taking back a grant and removing the hostname still work.
-          </p>
-          {admin ? (
-            <div>
-              <Button asChild kind="plain" size="sm">
-                <Link href={settingsHref(id)} prefetch={false}>
-                  Turn Design on in Settings
-                </Link>
-              </Button>
-            </div>
-          ) : null}
-        </Panel>
-      ) : null}
-      {room.ship_enabled === false ? <Notice tone="info">Ship is off in this workroom. Design doesn&apos;t use Ship, so Demos still publish and serve.</Notice> : null}
-      <Section label="Current Demo" note="One main address serves one revision. Making another current never changes what an earlier, approved revision's own address serves.">
-        {currentBody}
-      </Section>
-      <Section label="Who can open it" note="Making it public is its own step, confirmed here.">
-        <DemoAccess
-          roomId={id}
-          access={demo.access}
-          version={demo.version}
-          mayRoom={admin && writable}
-          mayPublic={mayPublic && admin && !off && writable}
-          publicWhy={off ? OFF_WHY : !admin ? ONLY_MANAGERS : "In a private workroom only the owner can make the Demo public"}
-          privateRoom={roomPublic !== true}
-          mainHost={demo.host}
-          currentCommit={current ? current.commit_sha : null}
-          publicSince={demo.access === "public" && demo.access_set_by && typeof demo.access_set_at === "number" ? `Public since ${day(demo.access_set_at)}, set by ${who(demo.access_set_by)}.` : null}
-        />
-      </Section>
-      {guest ? null : (
-        <Section label="Revisions" note="Each is a fixed copy of mockup/ at one commit, on its own address. Only static files are served: no code, variables, secrets or data.">
-          <div className="flex justify-end">
-            <DemoShowPicker roomId={id} value={show} />
-          </div>
-          <Panel className="px-[18px]">
-            {shown.length > 0 ? (
-              <ul aria-label="Revisions" className="flex flex-col">
-                {shown.map(revisionRow)}
-              </ul>
-            ) : (
-              <p className="py-3 text-faint">{demo.revisions.length === 0 ? "No revisions yet." : "Nothing here."}</p>
-            )}
+    // Keyed by the room, so one room's answered access never shows in another's.
+    <DemoAccessScope key={id}>
+      <section className="flex flex-col gap-6">
+        <SeedDesignNav roomId={id} on={settings.enabled} />
+        <PageHeader title="Design" description={head} actions={writable && !guest ? <PublishFromMain roomId={id} why={manageWhy ?? (off ? OFF_WHY : null)} head={mainHead} /> : null} />
+        <NotApp />
+        {off ? (
+          <Panel className="flex flex-col gap-2.5 px-5 py-[18px]">
+            <p role="status" className="font-semibold">
+              Design is off in this workroom
+            </p>
+            <p className="text-muted-foreground">
+              {settings.changed_by ? `${who(settings.changed_by)} turned it off. ` : ""}Podster refuses new publishing, making a revision current, making the Demo public, giving grants and changes to the hostname, including when an agent asks. Turning Design off takes nothing down:{" "}
+              {demo.current_revision_id ? "the current Demo keeps serving until someone retires it." : "nothing is current, and approved revisions keep serving until someone retires them."} Retiring a revision, making the Demo Room only, taking back a grant and removing the hostname still work.
+            </p>
+            {admin ? (
+              <div>
+                <Button asChild kind="plain" size="sm">
+                  <Link href={settingsHref(id)} prefetch={false}>
+                    Turn Design on in Settings
+                  </Link>
+                </Button>
+              </div>
+            ) : null}
           </Panel>
-          {demo.next_before ? (
-            <Link href={`${designHref(id, show)}${show === "all" ? "&" : "?"}before=${encodeURIComponent(demo.next_before)}`} prefetch={false} className="text-sm underline">
-              Older revisions
-            </Link>
-          ) : null}
-          <p className="text-[13px] text-faint">{limitsText(demo)}</p>
+        ) : null}
+        {room.ship_enabled === false ? <Notice tone="info">Ship is off in this workroom. Design doesn&apos;t use Ship, so Demos still publish and serve.</Notice> : null}
+        <Section label="Current Demo" note="One main address serves one revision. Making another current never changes what an earlier, approved revision's own address serves.">
+          {currentBody}
         </Section>
-      )}
-      {guest ? null : (
-        <Section label="Custom hostname" note="One per workroom, separate from the live site's and the preview's. The owner proves they own it with a TXT record.">
-          <DemoHostname roomId={id} owner={isOwner} read={hostnameRead} view={demo.custom_hostname} off={off} writable={writable} requestedByName={hostnameRead?.kind === "read" && hostnameRead.request ? who(hostnameRead.request.requested_by) : null} />
-        </Section>
-      )}
-      {guest ? null : (
-        <Section label="Demo grants" note="A grant lets its holder publish drafts from a design task they've accepted, and nothing else: no release, preview, merge or repository access.">
-          <DemoGrants
+        <Section label="Who can open it" note="Making it public is its own step, confirmed here.">
+          <DemoAccess
+            key={id}
             roomId={id}
-            people={members.filter((member) => member.principal_id !== room.owner).map(label)}
-            holders={holders ? holders.map((grant) => ({ ...label(members.find((member) => member.principal_id === grant.principal_id) ?? { principal_id: grant.principal_id, kind: kindOf(grant.principal_id) }), given: `given by ${who(grant.granted_by)}, ${day(grant.granted_at)}` })) : null}
-            mayGive={admin && !off && writable}
-            mayTake={admin && writable}
-            giveWhy={manageWhy ?? OFF_WHY}
+            access={demo.access}
+            version={demo.version}
+            mayRoom={admin && writable}
+            mayPublic={mayPublic && admin && !off && writable}
+            publicWhy={off ? OFF_WHY : !admin ? ONLY_MANAGERS : "In a private workroom only the owner can make the Demo public"}
+            privateRoom={roomPublic !== true}
+            mainHost={demo.host}
+            currentCommit={current ? current.commit_sha : null}
+            publicSince={demo.access === "public" && demo.access_set_by && typeof demo.access_set_at === "number" ? `Public since ${day(demo.access_set_at)}, set by ${who(demo.access_set_by)}.` : null}
           />
         </Section>
-      )}
-    </section>
+        {guest ? null : (
+          <Section label="Revisions" note="Each is a fixed copy of mockup/ at one commit, on its own address. Only static files are served: no code, variables, secrets or data.">
+            <div className="flex justify-end">
+              <DemoShowPicker roomId={id} value={show} />
+            </div>
+            <Panel className="px-[18px]">
+              {shown.length > 0 ? (
+                <ul aria-label="Revisions" className="flex flex-col">
+                  {shown.map(revisionRow)}
+                </ul>
+              ) : (
+                <p className="py-3 text-faint">{demo.revisions.length === 0 ? "No revisions yet." : "Nothing here."}</p>
+              )}
+            </Panel>
+            {demo.next_before ? (
+              <Link href={`${designHref(id, show)}${show === "all" ? "&" : "?"}before=${encodeURIComponent(demo.next_before)}`} prefetch={false} className="text-sm underline">
+                Older revisions
+              </Link>
+            ) : null}
+            <p className="text-[13px] text-faint">{limitsText(demo)}</p>
+          </Section>
+        )}
+        {guest ? null : (
+          <Section label="Custom hostname" note="One per workroom, separate from the live site's and the preview's. The owner proves they own it with a TXT record.">
+            <DemoHostname roomId={id} owner={isOwner} read={hostnameRead} view={demo.custom_hostname} off={off} writable={writable} requestedByName={hostnameRead?.kind === "read" && hostnameRead.request ? who(hostnameRead.request.requested_by) : null} />
+          </Section>
+        )}
+        {guest ? null : (
+          <Section label="Demo grants" note="A grant lets its holder publish drafts from a design task they've accepted, and nothing else: no release, preview, merge or repository access.">
+            <DemoGrants
+              roomId={id}
+              people={members.filter((member) => member.principal_id !== room.owner).map(label)}
+              holders={holders ? holders.map((grant) => ({ ...label(members.find((member) => member.principal_id === grant.principal_id) ?? { principal_id: grant.principal_id, kind: kindOf(grant.principal_id) }), given: `given by ${who(grant.granted_by)}, ${day(grant.granted_at)}` })) : null}
+              mayGive={admin && !off && writable}
+              mayTake={admin && writable}
+              giveWhy={manageWhy ?? OFF_WHY}
+            />
+          </Section>
+        )}
+      </section>
+    </DemoAccessScope>
   );
 }

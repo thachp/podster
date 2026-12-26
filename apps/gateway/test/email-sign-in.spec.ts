@@ -560,6 +560,15 @@ describe("email sign-in", () => {
       }
     });
 
+    it("lets no count of minutes shut an address out past the hour", async () => {
+      const email = unique("addr-minutes");
+      // As if requests every minute for days had passed the minute and been refused by the hour.
+      await seed(`email-link-address:${await hash(email)}:minute`, 0, 1_000_000);
+      const s = live();
+      expect((await s.ask(email, { ip: "198.51.100.9" })).status).toBe(200);
+      expect(s.sent).toHaveLength(1);
+    });
+
     it("sends five an hour per address, so using that up shuts nobody out for longer", async () => {
       const email = unique("addr-hour");
       const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 1000;

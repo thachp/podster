@@ -125,8 +125,9 @@ export async function handleEmailLink(request: Request, env: Env, ctx: Pick<Exec
   const mailbox = await sha256Hex(mailboxOf(email));
   // The minute's counter isn't named by the hour, so the minute holds across an hour's turn: named by the hour, a second
   // request just after the turn met a fresh counter and sent again. Taken first, so a refused request spends nothing of
-  // the hour's five. The day figure only bounds it; the hour's counter decides the hour's five.
-  if ((await waitFor(env, `email-link-address:${mailbox}:minute`, { minute: PER_ADDRESS.minute, day: 24 * PER_ADDRESS.hour })) > 0) return accepted;
+  // the hour's five. It has no day limit: it counts requests the hour's counter then refuses, so any day limit here would
+  // let someone shut an address out for longer than the hour promised above. The hour's counter decides the hour's five.
+  if ((await waitFor(env, `email-link-address:${mailbox}:minute`, { minute: PER_ADDRESS.minute, day: Number.MAX_SAFE_INTEGER })) > 0) return accepted;
   const hour = Math.floor(Date.now() / HOUR_MS);
   if ((await waitFor(env, `email-link-address:${mailbox}:${hour}`, { minute: PER_ADDRESS.minute, day: PER_ADDRESS.hour })) > 0) return accepted;
   const allWait = await waitFor(env, "email-link-all", ACROSS_ALL);

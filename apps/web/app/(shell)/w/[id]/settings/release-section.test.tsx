@@ -42,7 +42,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllGlobals());
 
-const show = (view: ReturnType<typeof releaseView>, { mayConfigure = true, archived = false, setByName = null as string | null } = {}) => render(<ReleaseSection roomId="ws_1" view={view} mayConfigure={mayConfigure} archived={archived} setByName={setByName} />);
+const show = (view: ReturnType<typeof releaseView>, { mayConfigure = true, archived = false, setByName = null as string | null } = {}) => render(<ReleaseSection roomId="ws_1" view={view} prerequisites={ready} mayConfigure={mayConfigure} archived={archived} setByName={setByName} />);
 
 const confirm = async (open: string, button: string) => {
   await userEvent.click(screen.getByRole("button", { name: open }));
@@ -155,6 +155,36 @@ describe("switching release on and off", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Release settings changed while you were looking.");
   });
 
+  it("after our own change, a second one before the page's refresh lands sends the version our change answered (issue 1380)", async () => {
+    reply = { status: 200, body: config({ enabled: true, version: 5, set_by: "per_owner", updated_at: Date.UTC(2026, 11, 24) }) };
+    show(releaseView({ kind: "on", data: config() }, ready));
+    await confirm("Switch release on", "Switch release on");
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0]?.body).toMatchObject({ enabled: true, expected_version: 4 });
+    // The page's read still says off (the test's refresh never lands); the section shows our answer.
+    expect(await screen.findByText("Ready")).toBeInTheDocument();
+    expect(screen.getByText("2026-12-24 by you")).toBeInTheDocument();
+    reply = { status: 200, body: config({ enabled: false, version: 6 }) };
+    await confirm("Switch release off", "Switch release off");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.body).toMatchObject({ enabled: false, expected_version: 5 });
+    expect(await screen.findByText("Not configured")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("someone else's change after ours is still refused as a conflict, and an answer below the read never moves it back", async () => {
+    reply = { status: 200, body: config({ enabled: true, version: 5 }) };
+    show(releaseView({ kind: "on", data: config() }, ready));
+    await confirm("Switch release on", "Switch release on");
+    await screen.findByText("Ready");
+    reply = { status: 409, body: { error: { code: "version_conflict", message: "x" } } };
+    await confirm("Switch release off", "Switch release off");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.body).toMatchObject({ enabled: false, expected_version: 5 });
+    expect(await screen.findByRole("alert")).toHaveTextContent("Release settings changed while you were looking.");
+    expect(screen.getByText("Ready")).toBeInTheDocument();
+  });
+
   it("someone who may not configure, or an archived room, sees the state and no control", () => {
     const first = show(releaseView({ kind: "on", data: config({ enabled: true }) }, ready), { mayConfigure: false });
     expect(screen.queryAllByRole("button")).toEqual([]);
@@ -198,7 +228,7 @@ const grantsProps = (over: Partial<Omit<DeployGrantsProps, "roomId">> = {}): Omi
   ...over,
 });
 const showGrants = (view: ReturnType<typeof releaseView>, grants: Omit<DeployGrantsProps, "roomId"> | null) =>
-  render(<ReleaseSection roomId="ws_1" view={view} mayConfigure archived={false} grants={grants} />);
+  render(<ReleaseSection roomId="ws_1" view={view} prerequisites={ready} mayConfigure archived={false} grants={grants} />);
 const readyView = () => releaseView({ kind: "on", data: config({ enabled: true }) }, ready);
 /** Settings' Actions menu with the deployment grant, as Code and releases offers it where the read says `mayGive` (issue 789), opened to its form. */
 const openDeployForm = async (over: Partial<Omit<DeployGrantsProps, "roomId">> = {}) => {

@@ -301,6 +301,7 @@ export default async function Design({ params, searchParams }: { params: Promise
       </Section>
       <Section label="Who can open it" note="Making it public is its own step, confirmed here.">
         <DemoAccess
+          key={id}
           roomId={id}
           access={demo.access}
           version={demo.version}

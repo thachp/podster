@@ -425,3 +425,40 @@ export function explainReleaseRefusal(code: string, status = 400) {
 export const releaseConflict = "Release settings changed while you were looking. Nothing was changed; reload to see them.";
 
 export const dayOf = (at: number) => new Date(at).toISOString().slice(0, 10);
+
+const nullable = (value: unknown, kind: "string" | "number") => value === null || typeof value === kind;
+
+/**
+ * A `setReleaseConfig` answer as the configuration it names, or null for anything else. The answer is the configuration as
+ * our own change left it, so a form can send its version next instead of the page's, which stays behind until the page's
+ * refresh lands (issue 1380).
+ */
+export function releaseConfigOf(data: unknown): ReleaseConfig | null {
+  const body = data as Record<string, unknown> | null;
+  if (!body || typeof body !== "object") return null;
+  if (typeof body.version !== "number" || typeof body.enabled !== "boolean") return null;
+  if (!nullable(body.default_host, "string") || !nullable(body.custom_host, "string") || !nullable(body.set_by, "string") || !nullable(body.updated_at, "number")) return null;
+  if (!nullable(body.preview_branch ?? null, "string") || !nullable(body.release_branch ?? null, "string") || !nullable(body.branches_reason ?? null, "string") || !nullable(body.releasing_branch ?? null, "string")) return null;
+  const state = body.branches_state === "setting_up" || body.branches_state === "failed" ? body.branches_state : "ready";
+  return {
+    enabled: body.enabled,
+    approval_policy: "person",
+    environments: ["production"],
+    default_host: body.default_host as string | null,
+    custom_host: body.custom_host as string | null,
+    version: body.version,
+    set_by: body.set_by as string | null,
+    updated_at: body.updated_at as number | null,
+    preview_branch: (body.preview_branch ?? null) as string | null,
+    release_branch: (body.release_branch ?? null) as string | null,
+    branches_state: state,
+    branches_reason: (body.branches_reason ?? null) as string | null,
+    releasing_branch: (body.releasing_branch ?? null) as string | null,
+  };
+}
+
+/** Only ever forward: the answer held unless a newer one comes, so one that arrives late never moves a form back. */
+export const forwardConfig = (shown: ReleaseConfig | null, next: ReleaseConfig | null): ReleaseConfig | null => (next === null || (shown !== null && shown.version >= next.version) ? shown : next);
+
+/** What a form shows and sends: the page's read, or our own answer the read hasn't caught up with yet. */
+export const newerConfig = (read: ReleaseConfig, answered: ReleaseConfig | null): ReleaseConfig => (answered !== null && answered.version > read.version ? answered : read);

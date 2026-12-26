@@ -6,7 +6,7 @@ import { gatewayQuery, getIdentity, getOrganizations } from "@/lib/gateway/serve
 import { canManageWorkroom, isArchived, type Workroom } from "@/lib/workroom";
 import { loadNames } from "../tasks/load-tasks";
 import { ReleaseSection } from "./release-section";
-import { deployGrants, releaseAvailability, releaseView, switchGranted, type ReleaseConfig, type ReleaseSwitch } from "./release-model";
+import { deployGrants, releaseAvailability, releaseView, switchGranted, type Prerequisites, type ReleaseConfig, type ReleaseSwitch } from "./release-model";
 import { RepositorySection } from "./repository-section";
 import { availability, isUpstream, mayGrantRepository, type RepoGrant, type RoomRepository } from "./repository-model";
 import { PlanningSwitch } from "./planning-switch";
@@ -71,14 +71,15 @@ export async function codeSection(id: string, room: Workroom, query: Record<stri
   const releaseAnswer = releaseResult === null ? null : releaseAvailability(releaseResult);
   const readsSwitch = releaseAnswer?.kind === "on" && identity.ok && typeof room.owner_org === "string" && identity.data.admin_orgs.includes(room.owner_org);
   const switchRead = readsSwitch ? await settled(gatewayQuery<ReleaseSwitch>(`/api/v1/orgs/${encodeURIComponent(room.owner_org as string)}/release-delegation`)) : null;
+  const prerequisites: Prerequisites = {
+    isPublic: visibility?.ok ? visibility.data.visibility === "public" : null,
+    repositoryReady: repository.kind === "on" ? repository.data.repository?.status === "ready" : null,
+    delegated: switchGranted(switchRead),
+  };
   const release =
     releaseAnswer === null
       ? null
-      : releaseView(releaseAnswer, {
-          isPublic: visibility?.ok ? visibility.data.visibility === "public" : null,
-          repositoryReady: repository.kind === "on" ? repository.data.repository?.status === "ready" : null,
-          delegated: switchGranted(switchRead),
-        });
+      : releaseView(releaseAnswer, prerequisites);
   const deploy = release ? deployGrants(release, grantsResult, { linked, policyVersion: room.policy_version, archived }) : ({ kind: "off" } as const);
   // Who may configure release, as this page knows it: the owner, unless they've left the room's organization, or an admin who is a person.
   const mayConfigure = identity.ok && ((isOwner && typeof room.owner_left_at !== "number") || members.some((member) => member.principal_id === identity.data.id && member.role === "admin" && member.kind === "person"));
@@ -202,8 +203,10 @@ export async function codeSection(id: string, room: Workroom, query: Record<stri
               <p className="pt-1 text-muted-foreground">Not connected. Podster doesn&apos;t connect repositories or deployments on this deployment yet, so nothing in this workroom grants them.</p>
             ) : (
               <ReleaseSection
+                key={id}
                 roomId={id}
                 view={release}
+                prerequisites={prerequisites}
                 mayConfigure={mayConfigure}
                 archived={archived}
                 setByName={release.state === "unavailable" || release.state === "failed" ? null : nameOf(release.config.set_by)}

@@ -138,19 +138,47 @@ export function PublishFromMain({ roomId, why = null, head = null }: { roomId: s
   );
 }
 
+type DemoAccessAnswer = { access: "room" | "public"; version: number };
+
+/** A `setDemoAccess` answer, `{ access, version }`, or null for anything else. */
+function demoAccessOf(data: unknown): DemoAccessAnswer | null {
+  const body = data as { access?: unknown; version?: unknown } | null;
+  if (!body || typeof body !== "object" || typeof body.version !== "number" || (body.access !== "room" && body.access !== "public")) return null;
+  return { access: body.access, version: body.version };
+}
+
 /**
  * Who can open the Demo (owner Q3, ruling 72): Room only, or Anyone with the link after a confirmation that says what becomes
  * visible. Going back to Room only is a takedown, so it works with Design off too (ruling 87). Drafts stay Room only.
  */
-export function DemoAccess({ roomId, access, version, mayRoom, mayPublic, publicWhy, privateRoom, mainHost, currentCommit, publicSince = null }: { roomId: string; access: "room" | "public"; version: number; mayRoom: boolean; mayPublic: boolean; publicWhy: string; privateRoom: boolean; mainHost: string | null; currentCommit: string | null; publicSince?: string | null }) {
+export function DemoAccess({ roomId, access: readAccess, version: readVersion, mayRoom, mayPublic, publicWhy, privateRoom, mainHost, currentCommit, publicSince: readSince = null }: { roomId: string; access: "room" | "public"; version: number; mayRoom: boolean; mayPublic: boolean; publicWhy: string; privateRoom: boolean; mainHost: string | null; currentCommit: string | null; publicSince?: string | null }) {
   const commands = useCommands(null);
   const [asking, setAsking] = useState(false);
   const [pending, setPending] = useState(false);
+  // setDemoAccess answers the access and the Demo's version as our change left them. The page's read stays behind until its
+  // refresh lands, so the control shows, and sends the version of, that answer until then: a second change isn't refused as
+  // stale (issue 1380). Someone else's change still moves the server past it and is refused as a conflict.
+  const [answered, setAnswered] = useState<DemoAccessAnswer | null>(null);
+  const ours = answered !== null && answered.version > readVersion ? answered : null;
+  const access = ours ? ours.access : readAccess;
+  const version = ours ? ours.version : readVersion;
+  // Who made it public and when is the read's, and stays out until the read catches up with our change.
+  const publicSince = ours ? null : readSince;
 
   const set = async (next: "room" | "public") => {
     if (pending) return;
     setPending(true);
-    await commands.send(`${base(roomId)}/demo/access`, { version, access: next }, next === "public" ? "The Demo is public. Anyone with the link can open it. Drafts stay Room only." : "Room only again. Open links stop working within a minute.", { method: "PUT", onOk: () => setAsking(false), explain: explainDemoRefusal, conflict: "The Demo changed while you were working. Your change isn't saved." });
+    await commands.send(`${base(roomId)}/demo/access`, { version, access: next }, next === "public" ? "The Demo is public. Anyone with the link can open it. Drafts stay Room only." : "Room only again. Open links stop working within a minute.", {
+      method: "PUT",
+      onOk: (data: unknown) => {
+        const took = demoAccessOf(data);
+        // Only ever forward: an answer that comes back late, below one already shown, never moves the control back.
+        if (took) setAnswered((shown) => (shown !== null && shown.version >= took.version ? shown : took));
+        setAsking(false);
+      },
+      explain: explainDemoRefusal,
+      conflict: "The Demo changed while you were working. Your change isn't saved.",
+    });
     setPending(false);
   };
   const segment = (value: "room" | "public", label: string, ok: boolean, why: string) => (

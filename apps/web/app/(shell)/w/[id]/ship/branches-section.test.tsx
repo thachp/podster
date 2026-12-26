@@ -139,6 +139,45 @@ describe("the branches section", () => {
     expect(sent[0].body).toEqual({ enabled: true, expected_version: 4, release_branch: null });
   });
 
+  // Issue 1380: the page's read stays behind until Ship's refresh lands (here it never does), so a second change sends the
+  // version our own change answered, and the section shows that answer.
+  const backToMainThenSetUp = async (user: ReturnType<typeof userEvent.setup>) => {
+    show(branches({ release_branch: "release", branches_state: "failed", branches_reason: "preview_branch_unexpected" }));
+    reply = { status: 200, body: config({ version: 5 }) };
+    await user.click(screen.getByRole("button", { name: "Release from main again…" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Release from main" }));
+    await waitFor(() => expect(sent).toHaveLength(1));
+    expect(sent[0].body).toEqual({ enabled: true, expected_version: 4, release_branch: null });
+    expect(await screen.findByRole("region", { name: "Release branch" })).toHaveTextContent("Same as the preview branch, main.");
+    reply = { status: 200, body: config({ release_branch: "release", branches_state: "setting_up", version: 6 }) };
+    await user.click(screen.getByRole("button", { name: "Use a separate release branch…" }));
+    await user.click(screen.getByRole("button", { name: "Continue" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Set up release" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+  };
+
+  it("sends the version our own change answered with the next change, before the page's refresh lands", async () => {
+    const user = userEvent.setup();
+    await backToMainThenSetUp(user);
+    expect(sent[1].body).toEqual({ enabled: true, expected_version: 5, release_branch: "release" });
+    expect(await screen.findByText("Setting up")).toBeInTheDocument();
+    expect(screen.queryByText(/changed while you were looking/)).toBeNull();
+  });
+
+  it("still shows a conflict when someone else changed the configuration after our change", async () => {
+    const user = userEvent.setup();
+    vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
+      sent.push({ method: init.method ?? "GET", url, body: init.body ? JSON.parse(String(init.body)) : null });
+      // The second change finds the server moved on by someone else.
+      const answer = sent.length >= 2 ? { status: 409, body: { error: { code: "version_conflict", message: "x" } } } : reply;
+      return new Response(JSON.stringify(answer.body), { status: answer.status });
+    });
+    await backToMainThenSetUp(user);
+    expect(sent[1].body).toMatchObject({ expected_version: 5 });
+    expect(await screen.findByText(/Release settings changed while you were looking/)).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "Release branch" })).toHaveTextContent("Same as the preview branch, main.");
+  });
+
   it("is read only in an archived workroom", () => {
     show(branches({ release_branch: "release", branches_state: "ready" }), false);
     expect(screen.getByRole("region", { name: "Release branch" })).toHaveTextContent("Only Podster's promotions write this branch.");

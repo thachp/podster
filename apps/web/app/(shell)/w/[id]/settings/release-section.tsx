@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useId, useRef } from "react";
+import { useId, useRef, useState } from "react";
 import { cn } from "cn";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { Button } from "@/components/ui/button";
@@ -10,7 +10,7 @@ import { CommandNotice, useCommands } from "../team/commands";
 import { roomPath, useRoomVersion } from "@/lib/room-version";
 import { ConfirmAction } from "../team/confirm-action";
 import { MOBILE_TARGET } from "../team/field";
-import { dayOf, explainReleaseRefusal, releaseConflict, WHAT_AN_APP_IS, type ReleaseView } from "./release-model";
+import { dayOf, explainReleaseRefusal, forwardConfig, newerConfig, releaseConfigOf, releaseConflict, releaseView, WHAT_AN_APP_IS, type Prerequisites, type ReleaseConfig, type ReleaseView } from "./release-model";
 import { DeployGrants, type DeployGrantsProps } from "./deploy-grants";
 import { StateBadge } from "./state-badge";
 
@@ -33,11 +33,19 @@ const Row = ({ term, children, mono = false }: { term: string; children: React.R
  * Every prop crosses from the server page to this client component, so each must be serializable: names arrive as
  * strings the server resolved ("you", a name, or null for nobody named), never as a function.
  */
-export function ReleaseSection({ roomId, view, mayConfigure, archived, setByName = null, grants = null }: { roomId: string; view: ReleaseView; mayConfigure: boolean; archived: boolean; setByName?: string | null; grants?: Omit<DeployGrantsProps, "roomId"> | null }) {
+export function ReleaseSection({ roomId, view: read, prerequisites, mayConfigure, archived, setByName: readSetBy = null, grants = null }: { roomId: string; view: ReleaseView; prerequisites: Prerequisites; mayConfigure: boolean; archived: boolean; setByName?: string | null; grants?: Omit<DeployGrantsProps, "roomId"> | null }) {
   const commands = useCommands(useRoomVersion(roomPath(roomId), null));
   const { send, retrying } = commands;
   const after = useRef<HTMLDivElement>(null);
   const reasonId = useId();
+  // Our own change answers the configuration as it left it. The page's read stays behind until its refresh lands, so the
+  // section shows, and sends the version of, that answer until then; a second change isn't refused as stale (issue 1380).
+  // A change by someone else still moves the server past what we hold, and is refused as a conflict.
+  const [answered, setAnswered] = useState<ReleaseConfig | null>(null);
+  const ours = read.state !== "failed" && read.state !== "unavailable" && answered !== null && newerConfig(read.config, answered) === answered;
+  const view = ours && answered ? releaseView({ kind: "on", data: answered }, prerequisites) : read;
+  // Our own change set it, so it's ours to name.
+  const setByName = ours ? "you" : readSetBy;
   if (view.state === "failed") return <ReadFailure />;
   if (view.state === "unavailable")
     return (
@@ -56,6 +64,7 @@ export function ReleaseSection({ roomId, view, mayConfigure, archived, setByName
       method: "PUT",
       explain: explainReleaseRefusal,
       conflict: releaseConflict,
+      onOk: (data: unknown) => setAnswered((shown) => forwardConfig(shown, releaseConfigOf(data))),
     });
   const controls = mayConfigure && !archived;
 

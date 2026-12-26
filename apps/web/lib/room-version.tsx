@@ -55,9 +55,12 @@ export type Chosen = { version: number | null; trusted: boolean };
  * guessed or counted up here, and a conflict, an unknown outcome or a refusal never makes the next command re-read.
  *
  * A change of ours sent without a version (visibility, auto-accept, blocked organizations, applications, a repository
- * request) moves the version too, but there's nothing to check a read against. After one, a low-risk edit (tags, goal, brief,
- * a feature switch) still reads again and takes it; an `authority` command (ownership, archive, delete, grants, members'
- * access and roles) sends the version it can vouch for, and a change it can't see is refused.
+ * request) moves the version too, but there's nothing to check a read against. After one, a low-risk edit (goal, brief, a
+ * name or topic, a number someone picks) still reads again and takes it; an `authority` command (ownership, archive, delete,
+ * grants, members' access and roles) sends the version it can vouch for, and a change it can't see is refused. So does a
+ * command that sends a whole value composed from what the page read (the tag list, Runner rules, a switch flipped from what it
+ * shows): taking an unchecked version would let it replace someone else's change unseen, so it's `whole` and goes as
+ * `authority` does, and the form composes the value from our own last answer until the page catches up (lib/own-latest).
  *
  * A command of ours accepted at version N means the server stood at exactly N then, so a page read above N was taken after it
  * and needs no extra read.

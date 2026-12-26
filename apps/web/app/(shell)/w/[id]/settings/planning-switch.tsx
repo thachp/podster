@@ -7,6 +7,7 @@ import { seedIdeasNav } from "@/components/shell/ideas-nav";
 import { seedTestingNav } from "@/components/shell/testing-nav";
 import { CommandNotice, useCommands } from "../team/commands";
 import { roomPath, useRoomVersion } from "@/lib/room-version";
+import { useOwnLatest } from "@/lib/own-latest";
 import { explainRefusal } from "../team/model";
 import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { IDEAS_WHO, MERGE_WHEN_APPROVED_WHO, WHO_SWITCHES } from "./planning-text";
@@ -54,12 +55,14 @@ const explain = (code: string, status: number) => (code === "workspace_archived"
 /**
  * Settings → General → Features' Cycles switch (CYCLES.md, ruling 1), Ideas switch (issue 919) and Decisions switch (issue 837,
  * ruling 16), and Code and releases' Merge when approved: whoever the server sends a policy version and leave to change it may
- * flip one, and everyone else reads whether it's on. Never optimistic: it shows the server's value, and a change shows after
- * the refresh. Inside Features (issue 958) the outcome is one toast; elsewhere it's the notice under the switch. None touches
+ * flip one, and everyone else reads whether it's on. Never optimistic: it shows the server's value, and a change shows once
+ * the server has answered it, held until the page's refresh catches up (lib/own-latest). Inside Features (issue 958) the outcome is one toast; elsewhere it's the notice under the switch. None touches
  * a cycle, a task, an idea or a decision record, and Rust decides each request again.
  */
-export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, setting = "cycles" }: { roomId: string; on: boolean; policyVersion: number | null; manages: boolean; archived: boolean; setting?: keyof typeof SWITCHES }) {
+export function PlanningSwitch({ roomId, on: read, policyVersion, manages, archived, setting = "cycles" }: { roomId: string; on: boolean; policyVersion: number | null; manages: boolean; archived: boolean; setting?: keyof typeof SWITCHES }) {
   const which = SWITCHES[setting];
+  // What our own last flip set, until the page's read catches up, so a second flip before the refresh lands flips that.
+  const { value: on, keep } = useOwnLatest(roomId, read, policyVersion);
   const commands = useCommands(useRoomVersion("read" in which ? `${roomPath(roomId)}/${which.read}` : roomPath(roomId), policyVersion));
   const [pending, setPending] = useState(false);
   const who = useId();
@@ -82,7 +85,20 @@ export function PlanningSwitch({ roomId, on, policyVersion, manages, archived, s
     refocus();
     // The Sidebar's Ideas follows the switch once it saves (issues 919 and 958): shown while it's on, gone while it's off.
     const next = !on;
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, { method: "PUT", focus: !toasts, explain, onOk: setting === "ideas" ? () => seedIdeasNav(roomId, next) : setting === "testing" ? () => seedTestingNav(roomId, next) : setting === "design" ? () => seedDesignNav(roomId, next) : undefined });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/${which.path}`, { [which.field]: next }, next ? which.on : which.off, {
+      method: "PUT",
+      whole: true,
+      focus: !toasts,
+      explain,
+      onOk: (data, sent) => {
+        // The value as the server answered it where it names one, else what we sent.
+        const answered = data !== null && typeof data === "object" ? (data as Record<string, unknown>)[which.field] : undefined;
+        keep(typeof answered === "boolean" ? answered : next, sent);
+        if (setting === "ideas") seedIdeasNav(roomId, next);
+        else if (setting === "testing") seedTestingNav(roomId, next);
+        else if (setting === "design") seedDesignNav(roomId, next);
+      },
+    });
     setPending(false);
   };
 

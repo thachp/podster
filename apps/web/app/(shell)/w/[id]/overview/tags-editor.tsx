@@ -5,7 +5,8 @@ import { useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { Button } from "@/components/design-system/button";
 import { useEarlyInput } from "@/hooks/use-early-input";
 import { CommandNotice, useCommands } from "../team/commands";
-import { roomPath, useRoomVersion } from "@/lib/room-version";
+import { roomPath, useRoomVersion, type Chosen } from "@/lib/room-version";
+import { useOwnLatest } from "@/lib/own-latest";
 import { explainRefusal } from "../team/model";
 
 /** The API's limits (issue 782, ruling 3): 10 tags a room, 32 characters each once trimmed and lowercased. */
@@ -39,6 +40,12 @@ const PROBLEM: Record<Exclude<TagCheck, { ok: true }>["reason"], string | null> 
   full: `A workroom can have up to ${MAX_TAGS} tags. Remove one to add another.`,
 };
 
+/** The set a `setWorkspaceTags` answer names, as the room now keeps it, or null for an answer of another shape. */
+export const answeredTags = (data: unknown): string[] | null => {
+  const tags = data !== null && typeof data === "object" ? (data as { tags?: unknown }).tags : undefined;
+  return Array.isArray(tags) && tags.every((tag) => typeof tag === "string") ? tags : null;
+};
+
 const explain = (code: string, status: number) =>
   code === "limit_exceeded" ? `A workroom can have up to ${MAX_TAGS} tags.` : code === "invalid_argument" ? `Each tag is one line of 1 to ${MAX_TAG_CHARACTERS} characters.` : explainRefusal(code, status);
 
@@ -52,14 +59,17 @@ const BOX =
  * The room's tags (issue 782, compact since issue 843): free-text keywords under the brief, shown to everyone the server lets
  * read it. Someone the server lets change the brief edits them in one field, like GitHub's topics: typing a tag and pressing
  * Enter turns it into a chip inside the field, each chip's × removes it, and Backspace in an empty field moves to the last
- * chip's ×. Each change sends the whole set and the page shows it once the server has answered. Tags are trimmed and
+ * chip's ×. Each change sends the whole set and the page shows it once the server has answered. The set is composed from our
+ * own last answer until the page's read catches up with it, so a second change before the refresh lands keeps the first
+ * (lib/own-latest), and it's sent only at a version this tab can vouch for, so someone else's change is refused as stale. Tags are trimmed and
  * lowercased, as the server keeps them. Anyone else sees the chips read-only.
  *
  * Removing a chip moves focus, once the server's set is drawn, to the next chip's remove button, or to the field when it was
  * the last; a refused removal puts it back on the chip's own. Why a draft can't be added is said under the field, which it
  * describes, in a polite live region.
  */
-export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: string; policyVersion: number | null; canEdit: boolean; tags: string[] }) {
+export function TagsEditor({ roomId, policyVersion, canEdit, tags: read }: { roomId: string; policyVersion: number | null; canEdit: boolean; tags: string[] }) {
+  const { value: tags, keep } = useOwnLatest(roomId, read, policyVersion);
   const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
   const [draft, setDraft] = useState("");
@@ -86,9 +96,20 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
     else input.current?.focus();
   }, [tags]);
 
+  /** Holds the set as the server answered it, or as sent where the answer names none, until the page's read catches up. */
+  const kept = (next: string[]) => (data: unknown, sent: Chosen) => keep(answeredTags(data) ?? next, sent);
+
   const save = async (next: string[], success: string, onOk?: () => void) => {
     setPending(true);
-    await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/tags`, { tags: next }, success, { method: "PUT", explain, onOk });
+    await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/tags`, { tags: next }, success, {
+      method: "PUT",
+      whole: true,
+      explain,
+      onOk: (data, sent) => {
+        kept(next)(data, sent);
+        onOk?.();
+      },
+    });
     setPending(false);
   };
 
@@ -104,9 +125,12 @@ export function TagsEditor({ roomId, policyVersion, canEdit, tags }: { roomId: s
     const next = tags[tags.indexOf(tag) + 1];
     focusAfter.current = next === undefined ? { input: true } : { tag: next };
     setPending(true);
-    await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/tags`, { tags: tags.filter((t) => t !== tag) }, `Removed the tag “${tag}”.`, {
+    const remaining = tags.filter((t) => t !== tag);
+    await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/tags`, { tags: remaining }, `Removed the tag “${tag}”.`, {
       method: "PUT",
+      whole: true,
       explain,
+      onOk: kept(remaining),
       onDone: (outcome) => {
         if (outcome.kind === "ok") return;
         // Nothing was removed, or it can't be told: focus stays on this chip's button.

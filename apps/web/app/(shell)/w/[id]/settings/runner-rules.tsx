@@ -7,9 +7,10 @@ import { Button } from "@/components/design-system/button";
 import { SettingsRow } from "@/components/design-system/layout";
 import { CommandNotice, useCommands } from "../team/commands";
 import { roomPath, useRoomVersion } from "@/lib/room-version";
+import { useOwnLatest } from "@/lib/own-latest";
 import { MOBILE_TARGET } from "../team/field";
 import { Group } from "./group";
-import { allowsShell, changesOf, explainRulesRefusal, FIXED_LINE, MAX_SITES, RUN_LIMITS, runLimitText, revisionText, rulesPath, sameRules, siteOf, toBody, validSite, withShell, type RunnerRules, type RunnerRulesAnswer } from "./runner-rules-model";
+import { allowsShell, changesOf, explainRulesRefusal, FIXED_LINE, MAX_SITES, RUN_LIMITS, runLimitText, revisionText, rulesPath, sameRules, siteOf, toBody, validSite, withShell, answeredRules, type RunnerRules, type RunnerRulesAnswer } from "./runner-rules-model";
 
 const SWITCHES = {
   require_attended: { label: "Require approval before each run", description: "Runner asks its machine's owner before every run here, even where they let runs start on their own." },
@@ -87,10 +88,12 @@ export function RunnerRulesView({ answer, note }: { answer: RunnerRulesAnswer; n
 /**
  * The owner's and human admins' Podster Runner rules (issue 1046; RUNNER-POLICY.md decisions 1 to 3, ruling 89): the demo's
  * three switches, Longest run you accept and Websites agents can reach, saved together as one revision at the room's policy
- * version, with the demo's save bar. Never optimistic: the page shows the server's rules after the refresh. Every field only
- * narrows, and Rust decides each request again.
+ * version, with the demo's save bar. Never optimistic: it shows the server's rules, from the page's read or, until that read
+ * catches up, from the server's answer to our own last save, so a second save before the refresh lands is composed from the
+ * first one's rules and doesn't undo it (lib/own-latest). Every field only narrows, and Rust decides each request again.
  */
-export function RunnerRulesForm({ roomId, answer, policyVersion }: { roomId: string; answer: RunnerRulesAnswer; policyVersion: number }) {
+export function RunnerRulesForm({ roomId, answer: read, policyVersion }: { roomId: string; answer: RunnerRulesAnswer; policyVersion: number }) {
+  const { value: answer, keep } = useOwnLatest(roomId, read, policyVersion);
   const saved = answer.rules;
   const commands = useCommands(useRoomVersion(rulesPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
@@ -128,7 +131,10 @@ export function RunnerRulesForm({ roomId, answer, policyVersion }: { roomId: str
       method: "PUT",
       focus: true,
       explain: explainRulesRefusal,
-      onOk: () => setDraft(null),
+      onOk: (data, sent) => {
+        keep(answeredRules(data) ?? { ...answer, rules: draft }, sent);
+        setDraft(null);
+      },
     });
     setPending(false);
   };

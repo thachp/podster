@@ -5,6 +5,7 @@ import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { roomPath, useRoomVersion } from "@/lib/room-version";
+import { useOwnLatest } from "@/lib/own-latest";
 import { explainRefusal } from "../team/model";
 import { useFeatureToast, useRefocus } from "./feature-toasts";
 import { SHIP_OFF_CONFIRM, SHIP_WHO } from "./planning-text";
@@ -17,7 +18,9 @@ const explain = (code: string, status: number) => (code === "workspace_archived"
  * down. In a room on an existing repository it's off and locked, with no control. Everyone else reads whether it's on. Never
  * optimistic: it shows the server's value, and Rust decides each request again (`setShip`).
  */
-export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archived }: { roomId: string; on: boolean; locked: boolean; policyVersion: number | null; manages: boolean; archived: boolean }) {
+export function ShipSwitch({ roomId, on: read, locked, policyVersion, manages, archived }: { roomId: string; on: boolean; locked: boolean; policyVersion: number | null; manages: boolean; archived: boolean }) {
+  // What our own last change set, until the page's read catches up, so a second change before the refresh lands starts from it.
+  const { value: on, keep } = useOwnLatest(roomId, read, policyVersion);
   const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const [pending, setPending] = useState(false);
   const [asking, setAsking] = useState(false);
@@ -51,7 +54,7 @@ export function ShipSwitch({ roomId, on, locked, policyVersion, manages, archive
     setAsking(false);
     // The confirm button that has focus is about to go: focus comes back to the switch once it's enabled again.
     if (toasts) refocus();
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { authority: true, method: "PUT", focus: !toasts, explain });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ship`, { ship: next }, next ? "Ship turned on. Releases, previews and the app's settings are back as they were." : "Ship turned off. The live release keeps serving.", { authority: true, method: "PUT", focus: !toasts, explain, onOk: (_data, sent) => keep(next, sent) });
     setPending(false);
   };
 

@@ -8,15 +8,17 @@ import { MAX_TAGS, normalizeTag, TagsEditor, withTag } from "./tags-editor";
 
 type Sent = { method: string; url: string; body: Record<string, unknown> };
 const sent: Sent[] = [];
-let reply: () => Response;
+let reply: (body: Record<string, unknown>) => Response;
 
 beforeEach(() => {
   setUrl("/w/ws_1/overview");
   sent.length = 0;
-  reply = () => new Response(JSON.stringify({ tags: [] }), { status: 200 });
+  // The server answers the set as it now keeps it, which is what was sent.
+  reply = (body) => new Response(JSON.stringify({ tags: body.tags ?? [] }), { status: 200 });
   vi.stubGlobal("fetch", async (url: string, init: RequestInit = {}) => {
-    sent.push({ method: init.method ?? "GET", url, body: JSON.parse(String(init.body)) });
-    return reply();
+    const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+    sent.push({ method: init.method ?? "GET", url, body });
+    return reply(body);
   });
 });
 afterEach(() => vi.unstubAllGlobals());
@@ -107,14 +109,14 @@ describe("the Tags section", () => {
 
   it("moves focus to the next chip once a removal is drawn, and to the field after the last one", async () => {
     const view = editor(["rust", "api", "web"]);
-    const rerender = (tags: string[]) => view.rerender(<TagsEditor roomId="ws_1" policyVersion={7} canEdit tags={tags} />);
+    const rerender = (tags: string[], version: number) => view.rerender(<TagsEditor roomId="ws_1" policyVersion={version} canEdit tags={tags} />);
     await userEvent.click(screen.getByRole("button", { name: "Remove tag api" }));
     await screen.findByText(/Removed the tag/);
-    rerender(["rust", "web"]);
+    rerender(["rust", "web"], 8);
     await vi.waitFor(() => expect(screen.getByRole("button", { name: "Remove tag web" })).toHaveFocus());
     await userEvent.click(screen.getByRole("button", { name: "Remove tag web" }));
     await vi.waitFor(() => expect(sent).toHaveLength(2));
-    rerender(["rust"]);
+    rerender(["rust"], 9);
     await vi.waitFor(() => expect(screen.getByRole("textbox", { name: "New tag" })).toHaveFocus());
   });
 

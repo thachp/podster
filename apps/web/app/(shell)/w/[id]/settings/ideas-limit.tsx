@@ -4,6 +4,7 @@ import { useState } from "react";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { roomPath, useRoomVersion } from "@/lib/room-version";
+import { useOwnLatest } from "@/lib/own-latest";
 import { explainRefusal } from "../team/model";
 import { MONTHLY_LIMITS } from "../ideas/model";
 import { IDEAS_WHO } from "./planning-text";
@@ -13,7 +14,9 @@ import { IDEAS_WHO } from "./planning-text";
  * room's policy version. A change applies from the next idea. Picking a number and saving are two steps, so arrowing through
  * the list sends nothing. Never optimistic: the saved value is the server's.
  */
-export function IdeasLimit({ roomId, limit, policyVersion, mayChange, archived }: { roomId: string; limit: number; policyVersion: number | null; mayChange: boolean; archived: boolean }) {
+export function IdeasLimit({ roomId, limit: read, policyVersion, mayChange, archived }: { roomId: string; limit: number; policyVersion: number | null; mayChange: boolean; archived: boolean }) {
+  // What our own last save set, until the page's read catches up, so choosing the old number again can still be saved.
+  const { value: limit, keep } = useOwnLatest(roomId, read, policyVersion);
   const commands = useCommands(useRoomVersion(`${roomPath(roomId)}/ideas/settings`, policyVersion));
   const [pending, setPending] = useState(false);
   const [chosen, setChosen] = useState(limit);
@@ -28,7 +31,7 @@ export function IdeasLimit({ roomId, limit, policyVersion, mayChange, archived }
   const change = async (next: number) => {
     if (next === limit || pending || commands.retrying) return;
     setPending(true);
-    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/settings`, { monthly_limit: next }, `From the next idea, each person can send ${next} a month.`, { method: "PUT", focus: true, explain: explainRefusal });
+    await commands.send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/ideas/settings`, { monthly_limit: next }, `From the next idea, each person can send ${next} a month.`, { method: "PUT", focus: true, explain: explainRefusal, onOk: (_data, sent) => keep(next, sent) });
     setPending(false);
   };
   return (

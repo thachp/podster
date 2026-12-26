@@ -16,7 +16,8 @@ import { FIELD } from "../team/field";
 import { CommandNotice, useCommands, type Outcome } from "../team/commands";
 import { explainIdea, IdeaForm } from "./idea-form";
 import { IdeaStatusChip } from "./idea-bits";
-import { AGENT_ACCEPT_NOTE, acceptPrefill, AGENT_SENDER, dateOf, DECIDED_FIRST, fromAgent, historyLine, LINKS_AS_TEXT, REASON_MAX, TITLE_MAX, type Idea } from "./model";
+import { forwardRecord, newerRecord } from "@/lib/answered-record";
+import { AGENT_ACCEPT_NOTE, acceptPrefill, AGENT_SENDER, dateOf, DECIDED_FIRST, fromAgent, historyLine, ideaOf, LINKS_AS_TEXT, REASON_MAX, TITLE_MAX, type Idea } from "./model";
 import { RewardChip } from "./reward-bits";
 import { dollars, fullView, lineText, neutralWhy, raisedNote, rewardFieldOf, rewardOf, rewardWhy, type RewardField } from "./reward-model";
 import { TestModeTag } from "../tasks/task-payment";
@@ -111,7 +112,13 @@ export function IdeaSheet({ context, closeHref, failed = false }: { context: Ide
 type Act = null | "accept" | "reject" | "duplicate";
 type Ask = null | "withdraw" | "erase" | "block";
 
-function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
+function IdeaBody({ context: read, titleRef }: { context: IdeaSheetContext; titleRef: React.RefObject<HTMLHeadingElement | null> }) {
+  // Each move answers the idea as our change left it. The page's read stays behind until its refresh lands, so the Sheet
+  // shows, and sends the version of, that answer until then: a second move isn't refused as stale (issue 1380). Someone else's
+  // change still moves the server past it and is refused as a conflict, which shows "Someone decided first".
+  const [answered, setAnswered] = useState<Idea | null>(null);
+  const take = (data: unknown) => setAnswered((shown) => forwardRecord(shown, ideaOf(data)));
+  const context: IdeaSheetContext = { ...read, idea: newerRecord(read.idea, answered) };
   const { roomId, roomName, me, idea, triager, archivedRoom, names } = context;
   const router = useRouter();
   const commands = useCommands(null);
@@ -149,7 +156,8 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
       focus: true,
       explain: explainIdea,
       conflict: DECIDED_FIRST,
-      onOk: () => {
+      onOk: (data) => {
+        take(data);
         setAct(null);
         setAsk(null);
       },
@@ -174,7 +182,8 @@ function IdeaBody({ context, titleRef }: { context: IdeaSheetContext; titleRef: 
             ownerName="the people who triage"
             roomName={roomName}
             onCancel={() => setEditing(false)}
-            onSent={() => {
+            onSent={(saved) => {
+              take(saved);
               setEditing(false);
               router.refresh();
             }}

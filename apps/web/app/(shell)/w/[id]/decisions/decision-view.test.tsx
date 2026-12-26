@@ -167,3 +167,67 @@ describe("reopening and archiving (ruling 12)", () => {
     expect(await screen.findByText(DECISION_REFUSALS.decision_archived)).toBeInTheDocument();
   });
 });
+
+// Issue 1380: the page's read stays behind until its refresh lands (here it never does), so a second change sends the version
+// our own change answered, and the page shows that answer.
+describe("a second change before the page's refresh lands", () => {
+  const accepted: Overrides = { status: "accepted", can: { decide: true, archive: true } };
+  const answer = (over: Partial<Decision>) => () => new Response(JSON.stringify({ ...base, ...accepted, can: { ...base.can, ...accepted.can }, ...over }), { status: 200 });
+
+  it("sends the version our own change answered", async () => {
+    const user = userEvent.setup();
+    view(accepted);
+    reply = answer({ status: "deprecated", version: 4 });
+    await user.click(screen.getByRole("button", { name: "Deprecate" }));
+    expect(await screen.findByText("Marked ADR-0001 deprecated.")).toBeInTheDocument();
+    expect(screen.getByText("Deprecated", { selector: "[data-slot=badge]" })).toBeInTheDocument();
+    reply = answer({ status: "deprecated", version: 5, archived_at: 1 });
+    await user.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent.map((one) => [one.url, one.body])).toEqual([
+      ["/api/v1/workspaces/ws_1/decisions/dec_1/status", { version: 3, status: "deprecated" }],
+      ["/api/v1/workspaces/ws_1/decisions/dec_1/archive", { version: 4 }],
+    ]);
+    expect(await screen.findByText("Archived ADR-0001.")).toBeInTheDocument();
+    expect(screen.queryByText(/changed since you opened it/)).toBeNull();
+  });
+
+  it("a newer read, after someone else's change, replaces our answer", async () => {
+    const user = userEvent.setup();
+    const { rerender } = view(accepted);
+    reply = answer({ status: "deprecated", version: 4 });
+    await user.click(screen.getByRole("button", { name: "Deprecate" }));
+    expect(await screen.findByText("Marked ADR-0001 deprecated.")).toBeInTheDocument();
+    // Someone else changed it, and the page's refresh lands at version 6.
+    rerender(<DecisionView roomId="ws_1" decision={{ ...base, ...accepted, status: "deprecated", version: 6, can: { ...base.can, ...accepted.can } }} author={{ name: "Builder", kind: "agent" }} names={{}} tasks={[]} replacements={[]} archived={false} />);
+    reply = answer({ status: "deprecated", version: 7, archived_at: 1 });
+    await user.click(screen.getByRole("button", { name: "Archive" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1].body).toEqual({ version: 6 });
+  });
+
+  it("still shows someone else's change as a conflict", async () => {
+    const user = userEvent.setup();
+    view(accepted);
+    reply = answer({ status: "deprecated", version: 4 });
+    await user.click(screen.getByRole("button", { name: "Deprecate" }));
+    expect(await screen.findByText("Marked ADR-0001 deprecated.")).toBeInTheDocument();
+    reply = () => new Response(JSON.stringify({ error: { code: "version_conflict", message: "x" } }), { status: 409 });
+    await user.click(screen.getByRole("button", { name: "Archive" }));
+    expect(await screen.findByText(/This decision changed since you opened it/)).toBeInTheDocument();
+    expect(sent[1].body).toEqual({ version: 4 });
+  });
+
+  it("sends the version an edit answered with the next move", async () => {
+    const user = userEvent.setup();
+    view({ can: { edit: true, decide: true } });
+    reply = answer({ status: "proposed", version: 4, outcome: "D1, with backups", can: { edit: true, decide: true, archive: false } });
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    await user.click(screen.getByRole("button", { name: "Save" }));
+    expect(await screen.findByText("D1, with backups")).toBeInTheDocument();
+    reply = answer({ status: "rejected", version: 5, can: { edit: false, decide: true, archive: false } });
+    await user.click(screen.getByRole("button", { name: "Reject" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/decisions/dec_1/status", body: { version: 4, status: "rejected" } });
+  });
+});

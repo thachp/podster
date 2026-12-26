@@ -1,3 +1,5 @@
+import { isVersioned } from "@/lib/answered-record";
+
 /**
  * The room's decision log (docs/spec/DECISIONS.md, issue 797), as the API answers it. Everything here is display: who may
  * propose, edit and decide is the server's `can`, and Rust decides each request.
@@ -145,3 +147,16 @@ export const DECISION_REFUSALS: Record<string, string> = {
   limit_exceeded: "This workroom holds 500 decisions, its limit.",
   invalid_argument: "Something here isn't accepted: check the title, each field's length, and that references start with https://.",
 };
+
+/**
+ * A decision command's answer as the record it names, or null for anything else. Update, status, archive and restore each
+ * answer the record as our change left it, told to us as the page's read tells it (`can` included), so the page can show and
+ * send that until its refresh lands (lib/answered-record). Display only: Rust decides each move again.
+ */
+export function decisionOf(data: unknown): Decision | null {
+  if (!isVersioned(data)) return null;
+  const body = data as Partial<Decision>;
+  if (typeof body.key !== "string" || typeof body.status !== "string" || typeof body.category !== "string") return null;
+  if (!body.can || typeof body.can !== "object" || !Array.isArray(body.history) || !Array.isArray(body.tasks) || !Array.isArray(body.supersedes)) return null;
+  return data as Decision;
+}

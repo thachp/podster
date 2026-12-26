@@ -1,4 +1,5 @@
 import { plainLine, plainName } from "@/components/agent-content/text";
+import { isVersioned } from "@/lib/answered-record";
 import type { TaskSummary } from "./task-model";
 
 /**
@@ -207,4 +208,18 @@ export function bandOf(cycle: Pick<Cycle, "start_date" | "end_date">, first: num
   const from = Math.max(dayOf(cycle.start_date) / DAY_MS - first, 0);
   const to = Math.min(dayOf(cycle.end_date) / DAY_MS - first, days - 1);
   return to < from ? null : { from, length: to - from + 1 };
+}
+
+/**
+ * A cycle command's answer as the cycle it names, or null for anything else: `updateCycle` answers the cycle, and `endCycle`
+ * answers it under `cycle` beside `moved`. Either is the cycle as our change left it, counted for us as the read counts it, so
+ * the strip can show and send that until the Board's refresh lands (lib/answered-record). Rust decides each change again.
+ */
+export function cycleOf(data: unknown): Cycle | null {
+  const inner = data !== null && typeof data === "object" && "cycle" in data ? (data as { cycle: unknown }).cycle : data;
+  if (!isVersioned(inner)) return null;
+  const body = inner as Partial<Cycle>;
+  if (typeof body.name !== "string" || typeof body.start_date !== "string" || typeof body.end_date !== "string" || typeof body.state !== "string") return null;
+  if (!body.counts || typeof body.counts !== "object") return null;
+  return inner as Cycle;
 }

@@ -11,7 +11,8 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
 import { goToSignIn } from "./go-to-sign-in";
-import { checkDraft, cycleGoal, cycleName, cycleRefusal, GOAL_MAX, NAME_MAX, newDraft, nextAfter, nextUpcoming, dayText, rangeText, tasksText, whenText, type Cycle, type CycleDraft, type CycleSelection, type CyclesOn } from "./cycles-model";
+import { forwardRecord, newerRecord } from "@/lib/answered-record";
+import { checkDraft, cycleGoal, cycleName, cycleOf, cycleRefusal, GOAL_MAX, NAME_MAX, newDraft, nextAfter, nextUpcoming, dayText, rangeText, tasksText, whenText, type Cycle, type CycleDraft, type CycleSelection, type CyclesOn } from "./cycles-model";
 import type { TaskView } from "./task-views";
 
 const UNKNOWN = "We can't tell whether this saved. Try again: if it did, you'll get that answer and it won't happen twice.";
@@ -65,8 +66,22 @@ type Editing = { mode: "new"; draft: CycleDraft } | { mode: "edit"; cycle: Cycle
  * goal, working days left and done of total, with Edit, End cycle and New cycle for whoever the server says may manage
  * cycles. Ending offers its three choices whenever there are unfinished tasks, and nothing moves unless someone chooses.
  */
-export function CycleStrip({ workspace, read, selection, view, archived, onCreated }: { workspace: string; read: CyclesOn; selection: CycleSelection; view: TaskView; archived: boolean; onCreated?: (id: string) => void }) {
+export function CycleStrip({ workspace, read: pageRead, selection: pageSelection, view, archived, onCreated }: { workspace: string; read: CyclesOn; selection: CycleSelection; view: TaskView; archived: boolean; onCreated?: (id: string) => void }) {
   const base = `/api/v1/workspaces/${encodeURIComponent(workspace)}/cycles`;
+  // Editing and ending answer the cycle as our change left it. The Board's read stays behind until its refresh lands, so the
+  // strip shows, and sends the version of, that answer until then: a second change isn't refused as stale (issue 1380).
+  // Someone else's change still moves the server past it and is refused as a conflict. Held per cycle, for this room only.
+  const [answered, setAnswered] = useState<{ room: string; cycles: Record<string, Cycle> }>({ room: workspace, cycles: {} });
+  const ours = answered.room === workspace ? answered.cycles : {};
+  const take = (data: unknown) => {
+    const cycle = cycleOf(data);
+    if (cycle) setAnswered((held) => {
+      const kept = held.room === workspace ? held.cycles : {};
+      return { room: workspace, cycles: { ...kept, [cycle.id]: forwardRecord(kept[cycle.id] ?? null, cycle) ?? cycle } };
+    });
+  };
+  const read: CyclesOn = { ...pageRead, cycles: pageRead.cycles.map((cycle) => newerRecord(cycle, ours[cycle.id])) };
+  const selection: CycleSelection = pageSelection.kind === "cycle" ? { ...pageSelection, cycle: newerRecord(pageSelection.cycle, ours[pageSelection.cycle.id]) } : pageSelection;
   const manage = read.can.manage && !archived;
   const [editing, setEditing] = useState<Editing>(null);
   const [offering, setOffering] = useState<string | null>(null);
@@ -97,6 +112,7 @@ export function CycleStrip({ workspace, read, selection, view, archived, onCreat
   const end = async (cycle: Cycle, choice: "move" | "no_cycle" | "leave", to?: Cycle) => {
     const sent = await send<{ moved: number }>(`${base}/${encodeURIComponent(cycle.id)}/end`, { version: cycle.version, unfinished: choice, ...(to ? { to_cycle_id: to.id } : {}) });
     if (!sent.ok) return say("error", sent.text);
+    take(sent.data);
     setOffering(null);
     const moved = sent.data.moved;
     say("ok", choice === "leave" ? (cycle.counts.unfinished > 0 ? `${cycleName(cycle)} ended. Its unfinished tasks stay in it.` : `${cycleName(cycle)} ended.`) : `${cycleName(cycle)} ended. Moved ${tasksText(moved)} to ${to ? cycleName(to) : "No cycle"}.`);
@@ -197,7 +213,8 @@ export function CycleStrip({ workspace, read, selection, view, archived, onCreat
           editing={editing}
           cycles={read.cycles}
           onClose={() => setEditing(null)}
-          onSaved={(text, id) => {
+          onSaved={(text, id, saved) => {
+            if (saved) take(saved);
             setEditing(null);
             say("ok", text);
             if (id) onCreated?.(id);
@@ -256,7 +273,7 @@ function useViewerZone() {
 }
 
 /** New and Edit cycle (the demo's cycle modal). It refuses an overlap and a backwards range before sending, and the server checks again. */
-function CycleSheet({ base, editing, cycles, onClose, onSaved }: { base: string; editing: NonNullable<Editing>; cycles: Cycle[]; onClose: () => void; onSaved: (text: string, created: string | null) => void }) {
+function CycleSheet({ base, editing, cycles, onClose, onSaved }: { base: string; editing: NonNullable<Editing>; cycles: Cycle[]; onClose: () => void; onSaved: (text: string, created: string | null, saved?: Cycle) => void }) {
   const editingCycle = editing.mode === "edit" ? editing.cycle : null;
   const start = editingCycle ? { name: editingCycle.name, goal: editingCycle.goal, start_date: editingCycle.start_date, end_date: editingCycle.end_date } : (editing as { draft: CycleDraft }).draft;
   const [draft, setDraft] = useState<CycleDraft>(start);
@@ -285,7 +302,7 @@ function CycleSheet({ base, editing, cycles, onClose, onSaved }: { base: string;
     if (Object.keys(changed).length === 0) return onClose();
     const sent = await send<Cycle>(`${base}/${encodeURIComponent(editingCycle.id)}/update`, { version: editingCycle.version, ...changed });
     if (!sent.ok) return setProblem(sent.text);
-    onSaved("Saved.", null);
+    onSaved("Saved.", null, sent.data);
   };
 
   return (

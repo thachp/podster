@@ -338,3 +338,79 @@ describe("review fixes", () => {
     expect(urls).toEqual(["/api/v1/workspaces/ws_1/tasks?cursor=&order=newest&cycle=c3"]);
   });
 });
+
+// Issue 1380: the Board's read stays behind until its refresh lands (here it never does), so a second change sends the version
+// our own change answered, and the strip shows that answer.
+describe("a second cycle change before the page's refresh lands", () => {
+  const rename = async (user: ReturnType<typeof userEvent.setup>, name: string) => {
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit cycle" });
+    await user.clear(within(dialog).getByLabelText("Name"));
+    await user.type(within(dialog).getByLabelText("Name"), name);
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+  };
+  const answering = (versions: number[]) => {
+    let at = 0;
+    reply = (url, init) => {
+      if (init?.method !== "POST" || !url.includes("/cycles/c2/")) return undefined;
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      const answered = { ...running, ...body, version: versions[at++] };
+      return new Response(JSON.stringify(url.endsWith("/end") ? { cycle: { ...answered, state: "past", ended_at: 1 }, moved: 0 } : answered), { status: 200 });
+    };
+  };
+
+  it("sends the version our own edit answered, and shows the answer", async () => {
+    const user = userEvent.setup();
+    answering([3, 4]);
+    show();
+    await rename(user, "Renamed");
+    expect(screen.getByRole("region", { name: "Cycle Renamed" })).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    expect(within(screen.getByRole("dialog", { name: "Edit cycle" })).getByLabelText("Name")).toHaveValue("Renamed");
+    await user.click(within(screen.getByRole("dialog", { name: "Edit cycle" })).getByRole("button", { name: "Cancel" }));
+    await rename(user, "Renamed again");
+    expect(sent.map((one) => one.body)).toEqual([
+      { version: 2, name: "Renamed" },
+      { version: 3, name: "Renamed again" },
+    ]);
+  });
+
+  it("ends at the version our own edit answered", async () => {
+    const user = userEvent.setup();
+    answering([3, 4]);
+    show();
+    await rename(user, "Renamed");
+    await user.click(screen.getByRole("button", { name: "End cycle" }));
+    await user.click(screen.getByRole("button", { name: "End it, leave them here" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]).toMatchObject({ url: "/api/v1/workspaces/ws_1/cycles/c2/end", body: { version: 3, unfinished: "leave" } });
+  });
+
+  it("a newer read, after someone else's change, replaces our answer", async () => {
+    const user = userEvent.setup();
+    answering([3, 6]);
+    const { rerender } = show();
+    await rename(user, "Renamed");
+    // Someone else renamed it, and the Board's refresh lands at version 5.
+    const theirs = cyclesRead({ cycles: [past, { ...running, name: "Theirs", version: 5 }, next] });
+    rerender(<main id="main-content" tabIndex={-1}><TasksScreen {...read({ cycles: theirs })} /></main>);
+    expect(screen.getByRole("region", { name: "Cycle Theirs" })).toBeInTheDocument();
+    await rename(user, "Mine");
+    expect(sent[1].body).toEqual({ version: 5, name: "Mine" });
+  });
+
+  it("still shows someone else's change as a conflict", async () => {
+    const user = userEvent.setup();
+    answering([3]);
+    show();
+    await rename(user, "Renamed");
+    reply = (url) => (url.endsWith("/cycles/c2/update") ? new Response(JSON.stringify({ error: { code: "version_conflict", message: "x" } }), { status: 409 }) : undefined);
+    await user.click(screen.getByRole("button", { name: "Edit" }));
+    const dialog = screen.getByRole("dialog", { name: "Edit cycle" });
+    await user.type(within(dialog).getByLabelText(/Goal/), " now");
+    await user.click(within(dialog).getByRole("button", { name: "Save" }));
+    expect(sent[1].body).toMatchObject({ version: 3 });
+    await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("Someone changed this cycle while you were working."));
+  });
+});

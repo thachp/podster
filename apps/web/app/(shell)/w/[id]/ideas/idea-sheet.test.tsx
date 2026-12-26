@@ -270,3 +270,50 @@ describe("an idea's reward (issue 919 phase 2, slice R8)", () => {
     expect(screen.queryByRole("textbox", { name: /reward/i })).toBeNull();
   });
 });
+
+// Issue 1380: the page's read stays behind until its refresh lands (here it never does), so a second move sends the version
+// our own move answered, and the Sheet shows that answer.
+describe("a second move before the page's refresh lands", () => {
+  const archivable: Over = { status: "rejected", can: { triage: false, reopen: true, archive: true } };
+  const answer = (over: Partial<Idea>) => () => new Response(JSON.stringify({ ...idea, ...archivable, can: { ...idea.can, ...archivable.can }, ...over }), { status: 200 });
+
+  it("sends the version our own move answered", async () => {
+    const user = userEvent.setup();
+    sheet(archivable);
+    reply = answer({ version: 3, archived_at: 1 });
+    await user.click(await screen.findByRole("button", { name: "Archive" }));
+    expect(await screen.findByText("Archived. Show › Archived lists it.")).toBeInTheDocument();
+    reply = answer({ version: 4, archived_at: null });
+    await user.click(screen.getByRole("button", { name: "Restore" }));
+    expect(sent.map((one) => [one.url, one.body])).toEqual([
+      ["/api/v1/workspaces/ws_1/ideas/idea_1/archive", { version: 2 }],
+      ["/api/v1/workspaces/ws_1/ideas/idea_1/restore", { version: 3 }],
+    ]);
+    expect(await screen.findByText("Restored to the inbox.")).toBeInTheDocument();
+    expect(screen.queryByText("Someone decided first.")).toBeNull();
+  });
+
+  it("a newer read, after someone else's change, replaces our answer", async () => {
+    const user = userEvent.setup();
+    const { rerender } = sheet(archivable);
+    reply = answer({ version: 3, archived_at: 1 });
+    await user.click(await screen.findByRole("button", { name: "Archive" }));
+    expect(await screen.findByRole("button", { name: "Restore" })).toBeInTheDocument();
+    // Someone else restored it, and the page's refresh lands at version 5.
+    rerender(<IdeaSheet context={context({ ...archivable, version: 5 })} closeHref="/w/ws_1/ideas" />);
+    reply = answer({ version: 6, archived_at: 2 });
+    await user.click(screen.getByRole("button", { name: "Archive" }));
+    expect(sent[1]).toEqual({ method: "POST", url: "/api/v1/workspaces/ws_1/ideas/idea_1/archive", body: { version: 5 } });
+  });
+
+  it("still shows someone else's change as a conflict", async () => {
+    const user = userEvent.setup();
+    sheet(archivable);
+    reply = answer({ version: 3, archived_at: 1 });
+    await user.click(await screen.findByRole("button", { name: "Archive" }));
+    reply = () => new Response(JSON.stringify({ error: { code: "version_conflict", message: "x" } }), { status: 409 });
+    await user.click(await screen.findByRole("button", { name: "Restore" }));
+    expect(sent[1].body).toEqual({ version: 3 });
+    expect(await screen.findByText("Someone decided first.")).toBeInTheDocument();
+  });
+});

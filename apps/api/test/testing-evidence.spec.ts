@@ -602,3 +602,57 @@ describe("room step qa_report_file", () => {
     expect(await insert("obj_tev_b", null)).toBe(false);
   });
 });
+
+describe("logs and events while a report is filed, linked and erased (QA-07, docs/spec/TESTING.md T7)", () => {
+  it("carry IDs and codes only, never the reporter's text, links or file name", async () => {
+    const { r, t } = await ready();
+    const bug = await task(r);
+    // Each canary is unique to one field, so a failure names the field that leaked.
+    const canary = {
+      notes: "qa07canary-notes",
+      item: "qa07canary-item-note",
+      tool: "qa07canary-tool",
+      run: "https://qa07canary-run.example/run/1",
+      link: "https://qa07canary-link.example/trace",
+      file: "qa07canary-file.png",
+    };
+    const lines: string[] = [];
+    for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));
+    let filedId: string;
+    try {
+      const made = await startUpload(r, r.member, { report_task_id: t.id, name: canary.file });
+      expect(made.status, made.text).toBe(200);
+      const put = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
+      expect(put.status).toBe(200);
+      await put.text();
+      await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = 'ready' WHERE id = ?", made.body.id));
+      const filed = await report(r, t.id, passing(t.version, {
+        overall: "fail", results: [{ item_no: 1, result: "failed", note: canary.item }, { item_no: 2, result: "passed" }],
+        method: "automated", tool_label: canary.tool, run_link: canary.run, notes: canary.notes, links: [canary.link], asset_ids: [made.body.id],
+      }));
+      expect(filed.status, filed.text).toBe(200);
+      filedId = filed.body.id;
+      expect(filed.body.files.map((f: any) => f.name)).toEqual([canary.file]);
+      const linked = await api(r.member, "POST", path(r, `/tasks/${t.id}/test-reports/${filedId}/tasks`), { task_id: bug.id });
+      expect(linked.status, linked.text).toBe(200);
+      expect((await testers(r, t.id, [r.guest.id, agents.guest.id])).status).toBe(200);
+      const erased = await api(r.owner, "POST", path(r, `/tasks/${t.id}/test-reports/${filedId}/erase`), {});
+      expect(erased.status, erased.text).toBe(200);
+      await alarmPass(stub(r.id));
+    } finally {
+      vi.restoreAllMocks();
+    }
+    // The run did log, so an empty capture can't pass for a clean one.
+    expect(lines.length).toBeGreaterThan(0);
+    const rows = {
+      event: await all(r.id, "SELECT * FROM event"),
+      audit_event: await all(r.id, "SELECT * FROM audit_event"),
+      outbox: await all(r.id, "SELECT * FROM outbox"),
+    };
+    expect(rows.event.map((e) => e.type)).toEqual(expect.arrayContaining(["test_report.submitted", "test_report.linked", "test_report.erased"]));
+    for (const value of Object.values(canary)) {
+      expect(lines.filter((l) => l.includes(value)), `log line holding ${value}`).toEqual([]);
+      for (const [table, found] of Object.entries(rows)) expect(JSON.stringify(found), `${table} holding ${value}`).not.toContain(value);
+    }
+  });
+});

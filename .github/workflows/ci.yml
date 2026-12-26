@@ -393,7 +393,7 @@ jobs:
           path: e2e/results/traces/
           if-no-files-found: ignore
           overwrite: true
-          retention-days: 3
+          retention-days: 14
 
   screens:
     if: ${{ github.event_name != 'pull_request' || !startsWith(github.head_ref, 'docs/') }}

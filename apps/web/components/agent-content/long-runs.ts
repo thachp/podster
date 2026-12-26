@@ -6,8 +6,9 @@
  * the same words) lets lines end at those, and the same body takes 10 ms.
  *
  * No ordinary word is long enough to be touched: a run gets its first break after LONG_RUN_CHARS characters, then one every
- * RUN_BREAK_EVERY. Only characters outside ASCII count, since those are what cost (see ASCII). A run is counted across the inline
- * elements Markdown makes of it, since brackets and emphasis marks split it into pieces.
+ * RUN_BREAK_EVERY. Only characters outside ASCII count for that, since those are what cost (see ASCII). ASCII gets a break of its own,
+ * much further apart, every ASCII_BREAK_EVERY characters of unbroken run (see there). A run is counted across the inline elements
+ * Markdown makes of it, since brackets and emphasis marks split it into pieces.
  *
  * A break never goes inside an extended grapheme cluster, nor between two letters that join (see CURSIVE). That's decided by the rules in `joinsPrevious`, not by Intl.Segmenter,
  * because a short body is parsed on the server too, and the server's ICU and each browser's can disagree on clusters (Unicode
@@ -20,12 +21,27 @@ export const RUN_BREAK_EVERY = 32;
 
 const WORD = /\S+/gu;
 /**
- * ASCII isn't counted: a run of it is cheap to lay out (16 KB of `]` takes 3 ms, of `**` 21 ms, throttled fourfold), so breaks in it
- * would only add elements. They did: reopening the Task Sheet's heavy thread blocked for about 210 ms with them and 80 ms without.
+ * ASCII isn't counted toward RUN_BREAK_EVERY: a run of it is usually cheap to lay out (16 KB of `]` takes 3 ms, of `**` 21 ms, throttled
+ * fourfold), and breaks every 32 characters in it only added elements: reopening the Task Sheet's heavy thread blocked for about 210 ms
+ * with them and 80 ms without.
  */
 const ASCII = /[\x00-\x7f]/g;
 const ASCII_END = /[\x00-\x7f]$/;
 const UNCOUNTED = /[\x00-\x7f]+/g;
+/**
+ * But an unbroken ASCII run is only cheap while the shaper can lay it out once and cut lines from that. When it can't, as with a font
+ * that kerns the run (`font-kerning: none` is the only thing keeping that off, and it depends on the font), each line is shaped again
+ * from where the last ended, so the cost grows with the run's length times its lines. Measured in Chromium with a kerning system font:
+ * 16 KB of `*` at 600 px took 303 ms, and at a width of one character per line it grew with the square of the length, 6.9 s for 8 KB,
+ * about 28 s for 16 KB on a fast Mac (a CI runner is slower). A `<wbr>` ends the shaping run, so a break every ASCII_BREAK_EVERY
+ * characters bounds that at the length times this: the same 16 KB took 477 ms at one character per line, and 8 ms at 600 px. It's
+ * eight times further apart than RUN_BREAK_EVERY, so a 16 KB body gets 64 elements, not the 512 that cost the Task Sheet above, and
+ * no ordinary word or address is touched. A CI stall on a 16 KB run of `**` (run 47598726118) prompted it; that its trigger was this
+ * path isn't proven, but agent text mustn't be able to reach it.
+ */
+export const ASCII_BREAK_EVERY = 256;
+/** Anything that could hold an ASCII run past the limit. Anchored to a run's start, so a body of words just under it isn't rescanned from every position. */
+const LONG_WORD = new RegExp(`(?<!\\S)\\S{${ASCII_BREAK_EVERY + 1}}`, "u");
 /**
  * What joins the character before it: marks and other extenders (including ZWNJ and the halfwidth sound marks), ZWJ, variation
  * selectors, emoji modifiers, tag characters, and Hangul vowel and final jamo.
@@ -63,6 +79,8 @@ export class RunBreaker {
   private joined = 0;
   /** A break was due and is waiting for such a place. */
   private due = false;
+  /** Characters of any kind since the run started or last had a break, for ASCII_BREAK_EVERY. */
+  private sinceBreak = 0;
 
   end() {
     this.run = 0;
@@ -71,6 +89,7 @@ export class RunBreaker {
     this.base = "";
     this.joined = 0;
     this.due = false;
+    this.sinceBreak = 0;
   }
 
   /** Whether a break before `char`, which starts a cluster, leaves every letter's shape as it was. */
@@ -100,9 +119,10 @@ export class RunBreaker {
       last = match.index + word.length;
       // A word that can't reach the limit is counted in one step, so ordinary text costs a native search and nothing per character.
       const counted = word.replace(ASCII, "").length;
-      if (this.run + counted <= LONG_RUN_CHARS && !SPECIAL.test(word)) {
+      if (this.run + counted <= LONG_RUN_CHARS && this.sinceBreak + word.length <= ASCII_BREAK_EVERY && !SPECIAL.test(word)) {
         const chars = [...word];
         this.run += counted;
+        this.sinceBreak += chars.length;
         this.joined = ASCII_END.test(word) ? 0 : this.joined + counted;
         this.previous = chars.at(-1) ?? "";
         this.base = chars.findLast((char) => !JOINS_BACK.test(char)) ?? this.base;
@@ -112,7 +132,12 @@ export class RunBreaker {
       let at = match.index;
       for (const char of word) {
         if (char.charCodeAt(0) < 0x80) {
-          // Not counted, and joins nothing.
+          // Not counted toward RUN_BREAK_EVERY, and joins nothing, so a break before it changes no shapes.
+          if (this.sinceBreak >= ASCII_BREAK_EVERY && !this.joinsPrevious(char)) {
+            pieces.push(text.slice(taken, at));
+            taken = at;
+            this.sinceBreak = 0;
+          }
           this.joined = 0;
           this.base = char;
         } else if (!this.joinsPrevious(char)) {
@@ -125,10 +150,12 @@ export class RunBreaker {
             taken = at;
             this.due = false;
             this.joined = 0;
+            this.sinceBreak = 0;
           }
           this.joined += 1;
           this.base = char;
         }
+        this.sinceBreak += 1;
         this.step(char);
         at += char.length;
       }
@@ -139,5 +166,5 @@ export class RunBreaker {
   }
 }
 
-/** One string on its own, such as a body shown as plain text. One that can't hold a counted run is returned at once, by a native search. */
-export const longRunPieces = (text: string) => (text.replace(UNCOUNTED, "").length <= LONG_RUN_CHARS ? [text] : new RunBreaker().cut(text));
+/** One string on its own, such as a body shown as plain text. One that can't hold a counted run or a long ASCII run is returned at once, by native searches. */
+export const longRunPieces = (text: string) => (text.replace(UNCOUNTED, "").length <= LONG_RUN_CHARS && !LONG_WORD.test(text) ? [text] : new RunBreaker().cut(text));

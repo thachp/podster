@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useEffect, useId, useState } from "react";
+import { createContext, useContext, useEffect, useId, useState, type ReactNode } from "react";
 import { cn } from "cn";
 import { Button } from "@/components/design-system/button";
 import { ShowFilter } from "@/components/design-system/controls";
@@ -147,6 +147,28 @@ function demoAccessOf(data: unknown): DemoAccessAnswer | null {
   return { access: body.access, version: body.version };
 }
 
+type AnsweredAccess = [DemoAccessAnswer | null, (take: (shown: DemoAccessAnswer | null) => DemoAccessAnswer | null) => void];
+const AccessScope = createContext<AnsweredAccess | null>(null);
+
+/**
+ * Holds our own setDemoAccess answer for the whole Design page, so the Current Demo panel's Access line follows the control
+ * that changed it until the page's read catches up (issue 1380). Display only: the room decides every command again.
+ */
+export function DemoAccessScope({ children }: { children: ReactNode }) {
+  const held = useState<DemoAccessAnswer | null>(null);
+  return <AccessScope.Provider value={held}>{children}</AccessScope.Provider>;
+}
+
+/** Our answer where it's newer than the page's read, else null: a read that has caught up, or gone past it, wins. */
+const newerAccess = (answered: DemoAccessAnswer | null, readVersion: number) => (answered !== null && answered.version > readVersion ? answered : null);
+
+/** The Access line: the page's read, or our own answer the read hasn't caught up with yet. */
+export function DemoAccessLabel({ access, version }: { access: "room" | "public"; version: number }) {
+  const scope = useContext(AccessScope);
+  const shown = newerAccess(scope ? scope[0] : null, version)?.access ?? access;
+  return <>{shown === "public" ? "Anyone with the link" : "Room only"}</>;
+}
+
 /**
  * Who can open the Demo (owner Q3, ruling 72): Room only, or Anyone with the link after a confirmation that says what becomes
  * visible. Going back to Room only is a takedown, so it works with Design off too (ruling 87). Drafts stay Room only.
@@ -158,8 +180,11 @@ export function DemoAccess({ roomId, access: readAccess, version: readVersion, m
   // setDemoAccess answers the access and the Demo's version as our change left them. The page's read stays behind until its
   // refresh lands, so the control shows, and sends the version of, that answer until then: a second change isn't refused as
   // stale (issue 1380). Someone else's change still moves the server past it and is refused as a conflict.
-  const [answered, setAnswered] = useState<DemoAccessAnswer | null>(null);
-  const ours = answered !== null && answered.version > readVersion ? answered : null;
+  // Shared with the page's Access line where the page gives a scope; on its own, the control keeps its own.
+  const scope = useContext(AccessScope);
+  const local = useState<DemoAccessAnswer | null>(null);
+  const [answered, setAnswered] = scope ?? local;
+  const ours = newerAccess(answered, readVersion);
   const access = ours ? ours.access : readAccess;
   const version = ours ? ours.version : readVersion;
   // Who made it public and when is the read's, and stays out until the read catches up with our change.

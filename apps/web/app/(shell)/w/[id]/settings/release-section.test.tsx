@@ -6,7 +6,7 @@ import { ReleaseSection } from "./release-section";
 import { SettingsActions } from "./settings-actions";
 import type { DeployGrantsProps } from "./deploy-grants";
 import type { RepoGrant } from "./repository-model";
-import { deployCandidates, deployGrants, shortIds, describeHostname, explainDeployGrantRefusal, explainReleaseRefusal, holdsName, hostnameProblem, releaseAvailability, releaseView, setupRelease, switchGranted, UNAVAILABLE, WHAT_AN_APP_IS, type HostnameRequest, type Prerequisites, type ReleaseConfig } from "./release-model";
+import { deployCandidates, deployGrants, forwardConfig, newerConfig, releaseConfigOf, shortIds, describeHostname, explainDeployGrantRefusal, explainReleaseRefusal, holdsName, hostnameProblem, releaseAvailability, releaseView, setupRelease, switchGranted, UNAVAILABLE, WHAT_AN_APP_IS, type HostnameRequest, type Prerequisites, type ReleaseConfig } from "./release-model";
 
 const config = (over: Partial<ReleaseConfig> = {}): ReleaseConfig => ({ enabled: false, approval_policy: "person", environments: ["production"], default_host: null, custom_host: null, version: 4, set_by: null, updated_at: null, preview_branch: null, release_branch: null, branches_state: "ready", branches_reason: null, releasing_branch: null, ...over });
 const request = (over: Partial<HostnameRequest> = {}): HostnameRequest => ({
@@ -172,7 +172,7 @@ describe("switching release on and off", () => {
     expect(screen.queryByRole("alert")).toBeNull();
   });
 
-  it("someone else's change after ours is still refused as a conflict, and an answer below the read never moves it back", async () => {
+  it("someone else's change after ours is still refused as a conflict, and the section keeps our answer", async () => {
     reply = { status: 200, body: config({ enabled: true, version: 5 }) };
     show(releaseView({ kind: "on", data: config() }, ready));
     await confirm("Switch release on", "Switch release on");
@@ -183,6 +183,34 @@ describe("switching release on and off", () => {
     expect(sent[1]?.body).toMatchObject({ enabled: false, expected_version: 5 });
     expect(await screen.findByRole("alert")).toHaveTextContent("Release settings changed while you were looking.");
     expect(screen.getByText("Ready")).toBeInTheDocument();
+  });
+
+  it("a newer read, after someone else's change, replaces our answer: what's shown and the version sent both come from it", async () => {
+    reply = { status: 200, body: config({ enabled: true, version: 5 }) };
+    const { rerender } = show(releaseView({ kind: "on", data: config() }, ready));
+    await confirm("Switch release on", "Switch release on");
+    await screen.findByText("Ready");
+    // Someone else switched it off again: the page's refresh lands with version 6.
+    rerender(<ReleaseSection roomId="ws_1" view={releaseView({ kind: "on", data: config({ enabled: false, version: 6 }) }, ready)} prerequisites={ready} mayConfigure archived={false} setByName={null} />);
+    expect(screen.getByText("Not configured")).toBeInTheDocument();
+    reply = { status: 200, body: config({ enabled: true, version: 7 }) };
+    await confirm("Switch release on", "Switch release on");
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1]?.body).toMatchObject({ enabled: true, expected_version: 6 });
+  });
+
+  it("an answer that comes back at or below what's shown never moves the section back", () => {
+    const five = config({ enabled: true, version: 5 });
+    expect(forwardConfig(five, config({ enabled: false, version: 3 }))).toBe(five);
+    expect(forwardConfig(five, config({ enabled: false, version: 5 }))).toBe(five);
+    expect(forwardConfig(five, null)).toBe(five);
+    const six = config({ version: 6 });
+    expect(forwardConfig(five, six)).toBe(six);
+    // The read wins once it has caught up with our answer, or gone past it.
+    expect(newerConfig(config({ version: 5 }), five).enabled).toBe(false);
+    expect(newerConfig(config({ version: 4 }), five)).toBe(five);
+    expect(releaseConfigOf({ enabled: true })).toBeNull();
+    expect(releaseConfigOf(five)).toEqual(five);
   });
 
   it("someone who may not configure, or an archived room, sees the state and no control", () => {

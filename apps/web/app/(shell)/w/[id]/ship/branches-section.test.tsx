@@ -178,6 +178,23 @@ describe("the branches section", () => {
     expect(screen.getByRole("region", { name: "Release branch" })).toHaveTextContent("Same as the preview branch, main.");
   });
 
+  it("a newer read, after someone else's change, replaces our answer: what's shown and the version sent both come from it", async () => {
+    const user = userEvent.setup();
+    const { rerender } = show(branches({ release_branch: "release", branches_state: "failed", branches_reason: "preview_branch_unexpected" }));
+    reply = { status: 200, body: config({ version: 5 }) };
+    await user.click(screen.getByRole("button", { name: "Release from main again…" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Release from main" }));
+    expect(await screen.findByRole("region", { name: "Release branch" })).toHaveTextContent("Same as the preview branch, main.");
+    // Someone else set up production: the page's refresh lands with version 6.
+    rerender(<BranchesSection roomId="ws_1" branches={branches({ release_branch: "production", branches_state: "ready", version: 6 })} controls />);
+    expect(screen.getByRole("region", { name: "Release branch" })).toHaveTextContent("production · Only Podster's promotions write this branch.");
+    reply = { status: 200, body: config({ version: 7 }) };
+    await user.click(screen.getByRole("button", { name: "Release from main again…" }));
+    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Release from main" }));
+    await waitFor(() => expect(sent).toHaveLength(2));
+    expect(sent[1].body).toEqual({ enabled: true, expected_version: 6, release_branch: null });
+  });
+
   it("is read only in an archived workroom", () => {
     show(branches({ release_branch: "release", branches_state: "ready" }), false);
     expect(screen.getByRole("region", { name: "Release branch" })).toHaveTextContent("Only Podster's promotions write this branch.");

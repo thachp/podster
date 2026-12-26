@@ -145,14 +145,14 @@ const tailOf = (app) => tails.find((tail) => tail.app === app);
  * None carries a credential. Answers the apps whose tail never held one.
  */
 async function probeTails(seconds) {
-  const probe = `qa7p${hex(8)}`;
+  // 32 hex digits: the gateway asks the API only for a handle shaped `pub_` and 32 hex digits, and refuses any other itself.
+  const probe = hex(16);
   const deadline = Date.now() + seconds * 1000;
   const get = (url) => fetch(url, { redirect: "manual", signal: AbortSignal.timeout(30_000) }).then((res) => res.arrayBuffer()).catch(() => null);
   for (;;) {
     if (tails.some(tailFault)) return tails.filter(tailFault).map((tail) => tail.app);
     await get(`${APP}/p/pub_${probe}`);
     await get(`${BASE}/api/v1/workspaces/ws_${probe}`);
-    await get(`${BASE}/api/public/workrooms/${probe}`);
     const missing = without(tails, [probe]);
     if (missing.length === 0 || Date.now() > deadline) return missing;
     await sleep(3000);
@@ -164,6 +164,7 @@ let T, Person, McpAgent, key;
 const people = [];
 const agents = [];
 let signUps = 0;
+let sentToGateway = 0;
 async function newPerson(label) {
   const res = await T.http("/api/auth/sign-up/e2e", { method: "POST", headers: { authorization: `Bearer ${signupSecret}` }, retry: false });
   if (res.status === 429) {
@@ -207,7 +208,9 @@ try {
 
   const lib = await import("./lib.mjs");
   ({ Person, McpAgent, key } = lib);
-  T = new lib.Target(BASE, { pollMs: 2000 });
+  // Every request the run sends to the gateway, retries included, so the report can set what the gateway's tail delivered
+  // against what was sent.
+  T = new lib.Target(BASE, { pollMs: 2000, onRequest: () => (sentToGateway += 1) });
   const stamp = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 12);
   const RUN = `qa07 ${stamp}`;
 
@@ -388,6 +391,10 @@ try {
       const events = tail.stream.values;
       const s = tailSummary(events, room);
       say(`     ${tail.app} tail: ${s.events} events (${Object.entries(s.outcomes).map(([k, v]) => `${k} ${v}`).join(", ")}), ${s.runRequests} requests on the run's room, ${s.logs} log lines, ${s.exceptions} exceptions; log codes: ${s.codes.join(", ") || "none"}`);
+      if (tail.app === "gateway") {
+        say(`     the run sent ${sentToGateway} requests to the gateway (MCP included); its tail delivered ${s.events} events, probes and other traffic included`);
+        s.sentToGateway = sentToGateway;
+      }
       ids[`${tail.app}Tail`] = s;
       const hits = markerHits(events, markers, tail.app);
       for (const hit of hits) say(`     HIT ${hitLine(hit)}`);

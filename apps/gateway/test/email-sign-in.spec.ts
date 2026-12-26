@@ -542,13 +542,33 @@ describe("email sign-in", () => {
       expect(s.sent).toHaveLength(1);
     });
 
+    it("holds one a minute per address across an hour's turn", async () => {
+      const email = unique("addr-turn");
+      const turn = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 3_600_000;
+      const clock = vi.spyOn(Date, "now").mockReturnValue(turn - 100);
+      try {
+        const s = live();
+        await s.ask(email, { ip: "198.51.100.6" });
+        clock.mockReturnValue(turn + 100);
+        await s.ask(email, { ip: "198.51.100.7" });
+        expect(s.sent).toHaveLength(1);
+        clock.mockReturnValue(turn - 100 + 60_000);
+        await s.ask(email, { ip: "198.51.100.7" });
+        expect(s.sent).toHaveLength(2);
+      } finally {
+        clock.mockRestore();
+      }
+    });
+
     it("sends five an hour per address, so using that up shuts nobody out for longer", async () => {
       const email = unique("addr-hour");
       const hourStart = Math.floor(Date.now() / 3_600_000) * 3_600_000 + 1000;
       const clock = vi.spyOn(Date, "now").mockReturnValue(hourStart);
       try {
         const inHour = `email-link-address:${await hash(email)}:${Math.floor(hourStart / 3_600_000)}`;
-        for (const [count, sends] of [[5, 0], [4, 1]] as const) {
+        for (const [step, [count, sends]] of ([[5, 0], [4, 1]] as const).entries()) {
+          // A minute apart, so the minute's own limit doesn't decide the second.
+          clock.mockReturnValue(hourStart + step * 60_000);
           const s = live();
           await seed(inHour, 0, count);
           expect((await s.ask(email, { ip: "198.51.100.3" })).status).toBe(200);

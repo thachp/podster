@@ -58,7 +58,7 @@ The result was **51 passed, 0 failed**, with the preview parts of QA-01 and QA-0
 | QA-04 | **Pass** |
 | QA-05 | **Pass on a new submission; a new preview build not run** (run on 2026-12-23: [pass](#preview-builds-qa-01-and-qa-05-2026-12-23)) |
 | QA-06 | **Pass** |
-| QA-07 | **Pass for events and inboxes; Worker logs not run** (run again on 2026-12-23 for the web's, a named tester's and a public participant's reports, with the requester's notification: [pass](#qa-07-for-these-reports)) |
+| QA-07 | **Pass for events and inboxes; Worker logs not run** (Worker logs read on 2026-12-26 for the API and the gateway: [pass](#worker-logs-qa-07-2026-12-26); run again on 2026-12-23 for the web's, a named tester's and a public participant's reports, with the requester's notification: [pass](#qa-07-for-these-reports)) |
 
 ### Setup
 
@@ -147,7 +147,7 @@ The result was **51 passed, 0 failed**, with the preview parts of QA-01 and QA-0
 | --- | --- | --- |
 | Room events | PASS | The owner's `GET …/events` held `testing.settings_changed` ×3, `test_report.submitted` ×7, `task.testers_changed` ×1, `test_report.linked` ×2 and `test_report.erased` ×1. Each carried only `id`, `seq`, `actor_id`, `actor_org`, `created_at`, `task_id`, `task_version` (on `task.testers_changed` only), and `prior_status`, `new_status` and `reason`, which were null. None of the 27 events held any marker from the notes, item notes, tool label, run link, evidence link or criteria. |
 | Inboxes | PASS | A1, the assignee, received 6 `test_report.submitted` events: one for each of the 7 reports except its own. A2, G1 and G2 received none. Each event carried `event_id`, `seq`, `type`, `workspace_id`, `task_id`, `actor_id` and `created_at`, and no marker. |
-| Worker logs | NOT RUN | Reading staging's Worker logs needs Cloudflare access, which this run doesn't use. |
+| Worker logs | NOT RUN | Reading staging's Worker logs needs Cloudflare access, which this run doesn't use. They were read on 2026-12-26: [pass](#worker-logs-qa-07-2026-12-26). |
 
 ## Earlier attempts
 
@@ -485,3 +485,30 @@ There were three runs. Runs 1 and 2 found a product bug: the guest couldn't open
 **Clean-up.** After every run the preview was deleted, release was switched off (production unpublished), the room was made private and deleted (then 404), every grant was taken back, the agent was disconnected and the people were signed out. The output check found no secret or session. Three repositories are left on GitHub for the owner to remove: `podsterdev/e2e-m6-qa976p-202612250641-eac2`, `podsterdev/e2e-m6-qa976p-202612250645-f9a5` and `podsterdev/e2e-m6-qa976p-202612251123-b6c8`.
 
 **Not covered.** A release that doesn't hold the task's change ("without this task's change"). A preview that's no longer serving. A viewer who gets releases without numbers.
+
+## Worker logs, QA-07 (2026-12-26)
+
+QA-07's Worker logs, which the runs above didn't read. The same run read the work log's ([WL-04 and WL-09](work-log-980-staging-report.md#worker-logs-wl-04-and-wl-09-2026-12-26)).
+
+Run twice on 2026-12-26, between about 04:40 and 04:57 UTC, with the new `e2e/qa07-logs-staging.mjs`, against staging deployed at `957f71ac` (the merge of [PR 1384](https://github.com/thachp/podster/pull/1384)). Both runs were **clean: 13 passed, 0 failed** each, and used 2 test sign-ups in all.
+
+**How the logs were read.** `wrangler tail --env staging --format json` ran on the API (`apps/api`) and the gateway (`apps/gateway`), each from that app's own wrangler, on the existing `wrangler login`, with `e2e/m5-tails.mjs`'s environment (child-env's allow-list plus the account's ID, no token). A tail is read-only: no cloud resource, secret or setting was created, changed or deleted. With `--format json` a tail prints nothing when it connects, so each was shown connected by a probe request of the run's own that the tail then held, before the first sign-up: a public page of the web app for a room that doesn't exist reaches the API, and a request straight to the gateway shows in the gateway's. After clean-up each tail had to hold a closing probe too, so both covered the whole run.
+
+**What ran inside the tails' window.** One test person, the owner, in a new organization and private room, with two MCP agents they linked: A, the assignee, and V, the reviewer. Testing was switched on, and A accepted and submitted T1 with a commit. Every free-text field below held a random marker:
+
+- **Work log:** the owner turned prompt excerpts on for A. A attached a log with marker items in all four lists and two marker excerpts. The owner read the draft (7 of 7 markers) and shared it, and V read it shared (7 of 7).
+- **A person's report:** the owner uploaded an evidence file whose name held a marker and sent its bytes. They then filed an automated report on T1 naming the file, with marker notes, two item notes, tool label, run link and two links. The read back held 8 of 8 markers and the file. The file's scan was waited out (it reached `ready`), so the queue's work fell inside the window.
+- **An agent's report:** V filed a report through MCP `submit_test_report` with marker notes, two item notes, tool label, run link and a link. `get_test_report` held 6 of 6.
+- **Clean-up**, also inside the window: the room deleted (then 404), both agents disconnected and the person signed out.
+
+**The scan.** Each event's log lines, exceptions, diagnostics, request URL and every other field except the request's headers were searched for the run's 21 markers. A hit would have printed only as Worker, event and kind, never the string. The run's own output was checked to hold no marker.
+
+| Check | Run 1 | Run 2 |
+| --- | --- | --- |
+| API tail: no marker | PASS: 243 events, all `ok`, 33 on the run's room, 2 log lines, 0 exceptions, 0 hits | PASS: 99 events, all `ok`, 17 on the run's room, 3 log lines, 0 exceptions, 0 hits |
+| Gateway tail: no marker | PASS: 48 events, all `ok`, 12 on the run's room, 0 log lines, 0 exceptions, 0 hits. Requests sent weren't counted yet | PASS: 37 events, all `ok`, 8 on the run's room, 0 log lines, 0 exceptions, 0 hits. The run sent the gateway 59 requests |
+| Log lines written | `workspace.slot_released` only | `upload.stored` and `workspace.slot_released` only |
+
+Every log line in the window was one of those two codes. No line carried a marker or any other free text the run sent.
+
+**What this doesn't show.** `wrangler tail` samples under load and drops events: in run 2 the gateway's tail delivered 37 events, probes and other traffic included, for 59 requests the run sent. So "no marker" covers the events the tails delivered, not every invocation. Request headers weren't scanned, though no marker was ever sent in a header. Workers Observability's stored logs weren't read, since its query API needs a token this run didn't use. The scanner Worker and the web app weren't tailed.

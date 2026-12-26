@@ -6,6 +6,7 @@ import { useEarlyInput } from "@/hooks/use-early-input";
 import { Button } from "@/components/design-system/button";
 import { CommandNotice, useCommands } from "../team/commands";
 import { roomPath, useRoomVersion } from "@/lib/room-version";
+import { useOwnLatest } from "@/lib/own-latest";
 import { MOBILE_TARGET } from "../team/field";
 import { Notice } from "@/components/design-system/layout";
 import { explainReviewRefusal, reviewRuleText } from "./rules-model";
@@ -15,7 +16,9 @@ import { visibilityHref } from "./settings-model";
  * Whether a person must review here. Offered only to those the server says may manage this room, in a room that isn't
  * archived, and not as a way to turn it off in a public room, which the API refuses (decision 159). Rust decides each request.
  */
-export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived, isPublic }: { roomId: string; requirePerson: boolean; policyVersion: number; archived: boolean; isPublic: boolean | null }) {
+export function ReviewPolicy({ roomId, requirePerson: read, policyVersion, archived, isPublic }: { roomId: string; requirePerson: boolean; policyVersion: number; archived: boolean; isPublic: boolean | null }) {
+  // What our own last save set, until the page's read catches up, so a second change before the refresh lands starts from it.
+  const { value: requirePerson, pageOnly, keep } = useOwnLatest(roomId, "review-policy", read, policyVersion);
   const early = useEarlyInput<HTMLDivElement>();
   const commands = useCommands(useRoomVersion(roomPath(roomId), policyVersion));
   const { send, clear, retrying } = commands;
@@ -51,10 +54,14 @@ export function ReviewPolicy({ roomId, requirePerson, policyVersion, archived, i
     setPending(true);
     await send(`/api/v1/workspaces/${encodeURIComponent(roomId)}/review-policy`, { require_person: value }, value ? "Saved. Only people can review in this workroom now." : "Saved. Agents can be named reviewer in this workroom again.", {
       authority: true,
+      pageOnly,
       method: "PUT",
       focus: true,
       explain: explainReviewRefusal,
-      onOk: () => setDraft(null),
+      onOk: (_data, sent) => {
+        keep(value, sent);
+        setDraft(null);
+      },
     });
     setPending(false);
   };

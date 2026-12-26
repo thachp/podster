@@ -21,12 +21,17 @@ type Learned = {
   sentTrusted: boolean;
   /** The highest version a page in this room has read and shown, for a sheet that reads the room itself. */
   page: number | null;
+  /**
+   * Each form's own latest whole value (lib/own-latest), by form, kept here beside `known` so a form that remounts before the
+   * page's refresh lands (another Settings section, the same form drawn in two places) still composes from it.
+   */
+  held: Map<string, unknown>;
 };
 
 /** The room read, which reports `policy_version` to those who manage the room. */
 export const roomPath = (roomId: string) => `/api/v1/workspaces/${encodeURIComponent(roomId)}`;
 
-const fresh = (): Learned => ({ known: null, loose: null, stale: false, sentAt: null, sentTrusted: false, page: null });
+const fresh = (): Learned => ({ known: null, loose: null, stale: false, sentAt: null, sentTrusted: false, page: null, held: new Map() });
 
 const Scope = createContext<RefObject<Learned> | null>(null);
 
@@ -55,15 +60,19 @@ export type Chosen = { version: number | null; trusted: boolean };
  * guessed or counted up here, and a conflict, an unknown outcome or a refusal never makes the next command re-read.
  *
  * A change of ours sent without a version (visibility, auto-accept, blocked organizations, applications, a repository
- * request) moves the version too, but there's nothing to check a read against. After one, a low-risk edit (tags, goal, brief,
- * a feature switch) still reads again and takes it; an `authority` command (ownership, archive, delete, grants, members'
- * access and roles) sends the version it can vouch for, and a change it can't see is refused.
+ * request) moves the version too, but there's nothing to check a read against. After one, a low-risk edit (goal, brief, a
+ * name or topic, a number someone picks) still reads again and takes it; an `authority` command (ownership, archive, delete,
+ * grants, members' access and roles) sends the version it can vouch for, and a change it can't see is refused. So does a
+ * command that sends a whole value composed from what the page read (the tag list, Runner rules, a switch flipped from what it
+ * shows): taking an unchecked version would let it replace someone else's change unseen, so it's `whole` and goes as
+ * `authority` does, and the form composes the value from our own last answer until the page catches up (lib/own-latest).
  *
  * A command of ours accepted at version N means the server stood at exactly N then, so a page read above N was taken after it
  * and needs no extra read.
  */
 export type RoomVersion = {
-  current: (authority?: boolean) => Promise<Chosen>;
+  /** `pageOnly` sends the page's own version, for a form that can't tell what our last change left (lib/own-latest). */
+  current: (authority?: boolean, pageOnly?: boolean) => Promise<Chosen>;
   spent: (data: unknown, sent: Chosen) => void;
   /**
    * For a sheet that reads the room itself and sends what it read (Team's access and role-opening sheets): its success is
@@ -72,6 +81,13 @@ export type RoomVersion = {
    */
   spentFresh: (data: unknown, sentVersion: number | null) => void;
 };
+
+/** The room's store of held whole values (lib/own-latest): the scope's, or the form's own outside one. */
+export function useHeldStore(): Map<string, unknown> {
+  const shared = useContext(Scope);
+  const local = useRef<Learned>(fresh());
+  return (shared ?? local).current.held;
+}
 
 export function useRoomVersion(readPath: string, version: number | null): RoomVersion {
   const shared = useContext(Scope);
@@ -104,9 +120,11 @@ export function useRoomVersion(readPath: string, version: number | null): RoomVe
     }
   };
   return {
-    current: async (authority = false) => {
+    current: async (authority = false, pageOnly = false) => {
       // Null is a viewer the read gave no version to: the command goes without one, and the server answers.
       if (version === null) return { version: null, trusted: false };
+      // It can be accepted only if nothing moved since the page's read; else the person reviews the latest.
+      if (pageOnly) return { version, trusted: true };
       const state = learned.current;
       const caughtUp = state.sentAt !== null && version > state.sentAt;
       if (state.stale && !caughtUp) {

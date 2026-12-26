@@ -40,7 +40,26 @@ type Notice = { kind: "ok" | "refused" | "conflict" | "unknown" | "signed-out"; 
 type Success<T> = string | ((data: T) => string | null);
 
 /** `refresh: false` where `onOk` renders the page again itself, such as after a delete, so the page isn't asked for twice. */
-type Options<T> = { method?: Method; focus?: boolean; onOk?: (data: T) => void; refresh?: boolean; onDone?: (outcome: Outcome<T>) => void; explain?: (code: string, status: number) => string; conflict?: string; /** A change to who may do what, or one confirmed in a dialog: it never sends a version it can't vouch for (lib/room-version). */ authority?: boolean };
+type Options<T> = {
+  method?: Method;
+  focus?: boolean;
+  /** `sent` is the version the change went at and whether it was ours alone, for a form that holds our latest value (lib/own-latest). */
+  onOk?: (data: T, sent: Chosen) => void;
+  refresh?: boolean;
+  onDone?: (outcome: Outcome<T>) => void;
+  explain?: (code: string, status: number) => string;
+  conflict?: string;
+  /** A change to who may do what, or one confirmed in a dialog: it never sends a version it can't vouch for (lib/room-version). */
+  authority?: boolean;
+  /**
+   * A whole value composed from what the page read, such as the full tag list or a switch flipped from what it shows: like
+   * `authority`, it never sends a version it can't vouch for, so it can't replace a change of someone else's it hasn't seen
+   * (architect ruling on issue 1386). The form composes it from our own latest (lib/own-latest).
+   */
+  whole?: boolean;
+  /** Send the page's own version: the form can't tell what our last change left, so a stale value is refused (lib/own-latest). */
+  pageOnly?: boolean;
+};
 
 /** `sent` is the version the attempt carries and whether it holds only our own changes, which the next command checks against. */
 type Pending<T> = { attempt: Attempt; success: Success<T>; options: Options<T>; sent: Chosen };
@@ -77,7 +96,7 @@ export function useCommands(version: number | null | RoomVersion) {
       source?.spent(outcome.data, unfinished.sent);
       const text = typeof success === "function" ? success(outcome.data) : success;
       setNotice(text === null ? null : { kind: "ok", text });
-      options.onOk?.(outcome.data);
+      options.onOk?.(outcome.data, unfinished.sent);
       if (options.refresh !== false) router.refresh();
     } else if (outcome.kind === "conflict") {
       setNotice({ kind: "conflict", text: options.conflict ?? "This workroom changed while you were working. Your change isn't saved." });
@@ -102,7 +121,7 @@ export function useCommands(version: number | null | RoomVersion) {
     const unfinished = pending.current as Pending<T> | null;
     // The frozen attempt keeps the version it was first sent with, so a change that did commit gets its stored answer.
     if (unfinished && sameIntent(unfinished.attempt, path, method, body)) return run<T>({ ...unfinished, success, options }, true);
-    const sent: Chosen = source ? await source.current(options.authority === true) : { version: version as number | null, trusted: true };
+    const sent: Chosen = source ? await source.current(options.authority === true || options.whole === true, options.pageOnly === true) : { version: version as number | null, trusted: true };
     const full = sent.version === null ? body : { policy_version: sent.version, ...body };
     return run<T>({ attempt: newAttempt(path, full, method), success, options, sent }, false);
   };

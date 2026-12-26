@@ -90,6 +90,20 @@ const normalized = (rules: RunnerRules): RunnerRules => ({
 /** The whole set, as `setRunnerRules` takes it: tools in the contract's order and sites sorted. */
 export const toBody = (rules: RunnerRules) => ({ ...normalized(rules) });
 
+/**
+ * A `setRunnerRules` answer (as `getRunnerRules`) as the rules our save left, or null for an answer of another shape, so the
+ * form composes its next save from them until the page's read catches up (lib/own-latest).
+ */
+export function answeredRules(data: unknown): RunnerRulesAnswer | null {
+  const body = data as Partial<RunnerRulesAnswer> | null;
+  if (!body || typeof body !== "object" || typeof body.revision !== "number" || typeof body.workspace_id !== "string") return null;
+  const rules = body.rules as Partial<RunnerRules> | undefined;
+  if (!rules || typeof rules !== "object" || typeof rules.require_attended !== "boolean" || typeof rules.outputs_review !== "boolean") return null;
+  if (!(rules.tools === null || Array.isArray(rules.tools)) || !(rules.network === null || Array.isArray(rules.network))) return null;
+  if (!(rules.max_run_minutes === null || typeof rules.max_run_minutes === "number")) return null;
+  return body as RunnerRulesAnswer;
+}
+
 export function runLimitText(minutes: number | null) {
   if (minutes === null) return "No limit from this workroom";
   if (minutes % 60 === 0) return minutes === 60 ? "1 hour" : `${minutes / 60} hours`;

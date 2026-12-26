@@ -408,7 +408,7 @@ describe("Features' Cycles switch (CYCLES.md, ruling 1)", () => {
     expect(cycles).toHaveTextContent("The owner and human admins can change this.");
   });
 
-  it("sends the room's policy version and the new value, and changes nothing on screen until the server answers", async () => {
+  it("sends the room's policy version and the new value, and shows it only once the server answers", async () => {
     const sent: { url: string; method?: string; body: unknown }[] = [];
     vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
       sent.push({ url, method: init?.method, body: JSON.parse(String(init?.body ?? "null")) });
@@ -419,9 +419,9 @@ describe("Features' Cycles switch (CYCLES.md, ruling 1)", () => {
     const toggle = within(row("Cycles")).getByRole("switch", { name: "Cycles" });
     await user.click(toggle);
     expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/planning", method: "PUT", body: { policy_version: 3, cycles: true } }]);
-    // The page shows the server's value after its refresh, never a guess.
-    expect(toggle).toHaveAttribute("aria-checked", "false");
     expect(await within(toast() as HTMLElement).findByText("Cycles turned on. The Board shows the current cycle.")).toBeInTheDocument();
+    // The server's answer, held until the page's refresh catches up (issue 1386), never a guess before it answers.
+    expect(toggle).toHaveAttribute("aria-checked", "true");
   });
 
   it("says when it's on what the Board does, for an admin too", async () => {
@@ -470,8 +470,8 @@ describe("Features' Decisions switch (issue 837, ruling 16)", () => {
     const toggle = within(row("Decisions")).getByRole("switch", { name: "Decisions" });
     await user.click(toggle);
     expect(sent).toEqual([{ url: "/api/v1/workspaces/ws_1/decision-log", method: "PUT", body: { policy_version: 3, decisions: false } }]);
-    expect(toggle).toHaveAttribute("aria-checked", "true");
     expect(await within(toast() as HTMLElement).findByText("Decisions turned off. Nothing can be proposed or changed, and every record is kept.")).toBeInTheDocument();
+    expect(toggle).toHaveAttribute("aria-checked", "false");
   });
 
   it("says what off means, and is read-only for someone who doesn't manage the room", async () => {

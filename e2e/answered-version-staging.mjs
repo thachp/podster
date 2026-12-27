@@ -20,10 +20,11 @@
 //
 // - Team: Coordinator access for A, then Make admin (two in a row); A changes the tags, then O's Remove admin (an
 //   authority command) is refused.
-// - Overview: two tags, then the goal (three in a row); A changes the goal, then O's new tag is refused.
-// - Settings: the Cycles switch, then the Design switch (two in a row); A turns Testing on, then O's Deliverables switch is
-//   refused; A changes the goal, then O's Make public (visibility, an authority command, naming the preview's hash) is
-//   refused.
+// - Overview: two tags, then the goal (three in a row); a tag added and removed at once; A changes the goal, then O's
+//   new tag is refused.
+// - Settings: the Cycles switch, then the Design switch (two in a row); the Testing switch flipped twice (it must end
+//   where it started); A turns Testing on, then O's Deliverables switch is refused; A changes the goal, then O's Make
+//   public (visibility, an authority command, naming the preview's hash) is refused.
 // - Release (Settings, Code and releases): Switch release on, then Switch release off (two in a row). Needs a ready managed
 //   repository and a public room, so the run asks for a podsterdev repository (it stays on GitHub) and makes the room
 //   public through the API.
@@ -254,6 +255,9 @@ const pairLine = (answers, conflicts) => `answers=${answers.map(said).join(",")}
 /** Someone else first: `before` (A, through the API) after O's page loaded, then O's `act`. Answers O's answer and the messages. */
 async function afterSomeoneElse(page, ctl, { before, method, re, act }) {
   const theirs = await before();
+  // Without someone else's change there's nothing to be refused, and O's change would really happen (run 2 started a
+  // release branch setup this way), so O doesn't act.
+  if (!theirs?.ok) return { theirs, mine: null, conflicts: await conflictsShown(page) };
   const answer = command(page, ctl, method, re);
   await act();
   const mine = await answer.catch(() => null);
@@ -327,12 +331,17 @@ try {
       const row = (read.members ?? []).find((m) => m.principal_id === admin.id);
       rec("team", "Team: Coordinator access for A, then Make admin, in one page load: both saved, no conflict", allOk(answers) && conflicts === 0 && secondHeld(answers) && row?.role === "admin", `${pairLine(answers, conflicts)}; A's role=${row?.role}`);
     });
+  });
+  // The someone-else checks need A to be an admin, whatever the web check did: a page that never loaded mustn't leave A a
+  // member, whose changes are refused not_allowed and so test nothing (run 2, 2026-12-26).
+  {
     const row = ((await roomRead()).members ?? []).find((m) => m.principal_id === admin.id);
     if (row?.role !== "admin") {
       const made = await owner.dash("POST", `${R()}/members/${admin.id}/role`, { role: "admin", policy_version: await pv() });
       say(`     A made admin through the API instead: ${made.status} ${made.code ?? ""}`);
+      if (!made.ok) throw new Stop("A couldn't be made an admin, so no someone-else check would mean anything");
     }
-  });
+  }
   await step("team", "someone else", async () => {
     await withPage(owner, async (page, ctl) => {
       await open(page, `/w/${room}/team`);
@@ -380,6 +389,26 @@ try {
       rec("overview", "Overview: the second tag keeps the first (the tags read back hold by-admin, alpha and beta)", all, `tags read back=${JSON.stringify(tags)}`);
     });
   });
+  await step("overview", "add then remove a tag", async () => {
+    await withPage(owner, async (page, ctl) => {
+      await open(page, `/w/${room}/overview`);
+      const before = (await roomRead()).tags ?? [];
+      const { answers, conflicts } = await inARow(page, ctl, [
+        {
+          method: "PUT",
+          re: /\/tags$/,
+          act: async () => {
+            const box = page.getByRole("textbox", { name: "New tag" });
+            await box.fill("delta");
+            await box.press("Enter");
+          },
+        },
+        { method: "PUT", re: /\/tags$/, act: () => page.getByRole("button", { name: "Remove tag delta", exact: true }).click({ timeout: 15_000 }) },
+      ]);
+      const tags = (await roomRead()).tags ?? [];
+      rec("overview", "Overview: add a tag, then remove it at once, in one page load: both saved, no conflict, and the list is what it was before (nothing else lost, no delta)", allOk(answers) && conflicts === 0 && secondHeld(answers) && JSON.stringify(tags) === JSON.stringify(before), `${pairLine(answers, conflicts)}; tags before=${JSON.stringify(before)} after=${JSON.stringify(tags)}`);
+    });
+  });
   await step("overview", "someone else", async () => {
     await withPage(owner, async (page, ctl) => {
       await open(page, `/w/${room}/overview`);
@@ -414,6 +443,22 @@ try {
     // The checks after need both on, whatever the web did.
     if ((await roomRead()).cycles_enabled !== true) say(`     cycles on through the API: ${(await owner.dash("PUT", `${R()}/planning`, { cycles: true, policy_version: await pv() })).status}`);
     if ((await owner.dash("GET", `${R()}/demo`)).body?.enabled !== true) say(`     Design on through the API: ${(await owner.dash("PUT", `${R()}/design/settings`, { enabled: true, policy_version: await pv() })).status}`);
+  });
+  await step("settings", "one switch flipped twice", async () => {
+    const was = (await owner.dash("GET", `${R()}/testing/settings`)).body?.enabled;
+    await withPage(owner, async (page, ctl) => {
+      await open(page, `/w/${room}/settings`);
+      const flip = () => page.getByRole("switch", { name: "Testing", exact: true }).click({ timeout: 15_000 });
+      const { answers, conflicts } = await inARow(page, ctl, [
+        { method: "PUT", re: /\/testing\/settings$/, act: flip },
+        { method: "PUT", re: /\/testing\/settings$/, act: async () => {
+          await page.getByRole("switch", { name: "Testing", exact: true }).and(page.locator(":not([disabled])")).waitFor({ timeout: 15_000 });
+          await flip();
+        } },
+      ]);
+      const now = (await owner.dash("GET", `${R()}/testing/settings`)).body?.enabled;
+      rec("settings", "Settings: the Testing switch flipped twice in one page load: both saved, no conflict, and it ends where it started (the second flip isn't composed from the stale read)", allOk(answers) && conflicts === 0 && secondHeld(answers) && typeof was === "boolean" && now === was, `${pairLine(answers, conflicts)}; testing ${was}->${now}`);
+    });
   });
   await step("settings", "someone else, a switch", async () => {
     await withPage(owner, async (page, ctl) => {

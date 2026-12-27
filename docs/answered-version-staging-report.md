@@ -1,5 +1,9 @@
 # Answered-version fixes: staging check
 
+There are two runs. [Run 2](#run-2-2026-12-26-after-pr-1387) is the rerun after PR 1387's fix. Run 1 below found the bug that PR 1387 fixes, and is kept as history.
+
+## Run 1, 2026-12-26 05:11 UTC
+
 This is the first staging check of PRs 1376, 1379, 1382 and 1383 (issue 1380). Before them, after a change of yours, the page's read stayed behind until `router.refresh` landed. A second change sent from the page before then carried the old version and was refused as stale, although nobody else had changed anything. The check asks two questions:
 
 1. **Two in a row:** does a second change of your own now succeed?
@@ -80,3 +84,46 @@ The someone-else check on the Deliverables switch expected Deliverables to read 
 - **Timing without held refreshes.** No check ran with refreshes left alone, so natural timing wasn't measured.
 - **Other browsers and sizes.** Only Chromium at 1440×900 was used.
 - **Logs.** No logs were read.
+
+## Run 2, 2026-12-26, after PR 1387
+
+This was the rerun after PR 1387 ("whole-value forms build from our own latest state"). The coordinator says PR 1387 is deployed to staging at `26a85a97` and that the signed-out probes passed; this run didn't read the deployed version itself. The branch was merged with `origin/main` at `26a85a97` first. Two checks were added:
+
+- In Overview, a tag added and then removed at once.
+- In Settings, the Testing switch flipped twice in a row, which must end where it started.
+
+- **Time:** 22:28 UTC on 2026-12-26 to 00:00 UTC on 2026-12-27. The machine's load average was above 100 throughout, and this was the only script run.
+- **People:** 2 sign-ups, with no 429.
+- **IDs:** room `ws_0406ad36ae4e48afb552ec39b89ad64c`, deleted at the end; organization `org_68fb414a52f44d5893f7ba9ae2ec98fd`; repository `podsterdev/e2e-m6-qaav-202612262228-18d8`, left on GitHub.
+
+**Result: 11 passed, 13 failed. The run isn't a valid check of the someone-else cases, and it found no product bug.**
+
+### What it did show
+
+| Check | Answers | Refreshes held at the later sends | Conflict messages | Read back | Result |
+| --- | --- | --- | --- | --- | --- |
+| Overview: add a tag, then remove it at once (new) | 200, 200 | 1 | 0 | the list as before: no `delta`, nothing lost | Pass |
+| Settings: the Testing switch flipped twice (new) | 200, 200 | 1 | 0 | off to off: the second flip wasn't built from the stale read | Pass |
+| Settings: Cycles, then Design | 200, 200 | 1 | 0 | both on | Pass |
+| Release: on, then off | 200, 200 | 1 | 0 | off, version 0 to 2 | Pass |
+| Decisions: Accept, Deprecate, Archive | 200, 200, 200 | 1, 2 | 0 | deprecated and archived | Pass |
+| Cycles: edit the goal, then end | 200, 200 | 1 | 0 | goal saved, ended | Pass |
+
+Clean-up passed: release was off, the room was made private and deleted (a read gave 404 afterwards), and both people were signed out. No secret or session appeared in the output.
+
+### Why the rest failed (harness and machine, not the product)
+
+- **Pages didn't load.** Nine page loads timed out at 60 s or failed with `net::ERR_NETWORK_CHANGED`. That hit Team (both checks), Overview's three in a row, visibility, Design (both checks), Ideas (both checks) and the Cycles someone-else check. With the load average above 100, the run took 92 minutes, against 2 minutes for run 1.
+- **A was never made an admin.** The Team page never loaded, and the script's fallback that makes A an admin through the API ran only after that page. So A stayed a member, and A's changes were refused 403 `not_allowed` in the Overview, Settings, Ship and Decisions someone-else checks. O's change then went through, which is correct when nobody else changed anything. Those four failures test nothing about conflicts.
+- **The Ship check started a release branch setup.** Because A's switch-off was refused, O's separate release branch `release-qa` was accepted, and a setup started on the repository. Clean-up switched release off and deleted the room. This run didn't read whether that setup moved the repository's rulesets, or whether a `release-qa` branch exists on GitHub. The repository is a throwaway and stays listed for the owner to remove.
+- **Script fixes since:**
+  - The admin fallback now runs on its own, whatever the Team page did, and stops the run if it fails.
+  - A someone-else check no longer makes O's change when A's change was refused, so it can't really change the record or start a setup.
+  - Neither fix has been run.
+
+### Still not verified after run 2
+
+- Overview's three in a row, the original bug's case, on the deployed fix. The new add-then-remove tag check did pass on it.
+- Runner rules edited twice in a row. No check was added; the switch-flip check was added instead.
+- Every someone-else case on this deployment. They passed in run 1, at `957f71ac`.
+- The Deliverables expectation fix. Its check couldn't test anything here, because A's change was refused.

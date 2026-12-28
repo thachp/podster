@@ -2736,7 +2736,7 @@ function shipOffPage() {
     (P.serving ? '<span class="muted">The preview at <span class="mono">' + esc(P.label) + '</span> stays up until it expires. It can\'t be updated while Ship is off' + (P.host ? ', and its custom hostname, <span class="mono">' + esc(P.host.name) + '</span>, stays connected but can\'t be changed or checked' : '') + '.</span>' : '') +
     (P.pub ? '<div class="row" style="border:1px solid var(--line);border-radius:10px"><span class="dot" style="background:var(--faint)"></span><span style="flex:1;min-width:0"><b style="font-weight:600">Release of build ' + esc(shortBld(P.pub.build)) + ' waits for approval</b><br><span class="faint">Asked by ' + esc(P.pub.by) + '. It isn\'t cancelled, but it can\'t be approved while Ship is off.</span></span></div>' : '') +
     (asked ? '<div>' + asked + '</div>' : '') +
-    (S.rbAppr && !member() ? rbaCard(true) : '') +
+    rbaOffLine() + (S.rbAppr && !member() ? rbaCard(true) : '') +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="ship-settings">Turn Ship on in Settings</button></div>' + askBtn + '</div>' +
     '<section><span class="label">History · Ship is off</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + [sh.top, sh.top - 1, sh.top - 2].filter((n) => n > 0).map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + '</span>' + (n === sh.live ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>Live</span>' : '') + '</div>').join('') + '</div></section>';
 }
@@ -2765,7 +2765,7 @@ function shipRow() {
   const tg = lock ? '<button class="toggle" role="switch" aria-label="Ship" aria-checked="false" disabled aria-disabled="true" title="Off in workrooms on your own repository"><i></i></button>'
     : '<button class="toggle" role="switch" aria-label="Ship" aria-checked="' + on + '" data-act="ship-toggle"><i></i></button>';
   const ask = S.shipAsk === 'off' && !lock ? '<div class="confirm"><b>Turn off Ship?</b><span class="muted">Ship leaves the sidebar. Podster refuses new previews, releases, rollbacks, approvals and promotions to the Release branch, new custom domains and their checks, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing is unpublished or deleted: customers keep release ' + sh.live + ', and the app, domains, variables and history come back when you turn it on.</span>' +
-    (sh.phase === 'running' || sh.phase === 'rolling' ? '<span class="muted">The ' + (sh.phase === 'rolling' ? 'rollback' : 'release') + ' under way now finishes.</span>' : '') + (S.prev.pub ? '<span class="muted">The release waiting for approval isn\'t cancelled, but it can\'t be approved while Ship is off.</span>' : '') + (S.rbAppr ? '<span class="muted">The rollback waiting for approval isn\'t cancelled, but it can\'t be approved while Ship is off. It can still be declined.</span>' : '') +
+    (sh.phase === 'running' || sh.phase === 'rolling' ? '<span class="muted">The ' + (sh.phase === 'rolling' ? 'rollback' : 'release') + ' under way now finishes.</span>' : '') + (S.prev.pub ? '<span class="muted">The release waiting for approval isn\'t cancelled, but it can\'t be approved while Ship is off.</span>' : '') +
     '<div style="display:flex;gap:8px"><button class="btn need" data-act="ship-off-go">Turn off Ship</button><button class="btn ghost" data-act="ship-cancel">Cancel</button></div></div>' : '';
   return ['<div style="align-items:center"><span style="display:flex;flex-direction:column;color:var(--text);gap:2px;min-width:0"><span style="display:flex;align-items:center;gap:8px">Ship' + (lock ? '<span class="stage faint" style="font-size:12px">' + LOCK_I + 'Locked</span>' : '') + '</span><small class="faint" style="font-size:12.5px">' + sub + '</small></span>' + tg + '</div>', ask];
 }
@@ -2999,8 +2999,8 @@ function overlays() {
       ['check', 'A check fails after you approve', 'Approving #18 stops with an explanation. Nothing goes into your code.', 'review', 'Try it in Review'],
       ['release', 'A release fails its health check', 'Customers stay on the release they had. Ship explains what happened.', 'ship', 'Try it in Ship'],
       ['stale', 'A newer merge lands while you release', 'Podster refuses the release that isn\'t the newest build any more and says what merged. Customers keep what they have. Approving an older build an agent asked for is refused too.', 'ship', 'Try it in Ship'],
-      ['rbaUpload', 'A rollback can\'t use the kept copy', 'Coding Agent asks to go back to an earlier release, but by the room\'s records now Podster can\'t switch back to that release\'s kept copy. The approval dialog says Podster uploads the release\'s commit again instead.', 'ship', 'See it on Ship'],
-      ['rbaNothingLive', 'Nothing is served when a rollback is asked for', 'The app serves no release, so the approval dialog for Coding Agent\'s rollback says no release is taken off the live site.', 'ship', 'See it on Ship'],
+      ['rbaUpload', 'A rollback can\'t use the kept copy', 'Dana Kim asks to go back to the release before the live one, but by the room\'s records now Podster can\'t switch back to its kept copy. The approval dialog says Podster uploads the release\'s commit again instead. Going back further always does.', 'ship', 'See it on Ship'],
+      ['rbaNothingLive', 'Nothing is served when a rollback is asked for', 'The app serves no release, so the approval dialog for Dana Kim\'s rollback says no release is taken off the live site.', 'ship', 'See it on Ship'],
       ['rbaNoNames', 'Podster can\'t read the release numbers', 'The release list doesn\'t load, so the rollback card names the commit instead, and its dialog says an earlier release and the release the app serves now.', 'ship', 'See it on Ship'],
       ['preview', 'A preview replacement fails', 'The new build doesn\'t answer on the preview host. The preview keeps showing the last build that worked, and customers never notice.', 'ship', 'Try it in Ship'],
       ['limit', 'A run hits its time limit', 'Sam\'s run stops at 30 minutes and keeps the work so far. Nothing is submitted.', 'k-home', 'Try it as Sam'],
@@ -4929,11 +4929,11 @@ function svcSubmit(k) {
 }
 register({
   state: {
-    // The app's databases (issue 892): binding names and states only. rel: what each release was bound to. SESSIONS was added by Dana Kim, a human admin.
+    // The app's databases (issue 892): binding names and states only. rel: what each release was bound to: release 3 was the first with SESSIONS, added by Dana Kim, a human admin.
     // use and store: sizes in bytes, [live, previews], as the hourly read last said them (people only). restore: the operators' page.
     // clean: each site's cleanup window started here, as the read gives it, or null; cleanAsk: the site whose confirm is open;
     // retry: a too-soon refusal's retry_after for each site, or null; shrunk: the app deleted old orders in an open window.
-    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2', use: [212400000, 3900000] }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30', use: [61200000, null] }], store: [38600000, 1600000], readAt: '20 min ago', rel: { 1: [], 2: ['SESSIONS'], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self', clean: [null, null], cleanAsk: null, retry: [null, null], shrunk: false, restore: { ask: null, done: {}, last: null } }
+    svc: { list: [{ b: 'ORDERS', on: true, live: 'made', prev: 'made', by: 'elena', at: 'Dec 2', use: [212400000, 3900000] }, { b: 'SESSIONS', on: false, live: 'made', prev: 'none', by: 'Dana Kim', at: 'Nov 30', use: [61200000, null] }], store: [38600000, 1600000], readAt: '20 min ago', rel: { 1: [], 2: [], 3: ['SESSIONS'] }, ask: null, add: false, addV: '', addErr: '', gone: [], as: 'self', clean: [null, null], cleanAsk: null, retry: [null, null], shrunk: false, restore: { ask: null, done: {}, last: null } }
   },
   views: {
     'svc-restore': [svcRestorePage, '', true]
@@ -5609,24 +5609,30 @@ register({
 
 // == feature: Rollback approval ==
 /* ---------- Rollback approval (issue 835; apps/web attention/release-approvals.tsx, PR 1392; the architect's ruling of 2026-12-28) ----------
-   Coding Agent asks to go back to an earlier release, and the rollback waits for Elena's approval: a card on Ship (Release to customers)
-   and on Today, "Going back to release N", marked "Rollback waiting for your approval". The approval dialog says exactly what approving
-   does, in the web's words (rollbackApprovalWords): when the room's rows let the job switch back to the release's kept copy
-   (services_switch true), Podster serves it and uploads nothing, and uploads the commit again only if the kept copy can't be used at the
-   switch; otherwise it uploads the commit again. "What can go wrong" shows the upload case, nothing served now, and release numbers
-   Podster couldn't read ("an earlier release"). Only the owner and admins are answered the approvals list, so members see no card.
-   While Ship is off the card offers Decline only (ruling 40). Elena's own "Put release N back?" still goes at once. */
+   A person asks to go back to an earlier release, and the rollback waits for approval. A rollback is a person's alone (crates/policy
+   may_ask_for_release, RELEASE-BRANCHES.md 3.2), so here Dana Kim, a human admin who may deploy, asks. Elena or a human admin approves or
+   declines: a card on Ship (Release to customers) and on Today, "Going back to release N", marked "Rollback waiting for your approval".
+   The approval dialog says exactly what approving does, in the web's words (rollbackApprovalWords). Only the release just before the live
+   one has a kept copy (decision 203, release_rollback::switch_target): going back to it serves the kept copy and uploads nothing, while
+   every database it had is still connected (services_switch true); going back further, or with a database gone, uploads the commit again.
+   "What can go wrong" shows the upload case, nothing served now, and release numbers Podster couldn't read ("an earlier release"). Only
+   the owner and admins are answered the approvals list, so members see no card. While Ship is off the card offers Decline only (ruling 40).
+   Elena's own "Put release N back?" still goes at once. */
 const RBA_COMMIT = { 1: '2b7d4f9a1c3e5b8d0f2a4c6e8b1d3f5a7c9e0b2d', 2: '8c1f3a5e7b9d2c4f6a8e0b1d3c5f7a9e2b4d6c8f', 3: COMMIT_OF[15] };
 const RBA_APP = 'A released app can run its own code on Podster\'s servers, and can keep data in a store that anyone who opens the app can write to.';
 const RBA_ROOM = 'Customer order tracker';
 const rbaCommit = () => (RBA_COMMIT[S.rbAppr.to] || 'c0ffee12ab34cd56ef7890ab12cd34ef56ab7890').slice(0, 12);
+const rbaBy = () => S.as === 'dana' ? 'You' : 'Dana Kim';
 // The names the web reads from one page of the room's releases: the release it goes back to and the one served now.
 function rbaNames() {
   if (S.trouble.rbaNoNames) return { to: null, live: null, nothingLive: false };
   return S.trouble.rbaNothingLive ? { to: S.rbAppr.to, live: null, nothingLive: true } : { to: S.rbAppr.to, live: S.ship.live, nothingLive: false };
 }
-// services_switch: the room's rows allow switching back to the kept copy only while every database that release had is still connected.
-function rbaSwitches() { const had = S.svc.rel[S.rbAppr.to] || []; const now = svcConnected(); return !S.trouble.rbaUpload && had.every((b) => now.indexOf(b) >= 0); }
+// services_switch: only the release just before the live one has a kept copy, and the switch holds only while every database it had is still connected.
+function rbaSwitches() {
+  const to = S.rbAppr.to; const had = S.svc.rel[to] || []; const now = svcConnected();
+  return !S.trouble.rbaUpload && to === S.ship.live - 1 && had.every((b) => now.indexOf(b) >= 0);
+}
 // The web's rollbackApprovalWords, word for word, with the commit set as code.
 function rbaWords() {
   const n = rbaNames(); const c = '<span class="mono">' + rbaCommit() + '</span>';
@@ -5638,40 +5644,49 @@ function rbaWords() {
     : ['Podster uploads commit ' + c + ' again from ' + RBA_ROOM + '\'s repository and serves it as ' + RBA_ROOM + '\'s app, once it has checked again that release is allowed.', stops];
   return ['This is a rollback to ' + (n.to !== null ? 'release ' + n.to : 'an earlier release') + ', commit ' + c + '.'].concat(serves).join(' ');
 }
+// The web's servicesChangeWords for a rollback: against what the live release is bound to, what going back binds (a switch: what that
+// release had) or what an upload binds (today's databases). Binding names only. The demo's app carries code.
+function rbaDbWords() {
+  const sw = rbaSwitches(); const was = S.svc.rel[S.ship.live] || []; const to = sw ? (S.svc.rel[S.rbAppr.to] || []) : svcConnected();
+  const add = to.filter((b) => was.indexOf(b) < 0); const drop = was.filter((b) => to.indexOf(b) < 0);
+  if (!add.length && !drop.length) return '';
+  const parts = []; if (add.length) parts.push('connects ' + add.join(' and ')); if (drop.length) parts.push('disconnects ' + drop.join(' and '));
+  return sw ? 'Databases: going back ' + parts.join('; ') + ', to bind what that release had. If Podster has to upload it again, it binds today\'s databases instead.'
+    : 'Databases: this release ' + parts.join('; ') + ', if it carries code; a static site gets none.';
+}
 const rbaHeadline = () => { const n = rbaNames(); return n.to !== null ? 'Going back to release ' + n.to : 'Going back to commit ' + rbaCommit(); };
 const rbaLower = (s) => s.charAt(0).toLowerCase() + s.slice(1);
-// The card, on Ship and on Today. declineOnly: Ship is off.
+// The card, on Ship and on Today: plain Approve and Decline, named in full for screen readers, as the web's. declineOnly: Ship is off.
 function rbaCard(declineOnly) {
   const what = 'going back to commit ' + rbaCommit();
-  return '<div class="decision small" aria-label="Rollback waiting for your approval"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Rollback waiting for your approval</span><h3>' + rbaHeadline() + '</h3><p class="muted">' + RBA_ROOM + ' \u00b7 Asked for by Coding Agent just now</p>' +
-    (declineOnly ? '<p class="faint" style="font-size:13px">Ship is off, so it can be declined but not approved.</p>' : '') + '</div><div class="acts">' +
-    '<button class="btn' + (declineOnly ? ' primary' : '') + '" data-act="rba-ask" data-v="decline">Decline ' + what + '</button>' + (declineOnly ? '' : '<button class="btn need" data-act="rba-ask" data-v="approve">Approve ' + what + '</button>') + '</div></div>';
+  return '<div class="decision small" aria-label="Rollback waiting for your approval"><div class="what"><span class="kind"><span class="dot" style="background:var(--need)"></span>Rollback waiting for your approval</span><h3>' + rbaHeadline() + '</h3><p class="muted">' + RBA_ROOM + ' \u00b7 Asked for by ' + rbaBy() + ' just now</p>' +
+    (rbaDbWords() ? '<p class="muted">' + rbaDbWords() + '</p>' : '') + '</div><div class="acts">' +
+    '<button class="btn" aria-label="Decline ' + what + '" data-act="rba-ask" data-v="decline">Decline</button>' + (declineOnly ? '' : '<button class="btn need" aria-label="Approve ' + what + '" data-act="rba-ask" data-v="approve">Approve</button>') + '</div></div>';
 }
 function rbaModal() {
   const ok = S.rbaAsk === 'approve'; const title = (ok ? 'Approve ' : 'Decline ') + rbaLower(rbaHeadline()) + '?';
-  const body = ok ? '<p class="muted" style="margin:0">' + rbaWords() + ' ' + RBA_APP + '</p>' + (svcRollbackText(S.rbAppr.to) ? '<p class="muted" style="margin:0">' + svcRollbackText(S.rbAppr.to) + '</p>' : '')
+  const body = ok ? '<p class="muted" style="margin:0">' + rbaWords() + ' ' + RBA_APP + '</p>' + (rbaDbWords() ? '<p class="muted" style="margin:0">' + rbaDbWords() + '</p>' : '')
     : '<p class="muted" style="margin:0">Nothing is uploaded, and the app goes on serving whatever it served. Someone can ask for a new release later.</p>';
   return '<div class="scrim" data-act="close"></div><div class="modal" role="alertdialog" aria-label="' + title + '"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">' + title + '</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div>' + body +
-    '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn ghost" data-act="close">Cancel</button><button class="btn' + (ok ? ' need' : ' primary') + '" data-act="rba-go" data-v="' + S.rbaAsk + '">' + (ok ? 'Approve' : 'Decline') + '</button></div></div>';
+    '<div style="display:flex;gap:8px;justify-content:flex-end;flex-wrap:wrap"><button class="btn ghost" data-act="close">Cancel</button><button class="btn' + (ok ? ' need' : '') + '" data-act="rba-go" data-v="' + S.rbaAsk + '">' + (ok ? 'Approve' : 'Decline') + '</button></div></div>';
 }
-// The release the demo's Coding Agent asks for: the newest earlier one whose databases are all still connected, so the kept copy
-// shows first (release 2 had SESSIONS, which is disconnected); else the one before the live release. "What can go wrong" shows the upload.
-function rbaTarget() {
-  const now = svcConnected();
-  for (let n = S.ship.live - 1; n > 0; n--) if ((S.svc.rel[n] || []).every((b) => now.indexOf(b) >= 0)) return n;
-  return S.ship.live - 1;
+// The web's Ship-off notice line for releases waiting (ship-off.tsx), shown while this rollback waits.
+function rbaOffLine() {
+  if (!S.rbAppr || member()) return '';
+  const n = 1 + (S.prev.pub ? 1 : 0);
+  return '<span class="muted">' + (n === 1 ? 'A release waits for approval.' : n + ' releases wait for approval.') + ' It isn\'t cancelled, but it can\'t be approved while Ship is off. It can still be declined.</span>';
 }
-// Ship › Releases: the waiting card for the owner and admins, or the demo trigger.
+// Ship › Releases: the waiting card for the owner and admins, or the demo trigger: Dana asks to go back to the release before the live one.
 function rbaBlock() {
   if (member()) return '';
   if (S.rbAppr) return rbaCard(false);
-  return S.ship.live > 1 ? '<button class="demo-note" data-act="rba-demo" style="align-self:flex-start">Demo \u00b7 Coding Agent asks to go back to release ' + rbaTarget() + '</button>' : '';
+  return S.ship.live > 1 ? '<button class="demo-note" data-act="rba-demo" style="align-self:flex-start">Demo \u00b7 Dana Kim asks to go back to release ' + (S.ship.live - 1) + '</button>' : '';
 }
 register({
   state: { rbAppr: null, rbaAsk: null },
   acts: {
     'rba-*': (a, el) => {
-      if (a === 'rba-demo') { S.rbAppr = { to: rbaTarget() }; toast('Coding Agent asked to go back to release ' + S.rbAppr.to + '. It waits for your approval.'); return; }
+      if (a === 'rba-demo') { S.rbAppr = { to: S.ship.live - 1, by: 'dana' }; toast('Dana Kim asked to go back to release ' + S.rbAppr.to + '. It waits for approval.'); return; }
       if (a === 'rba-ask') { S.rbaAsk = el.dataset.v; S.modal = 'rba'; return; }
       if (a === 'rba-go') {
         S.modal = null; S.rbaAsk = null;

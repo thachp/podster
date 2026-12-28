@@ -321,7 +321,7 @@ export function reportBody(draft: ReportDraft, version: number, versions: KnownV
  * goes to the task's requester, reviewer and assignee inboxes, never the reporter's. Each is named by `nameFor`, from names
  * the page already has, or by their role on the task when it has none. Display only: the API decides who gets the event.
  */
-export function toldLine(parties: { requester: string; reviewer: string; assignee: string | null }, reporter: string, nameFor: (id: string) => string | null): string {
+export function toldLine(parties: { requester: string; reviewer: string; assignee: string | null }, reporter: string, nameFor: (id: string) => string | null, inRoom: (id: string) => boolean = () => true): string {
   const roles: [string, string | null][] = [
     ["requester", parties.requester],
     ["reviewer", parties.reviewer],
@@ -330,7 +330,8 @@ export function toldLine(parties: { requester: string; reviewer: string; assigne
   const seen = new Set<string>();
   const told: string[] = [];
   for (const [role, id] of roles) {
-    if (!id || id === reporter || seen.has(id)) continue;
+    // The API leaves out a party who is no longer a participant, so the page doesn't name them either.
+    if (!id || id === reporter || seen.has(id) || !inRoom(id)) continue;
     seen.add(id);
     const name = nameFor(id);
     // A role word that opens the sentence is capitalized; a name someone chose is never changed.
@@ -344,10 +345,11 @@ export function toldLine(parties: { requester: string; reviewer: string; assigne
 /**
  * The requester's `test_report` notification (TESTING.md section 9.4 as revised 2026-12-12; the demo's `tstFile`): their
  * delivery of `test_report.submitted` is also a personal notification, unless they filed the report. Nobody else gets one.
- * Empty when the reporter is the requester.
+ * Empty when the reporter is the requester, when the requester is an agent, or when they're no longer in the room.
  */
-export function notifiedLine(requester: string, reporter: string, taskLabel: string, nameFor: (id: string) => string | null): string {
-  if (!requester || requester === reporter) return "";
+export function notifiedLine(requester: string, reporter: string, taskLabel: string, nameFor: (id: string) => string | null, inRoom: (id: string) => boolean = () => true): string {
+  // Only a person gets one: the API's `notice_of` gives an agent requester none. Nor does one who has left the room.
+  if (!requester || requester === reporter || requester.startsWith("agt_") || !inRoom(requester)) return "";
   const name = nameFor(requester);
   return name ? `${name}, who asked for ${taskLabel}, gets a notification.` : `Whoever asked for ${taskLabel} gets a notification.`;
 }

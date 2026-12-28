@@ -205,5 +205,14 @@ describe("toldLine, notifiedLine and filedLine (TESTING.md 9.4 as revised 2026-1
     expect(notifiedLine("per_owner", "per_member", "ORD-1", named)).toBe("Elena, who asked for ORD-1, gets a notification.");
     expect(notifiedLine("per_owner", "per_member", "ORD-1", () => null)).toBe("Whoever asked for ORD-1 gets a notification.");
     expect(notifiedLine("per_owner", "per_owner", "ORD-1", named)).toBe("");
+    // Only people get one; an agent requester's delivery is no notification (the API's notice_of).
+    expect(notifiedLine("agt_coder", "per_member", "ORD-1", named)).toBe("");
+    // Nor does a requester who has left the room.
+    expect(notifiedLine("per_owner", "per_member", "ORD-1", named, () => false)).toBe("");
+  });
+
+  it("names no party who is no longer in the room", () => {
+    expect(toldLine(parties, "per_member", named, (id) => id !== "per_rev")).toBe("Elena and Coding Agent are told in their inboxes.");
+    expect(toldLine(parties, "per_member", named, () => false)).toBe("Nobody else is told in an inbox.");
   });
 });

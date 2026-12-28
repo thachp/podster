@@ -299,9 +299,15 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       setOpen(filed.id);
       // Names only from what the page already has; anyone it has no name for is called by their role on the task.
       const nameFor = (id: string) => (Object.hasOwn(names, id) ? textNameOf(id, me, names) : null);
-      const told = toldLine(task, me, nameFor);
-      if (filed.target) say(filedLine(filed.target, keyOf(task), told, left, notifiedLine(task.requester, me, keyOf(task), nameFor)));
-    } else if (result && !result.ok && result.code === "version_unknown") {
+      // Participants as the page's room read lists them: the owner and its members. Someone who left isn't told.
+      const inRoom = (id: string) => id === room.owner || (room.members ?? []).some((m) => m.principal_id === id);
+      const told = toldLine(task, me, nameFor, inRoom);
+      if (filed.target) say(filedLine(filed.target, keyOf(task), told, left, notifiedLine(task.requester, me, keyOf(task), nameFor, inRoom)));
+      return;
+    }
+    // A definite refusal released the key, so that body is never answered later: forget its count.
+    if (!sender.held("report")) leftOut.current.clear();
+    if (result && !result.ok && result.code === "version_unknown") {
       rereadVersions();
     } else if (form && result && (result.code === "file_not_available" || result.code === "file_not_found")) {
       // Say what each file is now, so the one to remove shows which it is.

@@ -528,6 +528,22 @@ describe("what the page says once a report is filed (the demo's tstFile toast)",
     expect(filedLine()).not.toHaveTextContent("notification");
   });
 
+  it("names a guest tester the task's parties by role, unfiltered, since a guest's room read lists only themselves", async () => {
+    state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new", reporter_id: "per_guest" } }));
+    const guestRoom = { ...room, members: [{ principal_id: "per_guest", kind: "person", org_id: "org_a", role: "guest" }], access: { tasks: "own" } };
+    await show({ me: "per_guest", names: { per_guest: "Rosa" }, over: { room: guestRoom } });
+    await file();
+    expect(filedLine()).toHaveTextContent("Report filed on Commit a1a1a1a. The requester and the assignee are told in their inboxes. Whoever asked for tsk_1 gets a notification. Nothing about tsk_1 moved.");
+  });
+
+  it("doesn't name an owner who left the organization, as the API's participant check doesn't", async () => {
+    state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
+    await show({ names: { per_owner: "Elena", agt_coder: "Coding Agent" }, over: { room: { ...withCoder.room, owner_left_at: 1_700_000_000_000 } } });
+    await file();
+    expect(filedLine()).toHaveTextContent("Report filed on Commit a1a1a1a. Coding Agent is told in their inbox. Nothing about tsk_1 moved.");
+    expect(filedLine()).not.toHaveTextContent("notification");
+  });
+
   it("names nobody who has left the room, as told or notified", async () => {
     state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
     // The requester left: the room's owner is someone else now, and the assignee agent isn't a member any more.

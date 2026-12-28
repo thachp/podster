@@ -165,6 +165,12 @@ function TryAgain({ sender, intent, onAnswer }: { sender: Sender; intent: string
   );
 }
 
+/**
+ * Whether the room read lists the whole room to this viewer: crates/policy's `sees_whole_room`, a role whose effective task
+ * scope sees every task, as the read's own `access` says. Otherwise it lists only the viewer. Display only.
+ */
+const seesWholeRoom = (room: Room) => Boolean(room.access?.tasks) && !["own", "own_create"].includes(room.access?.tasks ?? "");
+
 /** Whether the viewer reports on any task they read: the owner, admins, and members who see the whole room. Display only. */
 const reportsBroadly = (room: Room, role: string | undefined) => role === "owner" || role === "admin" || (role === "member" && ["all", "all_create", "coordinate"].includes(room.access?.tasks ?? ""));
 
@@ -299,8 +305,10 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       setOpen(filed.id);
       // Names only from what the page already has; anyone it has no name for is called by their role on the task.
       const nameFor = (id: string) => (Object.hasOwn(names, id) ? textNameOf(id, me, names) : null);
-      // Participants as the page's room read lists them: the owner and its members. Someone who left isn't told.
-      const inRoom = (id: string) => id === room.owner || (room.members ?? []).some((m) => m.principal_id === id);
+      // Someone who left isn't told, as the API's `participant` says. Only a viewer who sees the whole room has a room read
+      // listing everyone (a guest's lists only themselves, and a public participant's names no owner), so only then is it
+      // checked; anyone else's line names the task's parties as they are.
+      const inRoom = seesWholeRoom(room) ? (id: string) => (id === room.owner ? !room.owner_left_at : (room.members ?? []).some((m) => m.principal_id === id)) : undefined;
       const told = toldLine(task, me, nameFor, inRoom);
       if (filed.target) say(filedLine(filed.target, keyOf(task), told, left, notifiedLine(task.requester, me, keyOf(task), nameFor, inRoom)));
       return;

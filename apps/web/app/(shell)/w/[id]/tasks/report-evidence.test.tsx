@@ -217,6 +217,22 @@ describe("a test report's evidence files (testing slice T5)", () => {
     expect(screen.getByText(/^Report filed on /)).toHaveTextContent("A file that won't be filed was left out.");
   });
 
+  it("forgets the left-out count after a definite refusal, so the next report's line counts its own files", async () => {
+    state.reads["/api/v1/workspaces/ws_1/files/obj_1"] = { ok: true, data: file({ id: "obj_1", name: "bad.zip", state: "blocked" }) };
+    state.answers.push(async () => ({ ok: false, status: 409, code: "version_conflict" }));
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "bad.zip"));
+    await submit(form);
+    expect(screen.queryByText(/^Report filed on /)).toBeNull();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Remove bad.zip" }));
+    });
+    state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
+    await submit(form);
+    expect(screen.getByText(/^Report filed on /)).not.toHaveTextContent("left out");
+  });
+
   it("lets the uploader remove a file before filing, through removeFile", async () => {
     await show();
     const form = openForm();

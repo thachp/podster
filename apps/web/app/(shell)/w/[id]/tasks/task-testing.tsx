@@ -20,6 +20,7 @@ import {
   filedLine,
   filesWithReport,
   followUpTemplate,
+  notifiedLine,
   isLink,
   MAX_LINKED,
   MAX_LINKS,
@@ -297,8 +298,9 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       setForm(null);
       setOpen(filed.id);
       // Names only from what the page already has; anyone it has no name for is called by their role on the task.
-      const told = toldLine(task, me, (id) => (Object.hasOwn(names, id) ? textNameOf(id, me, names) : null));
-      if (filed.target) say(filedLine(filed.target, keyOf(task), told, left));
+      const nameFor = (id: string) => (Object.hasOwn(names, id) ? textNameOf(id, me, names) : null);
+      const told = toldLine(task, me, nameFor);
+      if (filed.target) say(filedLine(filed.target, keyOf(task), told, left, notifiedLine(task.requester, me, keyOf(task), nameFor)));
     } else if (result && !result.ok && result.code === "version_unknown") {
       rereadVersions();
     } else if (form && result && (result.code === "file_not_available" || result.code === "file_not_found")) {

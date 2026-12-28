@@ -470,15 +470,15 @@ describe("sending a Testing command again (decision 11, rejected: never a second
 });
 
 describe("what the page says once a report is filed (the demo's tstFile toast)", () => {
-  it("says the version, who is told in their inbox, never the reporter, and that the task didn't move", async () => {
+  it("says the version, who is told in their inbox, never the reporter, that the requester gets a notification, and that the task didn't move", async () => {
     state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
     await show({ names: { per_member: "Marco", per_owner: "Elena", agt_coder: "Coding Agent" } });
     const form = fillReport();
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
     });
-    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("Report filed on Commit a1a1a1a. Elena and Coding Agent are told in their inboxes. Nothing about tsk_1 moved.");
-    expect(screen.getByText(/^Report filed on /)).not.toHaveTextContent(/notification|Marco/);
+    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("Report filed on Commit a1a1a1a. Elena and Coding Agent are told in their inboxes. Elena, who asked for tsk_1, gets a notification. Nothing about tsk_1 moved.");
+    expect(screen.getByText(/^Report filed on /)).not.toHaveTextContent("Marco");
   });
 
   it("calls anyone the page has no name for by their role, and leaves out the reporter even when they're the assignee", async () => {
@@ -488,7 +488,7 @@ describe("what the page says once a report is filed (the demo's tstFile toast)",
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
     });
-    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("Report filed on Commit a1a1a1a. The requester is told in their inbox. Nothing about tsk_1 moved.");
+    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("Report filed on Commit a1a1a1a. The requester is told in their inbox. Whoever asked for tsk_1 gets a notification. Nothing about tsk_1 moved.");
   });
 
   it("says the same after Try again files it", async () => {
@@ -502,7 +502,7 @@ describe("what the page says once a report is filed (the demo's tstFile toast)",
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
-    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("The requester and the assignee are told in their inboxes. Nothing about tsk_1 moved.");
+    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("The requester and the assignee are told in their inboxes. Whoever asked for tsk_1 gets a notification. Nothing about tsk_1 moved.");
   });
 });
 

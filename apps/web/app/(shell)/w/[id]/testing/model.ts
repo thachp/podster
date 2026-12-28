@@ -317,10 +317,9 @@ export function reportBody(draft: ReportDraft, version: number, versions: KnownV
 }
 
 /**
- * Who a new report reaches (TESTING.md section 9.4; the demo's `tstToldLine`): `test_report.submitted` goes to the task's
- * requester, reviewer and assignee inboxes, never the reporter's. Each is named by `nameFor`, from names the page already
- * has, or by their role on the task when it has none. Always worded as an inbox, never a notification (architect ruling for
- * slice T6). Display only: the API decides who gets the event.
+ * Who a new report reaches (TESTING.md section 9.4 as revised 2026-12-12; the demo's `tstToldLine`): `test_report.submitted`
+ * goes to the task's requester, reviewer and assignee inboxes, never the reporter's. Each is named by `nameFor`, from names
+ * the page already has, or by their role on the task when it has none. Display only: the API decides who gets the event.
  */
 export function toldLine(parties: { requester: string; reviewer: string; assignee: string | null }, reporter: string, nameFor: (id: string) => string | null): string {
   const roles: [string, string | null][] = [
@@ -343,12 +342,24 @@ export function toldLine(parties: { requester: string; reviewer: string; assigne
 }
 
 /**
- * What the page says once a report is filed (the demo's `tstFile` toast): the version it names, who is told, that the task
- * didn't move, and how many attached files weren't filed because they never could be (blocked, failed or removed).
+ * The requester's `test_report` notification (TESTING.md section 9.4 as revised 2026-12-12; the demo's `tstFile`): their
+ * delivery of `test_report.submitted` is also a personal notification, unless they filed the report. Nobody else gets one.
+ * Empty when the reporter is the requester.
  */
-export function filedLine(target: ReportTarget, taskLabel: string, told: string, left: number): string {
+export function notifiedLine(requester: string, reporter: string, taskLabel: string, nameFor: (id: string) => string | null): string {
+  if (!requester || requester === reporter) return "";
+  const name = nameFor(requester);
+  return name ? `${name}, who asked for ${taskLabel}, gets a notification.` : `Whoever asked for ${taskLabel} gets a notification.`;
+}
+
+/**
+ * What the page says once a report is filed (the demo's `tstFile` toast): the version it names, who is told in their inbox,
+ * whether the requester gets a notification, that the task didn't move, and how many attached files weren't filed because
+ * they never could be (blocked, failed or removed).
+ */
+export function filedLine(target: ReportTarget, taskLabel: string, told: string, left: number, notified = ""): string {
   const out = left === 0 ? "" : left === 1 ? " A file that won't be filed was left out." : ` ${left} files that won't be filed were left out.`;
-  return `Report filed on ${targetLabel(target)}. ${told} Nothing about ${taskLabel} moved.${out}`;
+  return `Report filed on ${targetLabel(target)}. ${told}${notified ? ` ${notified}` : ""} Nothing about ${taskLabel} moved.${out}`;
 }
 
 /** The follow-up the demo offers from a failing report: a title and a template the person keeps or changes. Nothing is sent from the report itself. */

@@ -1760,11 +1760,17 @@ function previewCard() {
 }
 // Release is offered only when there is new approved work in a public room and the preview is ready and current (or previews are off).
 // Going back to an earlier release: Elena's own "Put release N back?", "Release N again", or a rollback she approved (Rollback approval).
+// The one earlier script a room keeps (decision 203; release_rollback::script_at_start and switch_target): the release that was
+// live before the live one. kept is set whenever the live release changes; before any change, that's release live - 1, or after
+// a rollback set by hand, the release it went back from.
+const keptRel = () => { const sh = S.ship; return sh.kept != null ? sh.kept : sh.rolledFrom != null ? sh.rolledFrom : sh.live - 1; };
+// Going back to release r switches to the kept copy only if r is the kept release and every database it had is still connected.
+const rbSwitchesTo = (r) => { const had = S.svc.rel[r] || []; const now = svcConnected(); return r === keptRel() && had.every((b) => now.indexOf(b) >= 0); };
 function rollBack(target, redo) {
   S.ship.refused = null;
   const sh = S.ship; const from = sh.live;
   sh.rbAsk = null; sh.rbTarget = target; sh.phase = 'rolling'; sh.step = 0; render();
-  const tick = setInterval(() => { sh.step += 1; if (sh.step >= 2) { clearInterval(tick); sh.phase = null; sh.live = target; sh.liveDay = 'now'; sh.rolledFrom = redo ? null : from; toast(redo ? 'Release ' + target + ' is live again.' : 'Customers are back on release ' + target + '.'); } render(); }, 900);
+  const tick = setInterval(() => { sh.step += 1; if (sh.step >= 2) { clearInterval(tick); sh.phase = null; sh.kept = from; sh.live = target; sh.liveDay = 'now'; sh.rolledFrom = redo ? null : from; toast(redo ? 'Release ' + target + ' is live again.' : 'Customers are back on release ' + target + '.'); } render(); }, 900);
 }
 function canRelease() {
   if (S.ship.refused) return false;
@@ -1900,7 +1906,7 @@ function ship() {
   const stepNames = ['Build', 'Upload', 'Switch customers over', 'Health check'];
   let block = '';
   if (sh.rbAsk) {
-    block = '<div class="confirm"><b>Put release ' + sh.rbAsk + ' back?</b><span class="muted">Customers see release ' + sh.rbAsk + ' again within a minute. What release ' + sh.live + ' added stays in your code: it\'s only taken off the live site, and you can release it again any time.</span>' + (svcRollbackText(sh.rbAsk) ? '<span class="muted">' + svcRollbackText(sh.rbAsk) + '</span>' : '') + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="rb-go">Go back to release ' + sh.rbAsk + '</button><button class="btn ghost" data-act="rb-cancel">Cancel</button></div></div>';
+    block = '<div class="confirm"><b>Put release ' + sh.rbAsk + ' back?</b><span class="muted">' + (rbSwitchesTo(sh.rbAsk) ? 'Customers see release ' + sh.rbAsk + ' again within a minute.' : 'Customers see release ' + sh.rbAsk + ' again once Podster has uploaded it and it has passed its health check.') + ' What release ' + sh.live + ' added stays in your code: it\'s only taken off the live site, and you can release it again any time.</span>' + (svcRollbackText(sh.rbAsk) ? '<span class="muted">' + svcRollbackText(sh.rbAsk) + '</span>' : '') + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="rb-go">Go back to release ' + sh.rbAsk + '</button><button class="btn ghost" data-act="rb-cancel">Cancel</button></div></div>';
   } else if (sh.phase === 'rolling') {
     block = '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + ['Switch customers back', 'Health check'].map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div></div>';
   } else if (sh.rolledFrom && !sh.phase) {
@@ -4712,15 +4718,15 @@ function svcReleaseText() {
   const p = []; if (add.length) p.push('connects ' + add.join(' and ')); if (drop.length) p.push('disconnects ' + drop.join(' and '));
   return 'Databases: this release ' + p.join('; ') + '.';
 }
-// A room keeps only one earlier script, the release just before the live one (decision 203, release_rollback::switch_target),
-// the same rule as the Rollback approval's rbaSwitches(). Going back to it switches to the kept copy only while every database
+// A room keeps only one earlier script, the release live before the live one (keptRel(); decision 203,
+// release_rollback::switch_target), the same rule as the Rollback approval's rbaSwitches(). Going back to it switches to the kept copy only while every database
 // it was bound to is still connected (the switch holds). Going back further is a new release of that commit, in the web's words
 // for a go-back ("a new release of commit X, which customers had before"): Podster uploads it again under today's databases.
 function svcRollbackText(r) {
   const had = S.svc.rel[r] || []; const now = svcConnected(); const today = now.length ? now.join(', ') : 'none';
-  if (r !== S.ship.live - 1) {
+  if (r !== keptRel()) {
     const c = RBA_COMMIT[r] ? 'commit <span class="mono">' + RBA_COMMIT[r].slice(0, 12) + '</span>' : 'that release\'s commit';
-    return 'Only release ' + (S.ship.live - 1) + ', the one just before the live one, has a kept copy. Going back to release ' + r + ' is a new release of ' + c + ', which customers had before: Podster uploads it again and binds today\'s databases: ' + today + '.';
+    return 'Only release ' + keptRel() + ', the one live before release ' + S.ship.live + ', has a kept copy. Going back to release ' + r + ' is a new release of ' + c + ', which customers had before: Podster uploads it again and binds today\'s databases: ' + today + '.';
   }
   const lost = had.filter((b) => now.indexOf(b) < 0);
   if (lost.length) return 'Databases: ' + lost.join(' and ') + (lost.length === 1 ? ' is' : ' are') + ' no longer connected, so going back uploads that release again and binds today\'s databases: ' + today + '.';
@@ -5618,8 +5624,8 @@ register({
    A person asks to go back to an earlier release, and the rollback waits for approval. A rollback is a person's alone (crates/policy
    may_ask_for_release, RELEASE-BRANCHES.md 3.2), so here Dana Kim, a human admin who may deploy, asks. Elena or a human admin approves or
    declines: a card on Ship (Release to customers) and on Today, "Going back to release N", marked "Rollback waiting for your approval".
-   The approval dialog says exactly what approving does, in the web's words (rollbackApprovalWords). Only the release just before the live
-   one has a kept copy (decision 203, release_rollback::switch_target): going back to it serves the kept copy and uploads nothing, while
+   The approval dialog says exactly what approving does, in the web's words (rollbackApprovalWords). Only the release live before the live
+   one (keptRel()) has a kept copy (decision 203, release_rollback::switch_target): going back to it serves the kept copy and uploads nothing, while
    every database it had is still connected (services_switch true); going back further, or with a database gone, uploads the commit again.
    "What can go wrong" shows the upload case, nothing served now, and release numbers Podster couldn't read ("an earlier release"). Only
    the owner and admins are answered the approvals list, so members see no card. While Ship is off the card offers Decline only (ruling 40).
@@ -5634,11 +5640,8 @@ function rbaNames() {
   if (S.trouble.rbaNoNames) return { to: null, live: null, nothingLive: false };
   return S.trouble.rbaNothingLive ? { to: S.rbAppr.to, live: null, nothingLive: true } : { to: S.rbAppr.to, live: S.ship.live, nothingLive: false };
 }
-// services_switch: only the release just before the live one has a kept copy, and the switch holds only while every database it had is still connected.
-function rbaSwitches() {
-  const to = S.rbAppr.to; const had = S.svc.rel[to] || []; const now = svcConnected();
-  return !S.trouble.rbaUpload && to === S.ship.live - 1 && had.every((b) => now.indexOf(b) >= 0);
-}
+// services_switch: only the kept release (keptRel(): the one live before the live one) has a kept copy, and the switch holds only while every database it had is still connected.
+function rbaSwitches() { return !S.trouble.rbaUpload && rbSwitchesTo(S.rbAppr.to); }
 // The web's rollbackApprovalWords, word for word, with the commit set as code.
 function rbaWords() {
   const n = rbaNames(); const c = '<span class="mono">' + rbaCommit() + '</span>';
@@ -6645,7 +6648,7 @@ document.addEventListener('click', (e) => {
     case 'pub-approve': {
       const b = S.prev.pub.build; S.prev.pub = null; S.modal = null;
       S.tasks.forEach((t) => { if (t.ship === 'ready') t.ship = 'live'; });
-      S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.ship.liveDay = 'now'; S.ship.rolledFrom = null; S.svc.rel[S.ship.live] = svcConnected();
+      S.ship.kept = S.ship.live; S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.ship.liveDay = 'now'; S.ship.rolledFrom = null; S.svc.rel[S.ship.live] = svcConnected();
       toast('Approved. Podster checked the build matches ' + shortBld(b) + ' and put it live as release ' + S.ship.live + '.'); break;
     }
     case 'release-ask': S.ship.confirm = canRelease(); break;
@@ -6679,7 +6682,7 @@ document.addEventListener('click', (e) => {
     case 'release-cancel': S.ship.confirm = false; break;
     case 'release-go': {
       S.ship.confirm = false; S.ship.phase = 'running'; S.ship.step = 0; render();
-      const tick = setInterval(() => { S.ship.step += 1; if (S.trouble.stale && S.ship.step >= 2) { clearInterval(tick); staleRefuse(); render(); return; } if (S.trouble.release && S.ship.step >= 3) { clearInterval(tick); S.ship.phase = 'failed'; toast('Release stopped. Customers weren\'t affected.'); render(); return; } if (S.ship.step >= 4) { clearInterval(tick); S.ship.phase = 'done'; S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.svc.rel[S.ship.live] = svcConnected(); S.ship.rolledFrom = null; S.ship.liveDay = 'now'; const pr = sepBranch() ? S.rb.promo : null; S.tasks.forEach((t) => { if (t.ship === 'ready' && (pr ? t.id <= pr.task : !previewsOn() || inPreview(t))) t.ship = 'live'; }); toast('Release ' + S.ship.live + ' is live.'); setTimeout(() => { S.ship.phase = null; render(); }, 2200); } render(); }, 900);
+      const tick = setInterval(() => { S.ship.step += 1; if (S.trouble.stale && S.ship.step >= 2) { clearInterval(tick); staleRefuse(); render(); return; } if (S.trouble.release && S.ship.step >= 3) { clearInterval(tick); S.ship.phase = 'failed'; toast('Release stopped. Customers weren\'t affected.'); render(); return; } if (S.ship.step >= 4) { clearInterval(tick); S.ship.phase = 'done'; S.ship.kept = S.ship.live; S.ship.live = S.ship.top + 1; S.ship.top = S.ship.live; S.svc.rel[S.ship.live] = svcConnected(); S.ship.rolledFrom = null; S.ship.liveDay = 'now'; const pr = sepBranch() ? S.rb.promo : null; S.tasks.forEach((t) => { if (t.ship === 'ready' && (pr ? t.id <= pr.task : !previewsOn() || inPreview(t))) t.ship = 'live'; }); toast('Release ' + S.ship.live + ' is live.'); setTimeout(() => { S.ship.phase = null; render(); }, 2200); } render(); }, 900);
       return;
     }
     case 'invite-open': S.invite = 'form'; break;

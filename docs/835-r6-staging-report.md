@@ -95,3 +95,37 @@ The first run, above, was API-only, and issue 951's check never saw step 1's "Co
 - RB-06, as before.
 - A merge ending `outcome_unknown`, the `merge_not_confirmed` panel in a browser, and the "Release the newest instead" and "Roll back…" buttons.
 - Screen readers, and keyboard-only use.
+
+## Web check of going back, "Release the newest instead" and the merge_not_confirmed panel (2026-12-28)
+
+The 2026-12-25 check, and issue 951's check (docs/951-staging-check.md), left three controls undriven in a browser. This check drove them, as test people, in headless Chromium started with the allow-listed environment from `e2e/child-env.mjs`. The script is `e2e/ship-rollback-web-staging.mjs`.
+
+- **Date:** 2026-12-28, 16:44 to 16:49 UTC, against `gateway-staging.podster.dev` and `app-staging.podster.dev`, with staging at `26a85a97` and release on, as the brief said. This run didn't read the deployed version itself. Staging wasn't deployed or changed for it.
+- **People and agents:** two test people from staging's test sign-up (2 sign-ups, no 429): an owner, and a room admin with merge and deploy grants. One coding agent, `agt_70238b69…`, made under the owner. Each browser context carried one person's session only.
+- **Room:** `ws_f60755afcba448d5971355cb37d59a03` in the new test organization `org_3224f1536cf2494595c913aec688bd45`. It was made public, with person review on, release on and a separate Release branch, so no release needed a preview.
+- **Uploads:** exactly two, releases 1 and 2. Going back used the kept script and took none. The run fit inside one hour, so the cap of 2 uploads per room per hour didn't slow it.
+- **GitHub:** one throwaway public repository from Podster's provisioning App, `podsterdev/e2e-m6-rbw-202612281645-624d` (ID 1515417049). The agent pushed only `podster/e2e-*` branches to it. **It was left for the owner to delete.**
+- **Clean-up:** grants taken back, release switched off, the room deleted (200, then a read answered 404), the agent disconnected, both people signed out. No secret, session or agent token reached the output.
+- **Result:** **32 passed, 1 failed, 0 not run, 0 not caught.** The failure was the script's own wrong expectation, not a Podster bug (see the notes). The script now checks what the product shows. That changed check hasn't been run.
+
+| Stage | Result | What was seen |
+| --- | --- | --- |
+| `merge_not_confirmed` panel | **PASS, caught on the first try** | The admin's Ship page was open on step 3's card for the Release branch's head, the base merge. The dialog was opened. Then the admin asked for task `tsk_1515154d…`'s merge, and "Ask to release" was clicked at once. Ship never offers a task whose merge it hasn't confirmed, so an unmodified page can't send this request. The browser's own POST was rewritten in flight to name that task and its head. The server answered **409 `merge_not_confirmed`** 0.4 s after the merge request, and a read straight after showed the merge still `requested`. The panel said "Not published" and "Podster hasn't confirmed this merge yet", that nothing was published and customers keep what they have, and to try again in a few minutes. Its only buttons were **Try again** and **Dismiss**. The room had 0 releases before and 0 after. Try again closed the panel and read Ship again, which still offered the base merge. Still nothing was written. |
+| "Release the newest instead" | **PASS** | With the admin's page open on the card for the base merge, the owner promoted the new merge through the API (merged in 13 s, as `59a1ccd2`). The admin then asked from the stale card, unmodified, and the dialog still named the base merge. The server answered **409 `release_candidate_stale`, reason `newer_build`**. The panel read "This isn't the newest build on `release-…` any more", "A task has merged since you chose it. Nothing was published…", with **Release the newest instead** and Dismiss. Nothing was written. The button closed the panel and read Ship again. The card then named the promotion's commit `59a1ccd`, "includes 2 tasks", and still offered the release. Nothing was asked by that. An ask from the refreshed card was accepted, and the page said it waits for approval. Release 1, `rel_c845e9c0…`, was `awaiting_approval`. The owner approved it through the API, and it was served. The marker named it. |
+| Second release | **PASS** | Task `tsk_16fa5c5e…` added `/khmer`. It merged, was promoted (as `9f70156e`), and was asked for and approved through the API. Release 2, `rel_585e90d8…`, was served. The marker named it, `/khmer` answered 200, and release 1 read `replaced`. |
+| Going back, from History | **PASS** | On the admin's Ship, History listed r2 as Live and r1 as "Replaced by a later release · changes kept". "Go back to this" was offered on r1's row only, not on the live one. The dialog named r1's commit. It said this is a new release that needs approval by the owner or an admin, and that what was released since stays in the code. "Ask to go back" answered 200, and the page said it waits for approval. Read back: a new release `rel_68531fd1…` of r1's commit, `awaiting_approval` with `rollback_to` = r1, while the marker still named r2. |
+| Approving the go-back | **PASS** (one check failed on the script's expectation) | The owner approved it from step 3's approval card in the web app, and the approval answered 200. The dialog named the commit, but it had no "Asked for by" row (see the notes). The go-back was served. Read back: within 9.4 s the marker named **release 1 at its own commit again**, which means the kept script and no upload. `/khmer` answered 404, `/` answered 200, and release 2 read `replaced`. |
+| Ship after the go-back | **PASS** | The live banner said "Release 1 is live again" and "put back as release 3". History had three rows: r3 Live, "went back to r1", at r1's commit, and r2 "Replaced by a later release · changes kept". |
+
+### Notes
+
+- **No Podster bug was found.** Every refusal code, reason and outcome matched the spec and the R6 run's API results, and every panel said what `apps/web` and the demo say.
+- **The failed check was the script's mistake.** It expected the go-back's approval dialog to have an "Asked for by" row. Only a dialog for a release made from a preview has that row. A go-back gets the plain-release dialog, and who asked shows on the approval card instead. **A wording question for the architect:** that plain dialog says "Podster uploads exactly commit … from the workroom's repository". A go-back to the kept script uploads nothing, and the dialog doesn't say this is a go-back. Nothing wrong was published either way.
+- **The `merge_not_confirmed` panel is defensive only.** On a deployment with previews on, Ship offers a task's release only once its merge is confirmed. So the check had to rewrite the browser's request. The panel and the server's answer were real, but the request wasn't one a person's unmodified page sends.
+
+### Not covered
+
+- RB-06, as before.
+- The would-discard-live panel's "Roll back…" link. Showing it needs the RB-05 setup and a preview's upload.
+- The live banner's "Something wrong? Go back…" control. The go-back was asked from History.
+- A merge ending `outcome_unknown`. Screen readers, and keyboard-only use. Phone widths and dark mode weren't measured: this run used 1440×900 light only.

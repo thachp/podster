@@ -149,6 +149,26 @@ describe("step 3, decision 266", () => {
     expect(plan({ read: { kind: "read", preview: null }, tasks, live: { commitSha: sha("a"), serving: null } })).toEqual({ kind: "make-preview" });
   });
 
+  it("shows a pending re-release of the live commit as waiting or going live, never nothing new or a second ask", () => {
+    const live = { commitSha: sha("b"), serving: null };
+    const changes = { added: ["SHOP_TZ"], changed: [], removed: [] };
+    const env = appEnvRead({ ok: true, data: { version: 3, variables: [], live: { env_version: 1, static: false, changes } } });
+    const again = (state: string) => [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b"), state, served: false, result_url: null }))];
+    for (const read of [{ kind: "off" as const }, { kind: "read" as const, preview: null }]) {
+      for (const e of [null, env]) {
+        expect(plan({ read, tasks: again("awaiting_approval"), live, env: e })).toMatchObject({ kind: "waiting", task: { id: "b" } });
+        expect(plan({ read, tasks: again("uploading"), live, env: e })).toMatchObject({ kind: "going-live", task: { id: "b" } });
+      }
+    }
+  });
+
+  it("doesn't trust a served newest merge over a merge with no recorded time that's still to release", () => {
+    const untimed = { ...task("c", "c", 300), mergedAt: null };
+    const tasks = [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b") })), untimed];
+    expect(plan({ read: { kind: "read", preview: null }, tasks }).kind).not.toBe("nothing-new");
+    expect(plan({ read: { kind: "off" }, tasks }).kind).not.toBe("nothing-new");
+  });
+
   it("never says nothing new where a check failed or the preview's own task is unread: a newer merge could be missing", () => {
     const liveB = [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b") }))];
     expect(plan({ read: { kind: "read", preview: null }, tasks: liveB, failedChecks: 1 })).toEqual({ kind: "unchecked" });

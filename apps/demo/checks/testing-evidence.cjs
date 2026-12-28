@@ -7,7 +7,7 @@ module.exports = () => {
 // Submit is off while a Remove is out or unknown. Cancel's notes split the same way, with the 7-day sentence. A filed report shows each file's state, with Download only when it's checked.
 // Podster's refusals (upload limit_exceeded; filing limit_exceeded, file_not_available, file_not_found) use the web's words.
 { const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false;
-  const SWITCHES = ['tstStale', 'tstScanBad', 'tstFileGone', 'tstRmGone', 'tstRmKept', 'tstRmRefused', 'tstRmUnknown', 'tstNoAnswer', 'tstEarlier', 'tstFileTaken', 'tstFileOver', 'featureFail'];
+  const SWITCHES = ['tstStale', 'tstScanBad', 'tstFileGone', 'tstRmGone', 'tstRmKept', 'tstRmRefused', 'tstRmNotAllowed', 'tstRmNotFound', 'tstRmRevoked', 'tstRmRateLimited', 'tstRmUnknown', 'tstNoAnswer', 'tstEarlier', 'tstFileTaken', 'tstFileOver', 'featureFail'];
   SWITCHES.forEach((k) => { S.trouble[k] = false; });
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
   const want = (what, h, ...xs) => { for (const x of xs) if (h.indexOf(x) < 0) throw new Error('testing evidence ' + what + ': missing ' + x); };
@@ -122,6 +122,36 @@ module.exports = () => {
   if (!F().files.some((x) => x.id === 0) || F().files[0].rm) throw new Error('testing evidence: a refused Remove dropped or held the file');
   want('remove refused', h, 'That didn\'t work, and nothing changed. Try again. ' + LINE); none('remove refused', h, 'can\'t tell'); submitOn('remove refused');
   S.trouble.tstRmRefused = false; S.trouble.tstRmUnknown = false;
+  // Each refusal code gets the web's line, never the general one; the file stays and Submit isn't held. not_allowed only comes once a report
+  // holds the file and the caller isn't the owner or a human admin, so it's checked as Marco, and Elena (the owner) removes. file_not_found
+  // (a 404) counts as removed, as in the web: the row goes with no line, even with a lost-answer switch on.
+  const RM_CODES = [['tstRmNotAllowed', 'A report holds this file now, so only the workroom\'s owner or an admin can remove it. Nothing was removed.'],
+    ['tstRmRevoked', 'You no longer have access to this workroom.'], ['tstRmRateLimited', 'Too many requests, so nothing changed. Wait 30 seconds and try again.']];
+  const RM_KEYS = ['tstRmRefused', 'tstRmNotAllowed', 'tstRmNotFound', 'tstRmRevoked', 'tstRmRateLimited'];
+  RM_CODES.forEach(([k, text]) => {
+    click({ act: 'trouble-set', k }); S.trouble.tstRmUnknown = true; if (k === 'tstRmNotAllowed') S.as = 'marco';
+    click({ act: 'tst-file-rm', v: '0' }); S.as = 'elena'; h = sheet();
+    if (!F().files.some((x) => x.id === 0) || F().files[0].rm) throw new Error('testing evidence: a refused Remove (' + k + ') dropped or held the file');
+    want('remove refused ' + k, h, text + ' ' + LINE); none('remove refused ' + k, h, 'That didn\'t work', 'can\'t tell', 'Only the workroom\'s owner or an admin can remove files'); submitOn('remove refused ' + k);
+    RM_CODES.forEach(([o, t2]) => { if (o !== k) none('remove refused ' + k, h, t2); });
+    S.trouble.tstRmUnknown = false;
+  });
+  // The owner isn't refused not_allowed (Rust allows her): Remove goes ahead. The file is put back as it was, for the steps below.
+  const putBack = (x) => () => { F().files.unshift(x); __t.render(); };
+  click({ act: 'trouble-set', k: 'tstRmNotAllowed' }); let back = putBack(Object.assign({}, F().files[0]));
+  click({ act: 'tst-file-rm', v: '0' }); if (F().files.some((x) => x.id === 0)) throw new Error('testing evidence: not_allowed refused the owner');
+  none('owner not refused', sheet(), RM_CODES[0][1]); back();
+  // Turning on any of the five turns the other four off.
+  RM_KEYS.forEach((k) => {
+    RM_KEYS.forEach((o) => { S.trouble[o] = true; }); S.trouble[k] = false; click({ act: 'trouble-set', k });
+    if (!S.trouble[k] || RM_KEYS.some((o) => o !== k && S.trouble[o])) throw new Error('testing evidence: turning on ' + k + ' left another refusal switch on');
+  });
+  click({ act: 'trouble-set', k: 'tstRmRateLimited' }); if (RM_KEYS.some((o) => S.trouble[o])) throw new Error('testing evidence: a refusal switch left on');
+  // file_not_found: the row goes with no line, and wins over a lost answer.
+  click({ act: 'trouble-set', k: 'tstRmNotFound' }); S.trouble.tstRmUnknown = true; const nf = F().files[0]; back = putBack(Object.assign({}, nf)); click({ act: 'tst-file-rm', v: String(nf.id) }); h = sheet();
+  if (F().files.includes(nf) || nf.rm) throw new Error('testing evidence: file_not_found kept the row');
+  none('remove file_not_found', h, 'isn\'t there', 'can\'t tell', 'That didn\'t work', 'still there for now'); submitOn('remove file_not_found');
+  S.trouble.tstRmNotFound = false; S.trouble.tstRmUnknown = false; back();
   // In flight: every Remove is off, not just that row's, and so is Submit; a Remove of another file does nothing.
   S.trouble.tstRmGone = true; click({ act: 'tst-file-rm', v: '0' }); h = sheet();
   none('remove in flight', h, 'removing\u2026', 'That didn\'t work');

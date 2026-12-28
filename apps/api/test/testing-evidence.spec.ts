@@ -14,20 +14,20 @@ const BINDINGS = env as any;
 let key: any;
 type Who = { id: string; org: string; kind?: "person" | "agent"; adminOrgs?: string[] };
 
-/** One clock reading signs each token: `iat` and `exp` come from the same `now`. */
-async function assertion(who: Who) {
+/** One clock reading signs each token: `iat` and `exp` come from the same `now`. `extra` adds gateway facts, such as `target_member`. */
+async function assertion(who: Who, extra: object = {}) {
   const now = Math.floor(Date.now() / 1000);
   const claims = who.kind === "agent"
     ? { kind: "agent", org: who.org, gen: 1 }
-    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 } };
+    : { kind: "person", org: who.org, orgs: [who.org], admin_orgs: who.adminOrgs ?? [], org_since: { [who.org]: 1 }, ...extra };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
     .setIssuedAt(now).setExpirationTime(now + 60).setJti(crypto.randomUUID()).sign(key);
 }
 
 let counter = 0;
-async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string) {
-  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+async function api(who: Who, method: string, path: string, body?: unknown, idempotencyKey?: string, extra?: object) {
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who, extra) };
   if (method !== "GET") headers["idempotency-key"] = idempotencyKey ?? `tev-key-${++counter}`;
   const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
   const text = await res.text();
@@ -516,20 +516,20 @@ describe("sending an evidence file's bytes", () => {
   });
 });
 
-describe("unfinished evidence reservations (ruling 2026-12-23, after PR 1354's staging check)", () => {
-  const SIZE = 1_000_000;
-  const used = async (r: Room) => (await api(r.owner, "GET", path(r, "/files"))).body.quota.used as number;
-  const send = async (made: any) => {
-    const res = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
-    const text = await res.text();
-    return [res.status, text ? JSON.parse(text)?.error?.code : undefined];
-  };
-  const reserve = async (r: Room, who: Who, taskId: string, size = SIZE) => {
-    const made = await startUpload(r, who, { report_task_id: taskId }, size);
-    expect(made.status, made.text).toBe(200);
-    return made;
-  };
+const SIZE = 1_000_000;
+const used = async (r: Room) => (await api(r.owner, "GET", path(r, "/files"))).body.quota.used as number;
+const send = async (made: any) => {
+  const res = await SELF.fetch(`https://api.internal${made.body.upload_path}`, { method: "PUT", headers: { authorization: `Bearer ${made.body.token}` }, body: BYTES as any });
+  const text = await res.text();
+  return [res.status, text ? JSON.parse(text)?.error?.code : undefined];
+};
+const reserve = async (r: Room, who: Who, taskId: string, size = SIZE) => {
+  const made = await startUpload(r, who, { report_task_id: taskId }, size);
+  expect(made.status, made.text).toBe(200);
+  return made;
+};
 
+describe("unfinished evidence reservations (ruling 2026-12-23, after PR 1354's staging check)", () => {
   it("end at once when their task is canceled, giving their space back, and a later send is refused", async () => {
     const { r, t } = await ready();
     const before = await used(r);
@@ -563,6 +563,101 @@ describe("unfinished evidence reservations (ruling 2026-12-23, after PR 1354's s
     expect(await send(guests)).toEqual([404, "upload_not_found"]);
     const sent = await send(members);
     expect(sent[0]).toBe(200);
+  });
+});
+
+/** What a recorded role or access change leaves of an uploader's evidence: their stored unfiled file and their unfinished reservation. */
+async function holdings(r: Room, who: Who, taskId: string) {
+  const file = await evidenceFile(r, who, taskId);
+  // The size of what's sent, so a send that's still allowed can finish.
+  const pending = await reserve(r, who, taskId, BYTES.length);
+  return { file, pending };
+}
+/** Their stored file was removed by the system, their reservation ended with its space freed, and a later send is refused. */
+async function dropped(r: Room, held: { file: string; pending: any }) {
+  expect(await fileState(r, held.file)).toEqual(removedBySystem);
+  expect(await all(r.id, "SELECT id FROM stored_object WHERE id = ?", held.pending.body.id)).toEqual([]);
+  expect(await all(r.id, "SELECT asset_id FROM qa_report_file WHERE asset_id = ?", held.pending.body.id)).toEqual([]);
+  expect(await send(held.pending)).toEqual([404, "upload_not_found"]);
+}
+/** Their stored file is still there and their reservation can still be sent. */
+async function kept(r: Room, held: { file: string; pending: any }) {
+  expect((await fileState(r, held.file))[0].state).toBe("ready");
+  expect((await send(held.pending))[0]).toBe(200);
+}
+
+describe("a recorded role or access change ends evidence its uploader may no longer report with (slice T5, PR 1356's gap)", () => {
+  it("removes a person member's unfiled files and ends their reservations when they're made a guest", async () => {
+    const { r, t } = await ready();
+    const before = await used(r);
+    const members = await holdings(r, r.member, t.id);
+    const admins = await holdings(r, r.admin, t.id);
+    expect(await used(r)).toBe(before + 4 * BYTES.length);
+    const changed = await api(r.owner, "POST", path(r, `/members/${r.member.id}/role`), { role: "guest", policy_version: await policyVersion(r) }, undefined,
+      { target_member: { person: r.member.id, orgs: { [r.member.org]: 1 } } });
+    expect(changed.status, changed.text).toBe(200);
+    // Both the removed file's space and the reservation's are back at once.
+    expect(await used(r)).toBe(before + 2 * BYTES.length);
+    await dropped(r, members);
+    // The admin, who still may report, keeps theirs.
+    await kept(r, admins);
+  });
+
+  it("removes an agent's unfiled files and ends its reservations when the access route narrows it off the task", async () => {
+    const { r, t } = await ready();
+    const before = await used(r);
+    const agents_ = await holdings(r, agents.member, t.id);
+    const members = await holdings(r, r.member, t.id);
+    expect(await used(r)).toBe(before + 4 * BYTES.length);
+    // Its own tasks only: it neither holds nor created this one, so it can't read it.
+    const narrowed = await api(r.owner, "PUT", path(r, `/members/${agents.member.id}/access`), { scopes: { tasks: "own" }, policy_version: await policyVersion(r) });
+    expect(narrowed.status, narrowed.text).toBe(200);
+    expect(await used(r)).toBe(before + 2 * BYTES.length);
+    await dropped(r, agents_);
+    await kept(r, members);
+  });
+
+  it("removes an agent's unfiled files and ends its reservations when ending its claim returns it to guest", async () => {
+    const { r, t } = await ready();
+    const opening = await api(r.owner, "POST", path(r, "/roles"), { title: "Tester", responsibilities: "Checks it", capacity: 1, preset: "member", policy_version: await policyVersion(r) });
+    expect(opening.status, opening.text).toBe(200);
+    const roles = path(r, `/roles/${opening.body.id}`);
+    expect((await api(r.owner, "POST", `${roles}/invites`, { principal_id: agents.guest.id, policy_version: await policyVersion(r) })).status).toBe(200);
+    expect((await api(agents.guest, "POST", `${roles}/claim`, {})).status).toBe(200);
+    const guests = await holdings(r, agents.guest, t.id);
+    const members = await holdings(r, r.member, t.id);
+    expect((await api(agents.guest, "POST", `${roles}/release`, {})).status).toBe(200);
+    await dropped(r, guests);
+    await kept(r, members);
+  });
+
+  it("removes a returning agent's leftover unfiled files and ends its reservations when it comes back narrowed", async () => {
+    const { r, t } = await ready();
+    // None of the room's own departures leaves these behind (they're removed as the agent goes), so the agent's place is
+    // ended directly here, leaving its file and reservation, to see that coming back judges them again.
+    const leave = () => inRoom(r.id, (sql) => sql.exec("UPDATE member SET revoked_at = ?, revocation_reason = 'owner_withdrawn' WHERE principal_id = ?", Date.now(), agents.member.id));
+    const comeBack = async (role: string) => {
+      const invited = await api(r.owner, "POST", path(r, "/invitations"), { role, invited_org_id: AGENT_ORG, policy_version: await policyVersion(r) });
+      expect(invited.status, invited.text).toBe(200);
+      const accepted = await api(overseer, "POST", "/v1/invitations/accept", { token: invited.body.token, org_id: AGENT_ORG, agents: [agents.member.id] });
+      expect(accepted.status, accepted.text).toBe(200);
+    };
+    // Back as a member, it may still report, so it keeps what it had.
+    const first = await holdings(r, agents.member, t.id);
+    await leave();
+    await comeBack("member");
+    await kept(r, first);
+    // Back as a guest, it can't read the task any more: everything of its own goes, the two files it kept the first time
+    // too. Its first two (the second sent) leave as much space as the member's two now hold.
+    const before = await used(r);
+    const second = await holdings(r, agents.member, t.id);
+    const members = await holdings(r, r.member, t.id);
+    await leave();
+    await comeBack("guest");
+    expect(await used(r)).toBe(before);
+    await dropped(r, second);
+    for (const file of [first.file, first.pending.body.id]) expect(await fileState(r, file), file).toEqual(removedBySystem);
+    await kept(r, members);
   });
 });
 

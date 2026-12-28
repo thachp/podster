@@ -465,6 +465,26 @@ describe("a test report's evidence files (testing slice T5)", () => {
     expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("one.png");
   });
 
+  it.each([
+    // The uploader may remove an unfiled file, so not_allowed means a report holds it now; the room files' owner-or-admin line would be wrong here.
+    [403, "not_allowed", "A report holds this file now, so only the workroom's owner or an admin can remove it. Nothing was removed."],
+    [403, "access_revoked", "You no longer have access to this workroom."],
+    [429, "rate_limited", "Too many requests, so nothing changed. Wait a minute and try again."],
+    [409, "something_else", "That didn't work, and nothing changed. Try again."],
+  ])("says what a Remove refused with %i %s means for an evidence file", async (status, code, words) => {
+    await show();
+    const form = openForm();
+    await choose(new File(["abc"], "one.png"));
+    state.answers.push(async () => ({ ok: false, status, code }));
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Remove one.png" }));
+    });
+    const alert = within(form).getByRole("alert");
+    expect(alert).toHaveTextContent(`${words} A file no report names clears itself within 7 days of its upload.`);
+    expect(alert).not.toHaveTextContent("can remove files");
+    expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("one.png");
+  });
+
   describe("when Remove's answer is lost, it reads the file again before saying anything", () => {
     const path = "/api/v1/workspaces/ws_1/files/obj_1";
     const lost = async () => {

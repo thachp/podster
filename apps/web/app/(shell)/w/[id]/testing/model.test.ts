@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draftProblem, explainTesting, filedLine, followUpTemplate, notifiedLine, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel, testingRows, toldLine, versionsFromRead } from "./model";
+import { draftProblem, explainEvidenceRemove, explainTesting, filedLine, followUpTemplate, notifiedLine, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel, testingRows, toldLine, versionsFromRead } from "./model";
 import { showOf, statusFor, testingHref } from "./page-model";
 
 const SHA = "a1".repeat(20);
@@ -214,5 +214,14 @@ describe("toldLine, notifiedLine and filedLine (TESTING.md 9.4 as revised 2026-1
   it("names no party who is no longer in the room", () => {
     expect(toldLine(parties, "per_member", named, (id) => id !== "per_rev")).toBe("Elena and Coding Agent are told in their inboxes.");
     expect(toldLine(parties, "per_member", named, () => false)).toBe("Nobody else is told in an inbox.");
+  });
+});
+
+describe("explainEvidenceRemove", () => {
+  it("says a report holds the file for not_allowed, since its uploader may remove it until one does", () => {
+    expect(explainEvidenceRemove("not_allowed")).toBe("A report holds this file now, so only the workroom's owner or an admin can remove it. Nothing was removed.");
+  });
+  it.each(["file_not_found", "access_revoked", "rate_limited", "something_else"])("leaves %s to explainRemove", (code) => {
+    expect(explainEvidenceRemove(code)).toBeNull();
   });
 });

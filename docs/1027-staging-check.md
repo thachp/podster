@@ -81,3 +81,88 @@ All six rooms were deleted (200 `deleted`, then 404 `workspace_not_found`), and 
 - **Dark mode and contrast.** Only the light theme was used. Wide diagrams scrolling inside their panel weren't checked separately; only that the page didn't scroll sideways at 375 px.
 - **Copying to the clipboard.** The Copy source button was found, but the clipboard's content wasn't read.
 - **Screen readers.** Alt text and the description were checked in the DOM only.
+
+## 2026-12-28: the surfaces left out
+
+This run covers most of "Not covered" above. It used [`e2e/mermaid-surfaces-staging.mjs`](../e2e/mermaid-surfaces-staging.mjs), a committed script built on `e2e/lib.mjs`'s `Person`, `Target` and `McpAgent`.
+
+- **Date:** 2026-12-28, between 16:43 and 16:46 UTC (corrected: this was first recorded as 08:43 to 08:46, which was local time, not UTC), against `app-staging.podster.dev` and `gateway-staging.podster.dev`. The deployed version wasn't read: a test person has no route that shows it.
+- **Browser:** full Chromium (Playwright's `chromium` channel, new headless), started with `child-env.mjs`'s allow-listed environment, at 1440×900 and at 375×812. Full Chromium draws diagrams straight away. The headless shell's **Draw diagram** prompt was covered in the first run.
+- **People and agents:** one test person from staging's test sign-up, who owned the room, and one MCP agent A linked by that person. A was the room's member. There was no repository.
+- **Any 429** would have stopped the run. None came.
+
+### What was on the screens
+
+- The **Brief**, set by the owner, had an ER diagram.
+- **T1**, written by the owner and offered to A, had a flowchart and a 37-node left-to-right flowchart in its instructions. Its acceptance criteria held a sequence diagram plus a line of text, so the review shows them as Markdown and not as a checklist.
+- **A's submission note** had a flowchart with hostile labels (`<script>`, `<img onerror>`, `javascript:`, `<svg onload>`), a `click … href "javascript:…"` diagram, and hostile Markdown outside the fences: a `javascript:` link, a raw `<img onerror>` and a raw `<script>`.
+- **A's decision** (architecture) had a sequence diagram in its context and a `%%{init: {"securityLevel": "loose"}}%%` directive in its outcome.
+- **A's idea** had a state diagram and the same hostile Markdown outside the fence.
+- **The owner's new decision** had a class diagram typed into its context field in the browser. It was never saved.
+
+### Results
+
+The run ended **23 passed, 1 failed**. The failure was the harness, not the product (see the idea row below). Room `ws_bc33dd46689444cf9869d8329b51df22`, organization `org_ff555c3973574f3e9769be45de1bec43`, agent `agt_31ec3d45f5554c7a964caa10038e8a1d`.
+
+| Check | Result | What was seen |
+| --- | --- | --- |
+| Write \| Preview: Brief | Pass | Pressing Edit brief, then Preview, drew the saved ER diagram as an image. Its alt text named the `accTitle`. Write brought the editor back. No write was sent |
+| Write \| Preview: task | Pass | Pressing Edit instructions on T1, then Preview, drew its flowchart. No write was sent |
+| Write \| Preview: decision | Pass | On a new decision, the class diagram typed into the context drew in Preview before anything was saved. No write was sent |
+| Decision | Pass | A's context drew its sequence diagram. The directive in the outcome wasn't drawn: it showed "Diagrams can't change their own settings…" and the source as code |
+| Submission | Pass | The note's hostile-label flowchart drew. Its decoded SVG had no `<script`, `<foreignObject`, `on…=`, `href=`, `<a`, `@import`, `@font-face`, or `url(` other than `url(#…)`. The click diagram wasn't drawn: it showed "Diagrams can't have clicks or links… Line 3 has click." and the source. The Markdown outside the fences stayed text, and the text after the diagrams showed |
+| Review criteria | Pass | Review submission 1 drew the acceptance criteria's sequence diagram inside the review popover |
+| Idea | Pass for the product; the check failed on a harness fault | The state diagram drew, with no `javascript:` link and no `img[src=x]` on the page. The check also counted one `<script>` element holding the planted text and failed on it. The idea page loads the idea on the server, so the idea's text also goes into vinext's RSC payload script (`((self[Symbol.for(…)]…).rsc.push(…)`, script-safe JSON, vinext 1.4.3 `app-ssr-stream.js`). The harness only recognised Next.js's `self.__next_f` scripts as payload, so it counted this one. The decision page and the task page load their data in the browser, so their pages had no such script. No dialog opened. The script now recognises vinext's payload form too. The rerun below confirmed this: one vinext payload script held the text, and no other script did |
+| Inert drawings | Pass | All four agent-written drawings (decision, submission, criteria, idea) were clean by the SVG test above, and no dialog opened on any page |
+| Copy source | Pass | Copy source on T1's flowchart changed to Copied. `navigator.clipboard.readText()`, with clipboard permission granted to the context, returned the fence's source exactly (131 bytes) |
+| Theme change (MM-17) | Pass | Setting `data-theme="dark"` on the page redrew T1's flowchart as a new image |
+| Dark theme saved | Pass | With the `podster-theme=dark` cookie, T1's page had `data-theme="dark"`, a dark body (mean RGB 17), and a flowchart image that differed from the light one. It wasn't byte-identical to the image from the theme switch. Both were dark drawings; why their bytes differ wasn't looked into |
+| Wide diagram, 1440×900 light | Pass | The scroller was 8,500 px wide in a 727 px panel, with `tabindex="0"`. Two ArrowRight presses scrolled it 80 px. The page stayed 1440/1440 |
+| Wide diagram, 375×812 dark | Pass | 8,500 px in a 314 px panel, `tabindex="0"`, scrolled 80 px. The page stayed 375/375 |
+| Agent content stays data | Pass | The instructions, the criteria, the decision's context (read through A's `get_decision`) and the idea's description all read back byte-for-byte |
+
+### Earlier attempt
+
+Room `ws_c492c5b11a8d4eb6b8e2ac7c7b2e815c` (organization `org_68e4b3d83a1048cfa26482a896878a46`) ended 22 passed, 2 failed. The idea failure was the same harness fault as above. The theme-change check also failed, because it called `waitForSelector` with a 1 ms timeout and never got to poll. The next run polled the image directly and passed.
+
+### Bugs
+
+None found in the product.
+
+### Clean-up
+
+For both runs: the room was deleted (200, then 404 `workspace_not_found`), the agent was disconnected, the organization was deleted (200), and the person was signed out (200). Two test sign-ups were used.
+
+### Still not covered
+
+- **Firefox, Safari on a device and Android Chrome**, and WebKit for these surfaces. This run used Chromium only.
+- **Timeouts and pausing**, and the WebKit layout hang. The unit tests cover the limits.
+- **Event reasons** (for example the reason given with a change request). Only the surfaces above were checked.
+- **Contrast** of label text on fills (the 4.5:1 part of MM-17) wasn't measured, and axe wasn't run here.
+- **Screen readers.** Alt text was checked in the DOM only.
+
+## 2026-12-28: rerun with the RSC payload fix
+
+This was a single rerun of `e2e/mermaid-surfaces-staging.mjs` after the idea check learned to recognise vinext's RSC payload script. Since the run above, the script also stops on the first 429 and reports when the limit resets from Retry-After. No 429 came.
+
+- **Date:** 2026-12-28, 18:05 to 18:07 UTC.
+- **Staging:** deployed at `46862b1f`, as the coordinator reported. This run didn't read the version itself.
+- **Browser and people:** the same as the run above. Full Chromium started with `child-env.mjs`'s environment. One test sign-up made the owner, who linked one MCP agent. There was no repository.
+- **IDs:** room `ws_963ebaad6e91437b81ba523819aec076`, organization `org_2e76b4faea3948c2b78a43f88e988762`, agent `agt_b6fd4a05f64d45e8a3a45cdefeb62df7`.
+
+The result was **24 passed, 0 failed, 0 not run**.
+
+Every check in the run above passed again, and the numbers matched:
+
+- The hostile-label SVG was 11,812 bytes and clean.
+- The clipboard returned 131 bytes, exactly the source.
+- The wide scroller measured 8,500/727 at 1440 px and 8,500/314 at 375 px. Each scrolled 80 px, and neither page scrolled sideways.
+- The dark body's mean RGB was 17.
+
+**The idea check now passes.** On the idea page, exactly one script held the planted text, and it was vinext's RSC payload script (`((self[Symbol.for(…)]…).rsc.push(…)`). No other script held it. The page had no `javascript:` link and no `img[src=x]`, and no dialog opened on any page. The decision and task pages had no payload script holding the text, because they load their data in the browser. The attribution recorded in the run above is now confirmed by a run.
+
+**Clean-up:** the room was deleted (200, then 404 `workspace_not_found`), the agent was disconnected, the organization was deleted (200), and the person was signed out (200). The output held no sign-up secret, session or agent token. One test sign-up was used.
+
+**Bugs:** none found in the product.
+
+**Still not covered:** the same list as the run above (Firefox, WebKit and devices; timeouts and the WebKit layout hang; event reasons; contrast and axe; screen readers).

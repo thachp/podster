@@ -7,7 +7,7 @@ module.exports = () => {
 // Submit is off while a Remove is out or unknown. Cancel's notes split the same way, with the 7-day sentence. A filed report shows each file's state, with Download only when it's checked.
 // Podster's refusals (upload limit_exceeded; filing limit_exceeded, file_not_available, file_not_found) use the web's words.
 { const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.archived = false;
-  const SWITCHES = ['tstStale', 'tstScanBad', 'tstFileGone', 'tstRmGone', 'tstRmKept', 'tstRmRefused', 'tstRmUnknown', 'tstNoAnswer', 'tstEarlier', 'tstFileTaken', 'tstFileOver', 'featureFail'];
+  const SWITCHES = ['tstStale', 'tstScanBad', 'tstFileGone', 'tstRmGone', 'tstRmKept', 'tstRmRefused', 'tstRmNotAllowed', 'tstRmNotFound', 'tstRmRevoked', 'tstRmRateLimited', 'tstRmUnknown', 'tstNoAnswer', 'tstEarlier', 'tstFileTaken', 'tstFileOver', 'featureFail'];
   SWITCHES.forEach((k) => { S.trouble[k] = false; });
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
   const want = (what, h, ...xs) => { for (const x of xs) if (h.indexOf(x) < 0) throw new Error('testing evidence ' + what + ': missing ' + x); };
@@ -122,6 +122,19 @@ module.exports = () => {
   if (!F().files.some((x) => x.id === 0) || F().files[0].rm) throw new Error('testing evidence: a refused Remove dropped or held the file');
   want('remove refused', h, 'That didn\'t work, and nothing changed. Try again. ' + LINE); none('remove refused', h, 'can\'t tell'); submitOn('remove refused');
   S.trouble.tstRmRefused = false; S.trouble.tstRmUnknown = false;
+  // Each refusal code gets the web's explainRemove line (apps/web/components/files/model.ts), never the general one; the file stays and Submit isn't held.
+  // The switches turn each other off, so only one refusal is ever shown.
+  const RM_CODES = [['tstRmNotAllowed', 'Only the workroom\'s owner or an admin can remove files. Nothing was removed.'], ['tstRmNotFound', 'That file isn\'t there, or your access doesn\'t show it. Nothing was removed.'],
+    ['tstRmRevoked', 'You no longer have access to this workroom.'], ['tstRmRateLimited', 'Too many requests, so nothing changed. Wait 30 seconds and try again.']];
+  RM_CODES.forEach(([k, text]) => {
+    click({ act: 'trouble-set', k }); S.trouble.tstRmUnknown = true; click({ act: 'tst-file-rm', v: '0' }); h = sheet();
+    if (!F().files.some((x) => x.id === 0) || F().files[0].rm) throw new Error('testing evidence: a refused Remove (' + k + ') dropped or held the file');
+    want('remove refused ' + k, h, text + ' ' + LINE); none('remove refused ' + k, h, 'That didn\'t work', 'can\'t tell'); submitOn('remove refused ' + k);
+    RM_CODES.forEach(([o, t2]) => { if (o !== k) none('remove refused ' + k, h, t2); });
+    S.trouble.tstRmUnknown = false;
+  });
+  click({ act: 'trouble-set', k: 'tstRmRefused' }); if (!S.trouble.tstRmRefused || RM_CODES.some(([k]) => S.trouble[k])) throw new Error('testing evidence: refusal switches not exclusive');
+  click({ act: 'trouble-set', k: 'tstRmRefused' }); if (['tstRmRefused'].concat(RM_CODES.map((x) => x[0])).some((k) => S.trouble[k])) throw new Error('testing evidence: a refusal switch left on');
   // In flight: every Remove is off, not just that row's, and so is Submit; a Remove of another file does nothing.
   S.trouble.tstRmGone = true; click({ act: 'tst-file-rm', v: '0' }); h = sheet();
   none('remove in flight', h, 'removing\u2026', 'That didn\'t work');

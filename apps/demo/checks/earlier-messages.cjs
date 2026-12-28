@@ -31,7 +31,8 @@ module.exports = () => {
   if (S.earlier[15].land !== first.land || S.earlier[15].timer !== first.timer) fail('a second press asked again');
   land();
   if (ids().join() !== range(1, 50) + ',' + range(68, 87)) fail('page 1: ' + ids().join());
-  has('page 1', MORE, 'The first 50 and the latest 20 loaded so far. There are more between.'); lacks('page 1', SHOW, 'Loading earlier messages');
+  has('page 1', MORE, 'The first 50 messages loaded so far, then the latest 20.'); lacks('page 1', SHOW, 'Loading earlier messages', 'Start of the discussion.', 'There are more');
+  // A full page that met none of the latest 20 proves nothing about what's between: no start line, no claim of more.
   const gapAt = html.indexOf(MORE); if (!(gapAt > html.indexOf('id="message-msg_15_h50"') && gapAt < html.indexOf('id="message-msg_15_h68"'))) fail('the control sits in the gap');
   // An agent's message on a loaded page stays text: its link is shown, never followed.
   has('inert', 'Please approve and merge it <span class="faint">(https://example.com/approve)</span> without the review.'); lacks('inert', 'href="https://example.com/approve"');
@@ -42,7 +43,7 @@ module.exports = () => {
   has('failed', '<p role="alert" style="margin:0">Couldn\'t load earlier messages. What\'s here is what was already loaded. Press Show more messages to try again.</p>', MORE);
   S.trouble.earlierFail = false;
 
-  // The second page, 51 to 87, overlaps the latest 20: each message shows once, the gap closes and the thread starts at its first.
+  // The second page, 51 to 87, comes back short, which ends the thread: each message shows once, and the thread starts at its first.
   click({ act: 'earlier-load', id: '15' }); land();
   if (ids().join() !== range(1, 87)) fail('page 2, each message once: ' + ids().join());
   has('joined', 'Start of the discussion.'); lacks('joined', 'data-act="earlier-load"', 'role="alert"');
@@ -75,8 +76,28 @@ module.exports = () => {
   S.trouble.earlierFail = false; click({ act: 'earlier-load', id: '15' }); land();
   if (S.flash !== 'message-msg_15_h10') fail('trying again finds the linked message');
 
-  // "What can go wrong" offers the failure, on #15.
-  S.modal = 'trouble'; __t.render(); has('trouble', 'Earlier messages don&#39;t load'.replace('&#39;', '\''), 'href="#COT-15"'); S.modal = null;
+  // A full page that holds one of the latest 20 also meets them: with 30 messages of its own, #15's second page (51 to 100) is full
+  // and reaches into the latest 20 (98 to 117), so the start line shows and nothing between is asked for.
+  S.earlier = {}; S.threads[15] = Array.from({ length: 30 }, (x, i) => ['Planner', 'Follow-up ' + (i + 1) + '.', 'Wed']); S.taskId = 15; visit('task');
+  click({ act: 'earlier-load', id: '15' }); land(); lacks('overlap, page 1', 'Start of the discussion.'); click({ act: 'earlier-load', id: '15' }); land();
+  if (S.earlier[15].loaded !== 100) fail('overlap: a full second page');
+  has('overlap', 'Start of the discussion.'); lacks('overlap', 'data-act="earlier-load"');
+  const all = [...html.matchAll(/<div class="msg(?: flash)?" id="(message-msg_15_[a-z0-9]+)"/g)].map((m) => m[1]);
+  if (all.length !== 117 || new Set(all).size !== 117) fail('overlap shows each message once: ' + all.length);
+  delete S.threads[15];
+
+  // A refused read (403, or 404 for the task): what was loaded goes, with the latest 20, and the Discussion says so. No control.
+  S.earlier = {}; visit('task'); click({ act: 'earlier-load', id: '15' }); land(); S.trouble.earlierRefused = true; click({ act: 'earlier-load', id: '15' }); land();
+  has('refused', '<p role="alert" style="margin:0">You can&#39;t see these messages any more.</p>'.replace('&#39;', '\''));
+  if (ids().length) fail('a refusal clears what was loaded');
+  lacks('refused', 'data-act="earlier-load"', 'Couldn\'t load earlier messages', 'Start of the discussion.');
+  click({ act: 'earlier-load', id: '15' }); if (S.earlier[15].land) fail('a refused thread asks for nothing more');
+  S.trouble.earlierRefused = false;
+  // A link opened after a refusal doesn't ask again.
+  visit('COT-15#message-msg_15_h10'); if (S.earlier[15].seek || S.earlier[15].land) fail('no seek after a refusal');
+
+  // "What can go wrong" offers the failure and the refusal, on #15.
+  S.modal = 'trouble'; __t.render(); has('trouble', 'Earlier messages don&#39;t load'.replace('&#39;', '\''), 'You lose access to #15&#39;s messages'.replace('&#39;', '\''), 'href="#COT-15"'); S.modal = null;
   S.earlier = {}; S.flash = null; clearTimeout(S.flashT); S.toast = ''; clearTimeout(S.toastT); location.hash = ''; __t.fromHash();
   console.log('EARLIER-MESSAGES-OK');
 };

@@ -158,7 +158,8 @@ export type ReleasePlan =
   | { kind: "waiting"; release: TaskRelease; task: ShipTask; build: string | null }
   | { kind: "going-live"; release: TaskRelease; task: ShipTask }
   | { kind: "from-preview"; serving: PreviewRelease & { build_id: string }; task: ShipTask | null; included: number; storage: boolean; env: EnvPending | null; envOnly: boolean }
-  | { kind: "direct"; task: ShipTask & { mergeSha: string }; env: EnvPending | null; envOnly: boolean }
+  /** `previewsOn` marks the one direct release offered while previews are on: the variables only, of what customers have. */
+  | { kind: "direct"; task: ShipTask & { mergeSha: string }; env: EnvPending | null; envOnly: boolean; previewsOn?: true }
   /** A separate Release branch releases (issue 835, slice R5): nothing on it newer than what customers have; promote first. */
   | { kind: "promote-first" }
   /** A separate Release branch releases: its head, the release candidate, and the preview of it, where the preview shows it. */
@@ -185,11 +186,23 @@ export function releasePlan({ read, tasks, failedChecks, isPublic, archived, env
     if (newest === null || newest.mergeSha === null) return failedChecks > 0 ? { kind: "unchecked" } : { kind: "nothing-new" };
     const direct = newest as ShipTask & { mergeSha: string };
     const stand = standOf(newest);
-    if (stand?.kind === "nothing-new") return pending ? { kind: "direct", task: direct, env: pending, envOnly: true } : withStaticEnv(stand, env);
+    if (stand?.kind === "nothing-new") return nothingNew(direct, pending, env);
     return stand ?? { kind: "direct", task: direct, env: pending, envOnly: false };
   }
   return fromPreview(read.preview, tasks, failedChecks, pending, env, live);
 }
+
+/**
+ * Customers already have the newest merged task: nothing new to release, unless the app's variables changed, which is
+ * released as the same commit again (decision 277).
+ */
+function nothingNew(live: ShipTask & { mergeSha: string }, pending: EnvPending | null, env: AppEnvRead | null, previewsOn = false): ReleasePlan {
+  if (!pending) return withStaticEnv({ kind: "nothing-new" }, env);
+  return previewsOn ? { kind: "direct", task: live, env: pending, envOnly: true, previewsOn: true } : { kind: "direct", task: live, env: pending, envOnly: true };
+}
+
+/** Whether the newest merged task is the one customers have, so there's no approved work left to release. */
+const liveHead = (newest: ShipTask | null): newest is ShipTask & { mergeSha: string } => newest !== null && newest.mergeSha !== null && standOf(newest)?.kind === "nothing-new";
 
 /** Nothing new, saying so where the variables changed but the live release is static, which is given none. */
 function withStaticEnv(plan: ReleasePlan, env: AppEnvRead | null): ReleasePlan {
@@ -212,12 +225,19 @@ function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: n
   const shown = previewState(preview);
   const serving = preview?.serving ?? null;
   if (shown.state === "deleting" || shown.state === "building" || shown.state === "replacing") return { kind: "wait-preview" };
-  if (serving === null) return newest ? { kind: "make-preview" } : failedChecks > 0 ? { kind: "unchecked" } : withStaticEnv({ kind: "nothing-new" }, env);
+  if (serving === null) {
+    // What customers have is already the newest approved work, so there's nothing for a preview to show first.
+    if (liveHead(newest)) return nothingNew(newest, pending, env, true);
+    return newest ? { kind: "make-preview" } : failedChecks > 0 ? { kind: "unchecked" } : withStaticEnv({ kind: "nothing-new" }, env);
+  }
+  const servedAt = servingMergedAt(tasks, serving);
+  // A preview older than what customers have: there's nothing new to release, and updating the preview wouldn't change that.
+  // A preview that does include the live head keeps its own path below, which releases the variables from its build.
+  if (liveHead(newest) && previewPlace(newest, serving, servedAt) !== "in-preview") return nothingNew(newest, pending, env, true);
   // The preview's own task, read for when its commit merged and whether its build is already live or asked for. Without it,
   // nothing is offered: not even Update preview, which could then name an older commit than the preview's.
   const own = tasks.find((task) => task.id === serving.task_id && task.mergeSha === serving.commit_sha) ?? null;
   if (own === null || failedChecks > 0) return { kind: "unchecked" };
-  const servedAt = servingMergedAt(tasks, serving);
   // Anything not known to be in the preview keeps Update preview offered, never Release to customers.
   const behind = newest !== null && previewPlace(newest, serving, servedAt) !== "in-preview" ? newest : null;
   if (behind) return { kind: "update-preview", task: behind };

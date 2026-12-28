@@ -399,11 +399,11 @@ export function ReleaseStep({
       break;
     }
     case "direct": {
-      const { task, env, envOnly } = plan;
+      const { task, env, envOnly, previewsOn } = plan;
       body = (
         <>
           <p className="text-muted-foreground">
-            Previews are switched off on this Podster deployment, so a release goes out without one.{" "}
+            {previewsOn ? "Customers already have everything approved so far, so there's no new code to try in a preview." : "Previews are switched off on this Podster deployment, so a release goes out without one."}{" "}
             {envOnly ? (
               <>
                 {ENV_ONLY} Customers get merged commit <code className="font-mono text-foreground">{shortCommit(task.mergeSha)}</code> again, with the app&apos;s variables as they are now.
@@ -427,7 +427,7 @@ export function ReleaseStep({
                 description={
                   <>
                     <p>
-                      Once the owner or an admin approves it, Podster uploads exactly commit <code className="font-mono">{shortCommit(task.mergeSha)}</code> from the workroom&apos;s repository and serves it as the workroom&apos;s app{env ? ", with the app's variables as they are then" : ""}. Nobody tried it in a preview first.
+                      Once the owner or an admin approves it, Podster uploads exactly commit <code className="font-mono">{shortCommit(task.mergeSha)}</code> from the workroom&apos;s repository and serves it as the workroom&apos;s app{env ? ", with the app's variables as they are then" : ""}. {previewsOn ? "It's the code customers already have." : "Nobody tried it in a preview first."}
                     </p>
                     {envOnly ? <p>{ENV_ONLY}</p> : null}
                     {env ? <p>Changing a variable after you ask ends the release, so you ask again.</p> : null}

@@ -316,6 +316,54 @@ export function reportBody(draft: ReportDraft, version: number, versions: KnownV
   };
 }
 
+/**
+ * Who a new report reaches (TESTING.md section 9.4 as revised 2026-12-12; the demo's `tstToldLine`): `test_report.submitted`
+ * goes to the task's requester, reviewer and assignee inboxes, never the reporter's. Each is named by `nameFor`, from names
+ * the page already has, or by their role on the task when it has none. Display only: the API decides who gets the event.
+ */
+export function toldLine(parties: { requester: string; reviewer: string; assignee: string | null }, reporter: string, nameFor: (id: string) => string | null, inRoom: (id: string) => boolean = () => true): string {
+  const roles: [string, string | null][] = [
+    ["requester", parties.requester],
+    ["reviewer", parties.reviewer],
+    ["assignee", parties.assignee],
+  ];
+  const seen = new Set<string>();
+  const told: string[] = [];
+  for (const [role, id] of roles) {
+    // The API leaves out a party who is no longer a participant, so the page doesn't name them either.
+    if (!id || id === reporter || seen.has(id) || !inRoom(id)) continue;
+    seen.add(id);
+    const name = nameFor(id);
+    // A role word that opens the sentence is capitalized; a name someone chose is never changed.
+    told.push(name ?? `${told.length === 0 ? "The" : "the"} ${role}`);
+  }
+  if (told.length === 0) return "Nobody else is told in an inbox.";
+  const who = told.length === 1 ? told[0] : `${told.slice(0, -1).join(", ")} and ${told[told.length - 1]}`;
+  return `${who} ${told.length === 1 ? "is told in their inbox." : "are told in their inboxes."}`;
+}
+
+/**
+ * The requester's `test_report` notification (TESTING.md section 9.4 as revised 2026-12-12; the demo's `tstFile`): their
+ * delivery of `test_report.submitted` is also a personal notification, unless they filed the report. Nobody else gets one.
+ * Empty when the reporter is the requester, when the requester is an agent, or when they're no longer in the room.
+ */
+export function notifiedLine(requester: string, reporter: string, taskLabel: string, nameFor: (id: string) => string | null, inRoom: (id: string) => boolean = () => true): string {
+  // Only a person gets one: the API's `notice_of` gives an agent requester none. Nor does one who has left the room.
+  if (!requester || requester === reporter || requester.startsWith("agt_") || !inRoom(requester)) return "";
+  const name = nameFor(requester);
+  return name ? `${name}, who asked for ${taskLabel}, gets a notification.` : `Whoever asked for ${taskLabel} gets a notification.`;
+}
+
+/**
+ * What the page says once a report is filed (the demo's `tstFile` toast): the version it names, who is told in their inbox,
+ * whether the requester gets a notification, that the task didn't move, and how many attached files weren't filed because
+ * they never could be (blocked, failed or removed).
+ */
+export function filedLine(target: ReportTarget, taskLabel: string, told: string, left: number, notified = ""): string {
+  const out = left === 0 ? "" : left === 1 ? " A file that won't be filed was left out." : ` ${left} files that won't be filed were left out.`;
+  return `Report filed on ${targetLabel(target)}. ${told}${notified ? ` ${notified}` : ""} Nothing about ${taskLabel} moved.${out}`;
+}
+
 /** The follow-up the demo offers from a failing report: a title and a template the person keeps or changes. Nothing is sent from the report itself. */
 export function followUpTemplate(report: Pick<TestReport, "results" | "criteria">, title: string) {
   const items = splitCriteria(report.criteria);

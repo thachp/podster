@@ -123,6 +123,8 @@ describe("step 3, decision 266", () => {
     // No preview at all: nothing to make one of.
     expect(plan({ read: { kind: "read", preview: null }, tasks: [task("a", "a", 100), liveB] })).toEqual({ kind: "nothing-new" });
     expect(plan({ read: { kind: "read", preview: preview({ serving: null }) }, tasks: [liveB] })).toEqual({ kind: "nothing-new" });
+    // Checked before the preview's building state, as the demo does.
+    expect(plan({ read: { kind: "read", preview: preview({ state: "deleting" }) }, tasks: [task("a", "a", 100), liveB] })).toEqual({ kind: "nothing-new" });
     // A not-live newest task with no preview still asks for one first.
     expect(plan({ read: { kind: "read", preview: null }, tasks: [task("a", "a", 100, released()), task("b", "b", 200)] })).toEqual({ kind: "make-preview" });
   });
@@ -132,6 +134,31 @@ describe("step 3, decision 266", () => {
       const result = plan({ read: { kind: "read", preview: p }, tasks: [task("a", "a", 100)] });
       expect(["make-preview", "wait-preview"]).toContain(result.kind);
     }
+  });
+
+  it("judges nothing new as step 1 does: by the live commit or what the live release carries, not only a served task", () => {
+    const tasks = [task("a", "a", 100), task("b", "b", 200)];
+    const byCommit = { commitSha: sha("b"), serving: null, carried: ["a"] };
+    const byCarried = { commitSha: "f".repeat(40), serving: null, carried: ["a", "b"] };
+    for (const live of [byCommit, byCarried]) {
+      expect(plan({ read: { kind: "read", preview: null }, tasks, live })).toEqual({ kind: "nothing-new" });
+      expect(plan({ tasks, live })).toEqual({ kind: "nothing-new" });
+      expect(plan({ read: { kind: "off" }, tasks, live })).toEqual({ kind: "nothing-new" });
+    }
+    // Work the live release doesn't carry is still new.
+    expect(plan({ read: { kind: "read", preview: null }, tasks, live: { commitSha: sha("a"), serving: null } })).toEqual({ kind: "make-preview" });
+  });
+
+  it("never says nothing new where a check failed or the preview's own task is unread: a newer merge could be missing", () => {
+    const liveB = [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b") }))];
+    expect(plan({ read: { kind: "read", preview: null }, tasks: liveB, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ tasks: liveB, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ read: { kind: "off" }, tasks: liveB, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ read: { kind: "off" }, tasks: [task("a", "a", 100, released())], failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ tasks: [task("a", "a", 100, released())], failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ read: { kind: "off" }, tasks: [task("a", "a", 100), task("b", "b", 200)], live: { commitSha: sha("b"), serving: null, carried: ["a"] }, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    // The preview serves a task Ship didn't read.
+    expect(plan({ read: { kind: "read", preview: preview({ serving: serving({ task_id: "x", commit_sha: sha("x") }) }) }, tasks: liveB })).toEqual({ kind: "unchecked" });
   });
 
   it("offers a direct release only while previews are off, of the newest merged task", () => {

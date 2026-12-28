@@ -13,7 +13,7 @@ import { explainReleaseRefusal, WHAT_AN_APP_IS } from "../w/[id]/settings/releas
 import { Timestamp } from "../w/[id]/tasks/task-bits";
 import { crossRoomTarget, textNameOf, type Names } from "../w/[id]/tasks/task-model";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING } from "../w/[id]/ship/preview-model";
-import { approvalBody, approvalBuild, envChangeWords, servicesChangeWords, type ApprovalItem } from "./attention-model";
+import { approvalBody, approvalBuild, envChangeWords, isRollback, servicesChangeWords, type ApprovalItem, type RollbackNames } from "./attention-model";
 import type { Approvals } from "./load-attention";
 import { Notice } from "@/components/design-system/layout";
 
@@ -50,6 +50,34 @@ export function explainApprovalRefusal(code: string, status = 400): string {
 export const APPROVAL_ENDED = "Podster checked this release again and it can't go ahead, so it has ended. Nothing was published.";
 
 const shortSha = (sha: string) => sha.slice(0, 12);
+
+/**
+ * What approving a rollback does, in words (the architect's ruling of 2026-12-28, from PR 1391's staging run): a rollback
+ * to that release, how Podster serves it, and what stops being served. `switches` is the approvals list's `services_switch`:
+ * true only when, by the room's rows now, the job switches back to the kept copy with nothing uploaded; then this says so,
+ * and that the job uploads the commit again if the kept copy can't be used at the switch (it decides again there). False or
+ * absent, the rollback is a new upload of that commit, and this says that. apps/demo has no rollback approval; this follows
+ * its "Put release N back?".
+ */
+export function rollbackApprovalWords({ commit, room, names, switches }: { commit: string; room: string; names?: RollbackNames; switches?: boolean }): string {
+  const to = names?.to ?? null;
+  const live = names?.live ?? null;
+  const stops =
+    live !== null
+      ? `Release ${live} stops being served; what it added stays in the repository, and someone can release it again later.`
+      : names?.nothingLive
+        ? "Nothing is served now, so no release is taken off the live site."
+        : "The release the app serves now stops being served; what it added stays in the repository, and someone can release it again later.";
+  const serves =
+    switches === true
+      ? [
+          `Podster serves ${to !== null ? `release ${to}'s` : "that release's"} kept copy again as ${room}'s app, once it has checked again that release is allowed. Serving the kept copy uploads nothing new and builds nothing.`,
+          stops,
+          `If the kept copy can't be used when it switches, Podster uploads commit ${commit} again instead.`,
+        ]
+      : [`Podster uploads commit ${commit} again from ${room}'s repository and serves it as ${room}'s app, once it has checked again that release is allowed.`, stops];
+  return [`This is a rollback to ${to !== null ? `release ${to}` : "an earlier release"}, commit ${commit}.`, ...serves].join(" ");
+}
 
 /**
  * What Today says about release approvals besides the cards: Unavailable while release is off, a failed read, and how much
@@ -106,6 +134,11 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
   const envWords = envChangeWords(release);
   // And its managed databases (issue 892, slice 4), by binding name only.
   const servicesWords = servicesChangeWords(release);
+  // A rollback says it is one, and which release it goes back to where the page could name it.
+  const rollback = isRollback(release);
+  const backTo = item.rollback?.to ?? null;
+  const what = rollback ? `going back to commit ${commit}` : `release of commit ${commit}`;
+  const headline = rollback ? (backTo !== null ? `Going back to release ${backTo}` : `Going back to commit ${commit}`) : `Release of commit ${commit}`;
 
   const decide = async (verb: Verb) => {
     setSaving(true);
@@ -137,8 +170,8 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
     <DecisionCard
       small
       needsYou
-      kind="Release waiting for your approval"
-      title={`Release of commit ${commit}`}
+      kind={rollback ? "Rollback waiting for your approval" : "Release waiting for your approval"}
+      title={headline}
       detail={
         <div className="space-y-1">
           <p className="break-words">
@@ -178,8 +211,8 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
             onOpenChange={(next) => !saving && setOpen(next ? "decline" : null)}
             saving={saving}
             onConfirm={() => void decide("decline")}
-            trigger={`Decline release of commit ${commit}`}
-            title={`Decline the release of commit ${commit}?`}
+            trigger={`Decline ${what}`}
+            title={rollback ? `Decline ${headline.charAt(0).toLowerCase()}${headline.slice(1)}?` : `Decline the release of commit ${commit}?`}
             description={<>Nothing is uploaded, and the app goes on serving whatever it served. Someone can ask for a new release later.</>}
           />
           {declineOnly ? null : (
@@ -189,11 +222,15 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
             onOpenChange={(next) => !saving && setOpen(next ? "approve" : null)}
             saving={saving}
             onConfirm={() => void decide("approve")}
-            trigger={`Approve release of commit ${commit}`}
-            title={`Approve the release of commit ${commit}?`}
+            trigger={`Approve ${what}`}
+            title={rollback ? `Approve ${headline.charAt(0).toLowerCase()}${headline.slice(1)}?` : `Approve the release of commit ${commit}?`}
             description={
               <>
-                {build ? (
+                {rollback ? (
+                  <>
+                    {rollbackApprovalWords({ commit, room, names: item.rollback, switches: release.services_switch })} {WHAT_AN_APP_IS}
+                  </>
+                ) : build ? (
                   <FromPreview release={release} build={build} commit={commit} room={room} who={textNameOf(release.requested_by, me, names)} />
                 ) : (
                   <>

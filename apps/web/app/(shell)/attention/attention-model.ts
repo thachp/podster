@@ -149,7 +149,35 @@ const envFieldsFine = (r: Record<string, unknown>) =>
   optional(r.services_changes, (value) => typeof value === "object" && value !== null && ["added", "removed"].every((key) => isNames((value as Record<string, unknown>)[key])) && optional((value as Record<string, unknown>).repointed, isNames) && optional((value as Record<string, unknown>).not_ready, isNames)) &&
   optional(r.services_switch, isFlag) &&
   optional(r.rollback_env, (value) => typeof value === "object" && value !== null && ["names", "changed_since", "removed_since", "added_since"].every((key) => isNames((value as Record<string, unknown>)[key])));
-export type ApprovalItem = { workspace: string; workspaceName: string; release: ReleaseApproval };
+/**
+ * A rollback's place in the room's numbered releases, from `listReleases` where the page read it: the release it goes back
+ * to and the one served now, each by its number, or null where the page can't name it (the list wasn't read, didn't reach
+ * that far back, or gave this viewer no numbers). `nothingLive` is true only when the list was read whole enough to say
+ * nothing is served now (a rollback to an unpublished release is allowed then); a failed read leaves it false. Display only.
+ */
+export type RollbackNames = { to: number | null; live: number | null; nothingLive?: boolean };
+/** `rollback`: set for a rollback where the page read the room's releases; a rollback without it is still worded as one. */
+export type ApprovalItem = { workspace: string; workspaceName: string; release: ReleaseApproval; rollback?: RollbackNames };
+
+/**
+ * Whether a release waiting for approval is a rollback (`rollbackRelease`). The approvals list names no `rollback_to`, but
+ * the room answers `rollback_env_version`, the version the release it goes back to was asked under, for a rollback and
+ * only for one (null for any other release); an older answer leaves it out, and then it reads as an ordinary release.
+ */
+export const isRollback = (release: ReleaseApproval) => typeof release.rollback_env_version === "number";
+
+/**
+ * A waiting rollback's names, from one page of the room's release records: the number of the release it goes back to, and
+ * of the release served now. Null names where the page doesn't hold that record or the server gave it no number. A record
+ * still in state `served` counts as live while a newer release is switching in. Nothing live is said only when the page is
+ * the whole list (`more` false) and no record is served.
+ */
+export function rollbackNames(releaseId: string, records: { id: string; number: number | null; served: boolean; state: string; rollbackTo: string | null }[], more = false): RollbackNames {
+  const own = records.find((record) => record.id === releaseId);
+  const target = own?.rollbackTo ? records.find((record) => record.id === own.rollbackTo) : undefined;
+  const live = records.find((record) => record.served) ?? records.find((record) => record.state === "served");
+  return { to: target?.number ?? null, live: live?.number ?? null, nothingLive: !live && !more };
+}
 
 /** Only the room's owner and admins are answered the list; anyone else would be refused, so isn't asked. Display only: the room decides. */
 export const asksForApprovals = (role: string) => role === "owner" || role === "admin";

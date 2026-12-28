@@ -66,6 +66,23 @@ Each needs a release of an app with code, secrets, or a write or read at the pro
 
 The rest of the web card wasn't checked either: Remove in the web app, the "A different value" preview field saved from the web, and the `live` diff Ship shows while a release is live.
 
+## 2026-12-28: Ship's release step with previews on, after PR 1402
+
+PR 1401's third run left one step waiting on PR 1402's deploy: what Ship's release step says while previews are on, no preview is serving, and a static release with the approved work is already live. This short recheck shows it.
+
+- **Date:** 2026-12-28, about 23:29 to 23:32 UTC.
+- **Staging:** at `42b5b178` (PR 1402's merge). The coordinator reported it deployed with every probe passing. No deploy ran during this check: the merge queue's next PR was still updating its branch.
+- **Set-up:** the owner made a room with two plain variables, `QA_GREETING` and `QA_REGION`. The admin held the deploy and merge grants, merged the coding agent's static site and asked for one release. The owner approved it over the API, and it was served. The room recorded it static and live. Previews were on (the preview read answered 200) and none was serving.
+- **Budget:** 2 sign-ups (none refused), one agent, 1 upload.
+- **Script:** [`e2e/app-env-ship-recheck.mjs`](../e2e/app-env-ship-recheck.mjs). The browser was Playwright Chromium with `e2e/child-env.mjs`'s environment and the owner's session, at 1440×900 light. The output check found no secret, session or test value.
+- **Clean-up:** release switched off (200), the room made private, grants taken back, the room deleted (then 404), the agent disconnected and both people signed out. **Left behind:** the repository `podsterdev/e2e-m6-appenv-202612282330-05a6`, for the owner to delete.
+
+**Result: 7 passed, 0 failed, 1 not run.**
+
+- **Variables unchanged since the release.** Ship › Releases said "Nothing new to release. Customers have everything approved so far." It didn't say "Make a preview of the approved work first." It offered no variables-only release and showed no "Variable changes" list. The set and the live release were both at version 2.
+- **Variables changed since the release.** The owner changed `QA_GREETING`, and the set went to version 3. `getAppEnv`'s `live` part read `static: true` at version 2, with no change named. Ship › Releases then said "The app's variables changed, but a static site gets none, so there's nothing new to release." It didn't say "nothing new" by itself and didn't ask for a preview. It offered no variables-only release, so neither "This release carries only changes to the app's variables." nor the previews-on wording appeared. This is right for a static release, which is given no variables.
+- **Not run: the variables-only release worded for previews being on.** Ship offers it only while a live release carries code (`envPending` is null for a static live release). A code release wasn't made.
+
 ## Earlier attempt
 
 **Run 1** used 4 sign-ups and ended with 37 passed, 0 failed, 1 not run, then stopped. Both faults were in the harness. First, it tried to add an agent with the admin role, which `addMember` refuses for agents (400 `invalid_argument`), so the names-only view wasn't reached. Run 2 narrows a member agent's grant instead. Second, making the room public needs a person's review first (409 `person_review_required`), and run 2 turns that on. Its clean-up deleted the room, disconnected the agents and signed everyone out.

@@ -197,7 +197,7 @@ async function withPage({ width = 1440, height = 900, dark = false, clipboard = 
   if (!browser) {
     const { chromium } = await import("playwright");
     // Full Chromium draws at once; its headless shell asks first (security review M1), which docs/1027-staging-check.md covered.
-    browser = await chromium.launch({ channel: "chromium", env: childEnv() });
+    browser = await chromium.launch({ env: childEnv(), channel: "chromium" });
   }
   const context = await browser.newContext({ viewport: { width, height }, colorScheme: dark ? "dark" : "light", reducedMotion: "reduce" });
   try {

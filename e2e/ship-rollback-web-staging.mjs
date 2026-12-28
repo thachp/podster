@@ -506,13 +506,15 @@ try {
       const approvals = page.getByRole("list", { name: "Releases waiting for approval" });
       await approvals.waitFor({ state: "visible", timeout: 60_000 });
       const dialog = page.getByRole("alertdialog");
-      await clickUntil(approvals.getByRole("button", { name: `Approve release of commit ${tasks.promo1.slice(0, 12)}`, exact: true }), dialog);
-      const dialogText = fold(await dialog.innerText());
-      // The go-back's dialog is the plain-release one (no "Asked for by" row, which only a from-preview release's dialog has, and
-      // it says Podster "uploads" the commit, though a go-back to the kept script uploads nothing): the 2026-12-28 run's
-      // finding, a wording question. Who asked is on the card itself.
+      const c12 = tasks.promo1.slice(0, 12);
       const cardText = fold(await approvals.innerText());
-      rec("go-back", "The owner's approval card says who asked, and its dialog names release 1's commit", cardText.includes("Asked for by") && dialogText.includes(`Approve the release of commit ${tasks.promo1.slice(0, 12)}?`), `asked-by on the card=${cardText.includes("Asked for by")} commit in the title=${dialogText.includes(tasks.promo1.slice(0, 12))} asked-by row in the dialog=${dialogText.includes("Asked for by")} says uploads=${dialogText.includes("Podster uploads exactly commit")}`);
+      rec("go-back", "The owner's approval card says it's going back to release 1", cardText.includes("Going back to release 1"), `card headline=${cardText.includes("Going back to release 1")}`);
+      await clickUntil(approvals.getByRole("button", { name: `Approve going back to commit ${c12}`, exact: true }), dialog);
+      const dialogText = fold(await dialog.innerText());
+      // PR 1392's wording (the architect's ruling of 2026-12-28, after run 1): a rollback says so, and where the kept copy is
+      // used (services_switch true, as here) that serving it uploads nothing; never the plain release's "uploads exactly".
+      rec("go-back", "The approval dialog is titled as going back to release 1, says it's a rollback to release 1 at its commit, and that Podster serves release 1's kept copy, uploading and building nothing", dialogText.includes("Approve going back to release 1?") && dialogText.includes(`This is a rollback to release 1, commit ${c12}.`) && dialogText.includes("Podster serves release 1's kept copy again as") && dialogText.includes("Serving the kept copy uploads nothing new and builds nothing.") && dialogText.includes("Release 2 stops being served"), `title=${dialogText.includes("Approve going back to release 1?")} rollback line=${dialogText.includes(`This is a rollback to release 1, commit ${c12}.`)} kept copy=${dialogText.includes("Podster serves release 1's kept copy again as")} uploads nothing=${dialogText.includes("Serving the kept copy uploads nothing new and builds nothing.")} r2 stops=${dialogText.includes("Release 2 stops being served")}`);
+      rec("go-back", "The approval dialog doesn't say Podster uploads exactly the commit", !dialogText.includes("Podster uploads exactly commit"), `says uploads exactly=${dialogText.includes("Podster uploads exactly commit")}`);
       const sent = page.waitForResponse((res) => new URL(res.url()).pathname.endsWith(`/releases/${rel.back.id}/approve`), { timeout: 60_000 });
       await dialog.getByRole("button", { name: "Approve", exact: true }).click();
       const answer = await sent;

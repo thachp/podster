@@ -106,7 +106,7 @@ The 2026-12-25 check, and issue 951's check (docs/951-staging-check.md), left th
 - **Uploads:** exactly two, releases 1 and 2. Going back used the kept script and took none. The run fit inside one hour, so the cap of 2 uploads per room per hour didn't slow it.
 - **GitHub:** one throwaway public repository from Podster's provisioning App, `podsterdev/e2e-m6-rbw-202612281645-624d` (ID 1515417049). The agent pushed only `podster/e2e-*` branches to it. **It was left for the owner to delete.**
 - **Clean-up:** grants taken back, release switched off, the room deleted (200, then a read answered 404), the agent disconnected, both people signed out. No secret, session or agent token reached the output.
-- **Result:** **32 passed, 1 failed, 0 not run, 0 not caught.** The failure was the script's own wrong expectation, not a Podster bug (see the notes). The script now checks what the product shows. That changed check hasn't been run.
+- **Result:** **32 passed, 1 failed, 0 not run, 0 not caught.** The failure was the script's own wrong expectation, not a Podster bug (see the notes). The script now checks what the product shows. That changed check hasn't been run. Run 2, below, ran the updated script after PR 1392 changed the wording.
 
 | Stage | Result | What was seen |
 | --- | --- | --- |
@@ -129,3 +129,25 @@ The 2026-12-25 check, and issue 951's check (docs/951-staging-check.md), left th
 - The would-discard-live panel's "Roll back…" link. Showing it needs the RB-05 setup and a preview's upload.
 - The live banner's "Something wrong? Go back…" control. The go-back was asked from History.
 - A merge ending `outcome_unknown`. Screen readers, and keyboard-only use. Phone widths and dark mode weren't measured: this run used 1440×900 light only.
+
+### Run 2 (2026-12-28, after PR 1392)
+
+Run 1's wording question was settled by the architect's ruling and built in PR 1392. That PR was merged and deployed to staging at `46862b1f`, and the probes passed, as the coordinator said. This run didn't read the deployed version itself. In the updated script, the go-back's approval checks expect PR 1392's wording, and the "Asked for by" expectation is gone.
+
+- **Date:** 2026-12-28, 17:59 to 18:04 UTC. Same rules and setup as run 1: 2 test sign-ups (no 429), 2 uploads, all within one hour.
+- **Room:** `ws_172832fcf34d4b82ae516f6afcd4ecc9` in the new test organization `org_9eb4e458dc1f4514b3844e9891fc3fb0`, with agent `agt_bd51f48b…`.
+- **GitHub:** `podsterdev/e2e-m6-rbw-202612281800-d7ea` (ID 1515507406). **It was left for the owner to delete,** as was run 1's.
+- **Clean-up:** passed. Grants were taken back, release was switched off, the room was deleted (200, then a read answered 404), the agent was disconnected and both people were signed out. No credential appeared in the output.
+- **Result:** **35 passed, 0 failed, 0 not run, 0 not caught.**
+
+| Stage | Result | What was seen |
+| --- | --- | --- |
+| `merge_not_confirmed` panel | **PASS, caught on the first try** | The request was rewritten in flight, as in run 1. It got 409 `merge_not_confirmed` 0.4 s after the merge request, with the merge still `requested`. The panel's words and buttons (Try again, Dismiss) were as in run 1. Read back: 0 releases before, after the refusal and after Try again. |
+| "Release the newest instead" | **PASS** | The stale card's unmodified request got 409 `release_candidate_stale`, `newer_build`, and wrote nothing. The button re-read Ship, and the card named the promotion `e1fbc1d` ("includes 2 tasks"). The release asked from it, `rel_58f0a880…`, was served, and the marker named it. |
+| Second release | **PASS** | `rel_13a36734…` was served with `/khmer` (200), and release 1 read `replaced`. |
+| Going back, from History | **PASS** | As in run 1. The new release was `rel_49281bc9…`, with `rollback_to` = release 1, while the marker still named release 2. |
+| The go-back's approval (PR 1392) | **PASS** | The owner's approval card read "Going back to release 1". Its trigger was "Approve going back to commit …". The dialog was titled "Approve going back to release 1?". It said "This is a rollback to release 1, commit …", "Podster serves release 1's kept copy again as …", "Serving the kept copy uploads nothing new and builds nothing." and "Release 2 stops being served". It **did not** say "Podster uploads exactly commit". The approval answered 200. |
+| After the go-back | **PASS** | It was served, and within 9.4 s the marker named release 1 at its commit again: the kept copy, with no upload. `/khmer` answered 404 and `/` answered 200. Release 2 read `replaced`. The banner said "Release 1 is live again" and "put back as release 3", and History listed r3 as Live, going back to r1. |
+
+- **No Podster bug was found.** The wording matched the copy as served, which uses the kept copy (`services_switch` true). The `services_switch` false wording, "Podster uploads commit … again", wasn't shown: this run had no rollback that needed a new upload.
+- Not covered: as in run 1.

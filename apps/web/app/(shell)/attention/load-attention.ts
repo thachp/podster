@@ -443,8 +443,8 @@ async function loadApprovals(query: Query, listed: RoomEntry[], roomNames: Recor
   const pages = await Promise.all(rollbackRooms.map((workspace) => query<unknown>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/releases`)));
   rollbackRooms.forEach((workspace, index) => {
     const page = pages[index];
-    const records = page.ok ? (parseReleaseList(page.data)?.releases ?? []) : [];
-    for (const entry of items) if (entry.workspace === workspace && isRollback(entry.release)) entry.rollback = rollbackNames(entry.release.id, records);
+    const list = page.ok ? parseReleaseList(page.data) : null;
+    for (const entry of items) if (entry.workspace === workspace && isRollback(entry.release)) entry.rollback = list ? rollbackNames(entry.release.id, list.releases, list.more) : { to: null, live: null };
   });
   items.sort((a, b) => b.release.requested_at - a.release.requested_at);
   return { state: "read", items, failedRooms, fullRooms, uncheckedRooms: rooms.length - asked.length };

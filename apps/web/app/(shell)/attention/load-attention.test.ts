@@ -462,7 +462,7 @@ describe("release approvals (M6 step 10(b))", () => {
     const record = (id: string, number: number, over: Record<string, unknown> = {}) => ({ id: `rel_${id.padStart(32, "0")}`, number, task_id: "tsk_1", commit_sha: SHA, state: "replaced", served: false, requested_at: number, approved_at: number, served_at: number, finished_at: null, rollback_to: null, failure_code: null, ...over });
     const { query, asked } = stub({
       "/api/v1/inbox": ok(emptyInbox),
-      "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [approval("9", 10, { rollback_env_version: 1 })], more: false }),
+      "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [approval("9", 10, { rollback_env_version: 1, services_switch: true })], more: false }),
       "/api/v1/workspaces/ws_2/release-approvals": ok({ releases: [approval("8", 5, { rollback_env_version: null })], more: false }),
       "/api/v1/workspaces/ws_1/releases": ok({ releases: [record("9", 6, { state: "awaiting_approval", served_at: null, rollback_to: `rel_${"3".padStart(32, "0")}` }), record("5", 5, { state: "served", served: true }), record("3", 3)], next_cursor: null }),
       "/api/v1/workspaces/ws_": page([]),
@@ -470,7 +470,7 @@ describe("release approvals (M6 step 10(b))", () => {
     });
     const result = await loadAttention(query, "per_me");
     expect(asked.filter((path) => path.endsWith("/releases"))).toEqual(["/api/v1/workspaces/ws_1/releases"]);
-    expect(result.approvals).toMatchObject({ state: "read", items: [{ workspace: "ws_1", rollback: { to: 3, live: 5 } }, { workspace: "ws_2" }] });
+    expect(result.approvals).toMatchObject({ state: "read", items: [{ workspace: "ws_1", rollback: { to: 3, live: 5, nothingLive: false } }, { workspace: "ws_2" }] });
     expect(result.approvals.state === "read" && "rollback" in result.approvals.items[1]).toBe(false);
   });
 

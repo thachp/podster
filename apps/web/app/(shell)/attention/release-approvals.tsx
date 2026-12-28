@@ -53,21 +53,30 @@ const shortSha = (sha: string) => sha.slice(0, 12);
 
 /**
  * What approving a rollback does, in words (the architect's ruling of 2026-12-28, from PR 1391's staging run): a rollback
- * to that release, which serves its kept copy again with nothing uploaded or built, and what stops being served. The job
- * decides again at the switch, and uploads that commit again only where the copy is no longer kept, which this says too,
- * as the variables' and databases' words do. apps/demo has no rollback approval; this follows its "Put release N back?".
+ * to that release, how Podster serves it, and what stops being served. `switches` is the approvals list's `services_switch`:
+ * true only when, by the room's rows now, the job switches back to the kept copy with nothing uploaded; then this says so,
+ * and that the job uploads the commit again if the kept copy can't be used at the switch (it decides again there). False or
+ * absent, the rollback is a new upload of that commit, and this says that. apps/demo has no rollback approval; this follows
+ * its "Put release N back?".
  */
-export function rollbackApprovalWords({ commit, room, names }: { commit: string; room: string; names?: RollbackNames }): string {
+export function rollbackApprovalWords({ commit, room, names, switches }: { commit: string; room: string; names?: RollbackNames; switches?: boolean }): string {
   const to = names?.to ?? null;
   const live = names?.live ?? null;
-  const stops = live !== null ? `Release ${live}` : "The release the app serves now";
-  return [
-    `This is a rollback to ${to !== null ? `release ${to}` : "an earlier release"}, commit ${commit}.`,
-    `Podster serves ${to !== null ? `release ${to}'s` : "that release's"} kept copy again as ${room}'s app, once it has checked again that release is allowed.`,
-    "Nothing new is uploaded and nothing is built.",
-    `${stops} stops being served; what it added stays in the repository, and someone can release it again later.`,
-    `If that copy is no longer kept, Podster uploads commit ${commit} again instead.`,
-  ].join(" ");
+  const stops =
+    live !== null
+      ? `Release ${live} stops being served; what it added stays in the repository, and someone can release it again later.`
+      : names?.nothingLive
+        ? "Nothing is served now, so no release is taken off the live site."
+        : "The release the app serves now stops being served; what it added stays in the repository, and someone can release it again later.";
+  const serves =
+    switches === true
+      ? [
+          `Podster serves ${to !== null ? `release ${to}'s` : "that release's"} kept copy again as ${room}'s app, once it has checked again that release is allowed. Serving the kept copy uploads nothing new and builds nothing.`,
+          stops,
+          `If the kept copy can't be used when it switches, Podster uploads commit ${commit} again instead.`,
+        ]
+      : [`Podster uploads commit ${commit} again from ${room}'s repository and serves it as ${room}'s app, once it has checked again that release is allowed.`, stops];
+  return [`This is a rollback to ${to !== null ? `release ${to}` : "an earlier release"}, commit ${commit}.`, ...serves].join(" ");
 }
 
 /**
@@ -219,7 +228,7 @@ export function ApprovalCard({ item, me, names, taskTitle, declineOnly = false }
               <>
                 {rollback ? (
                   <>
-                    {rollbackApprovalWords({ commit, room, names: item.rollback })} {WHAT_AN_APP_IS}
+                    {rollbackApprovalWords({ commit, room, names: item.rollback, switches: release.services_switch })} {WHAT_AN_APP_IS}
                   </>
                 ) : build ? (
                   <FromPreview release={release} build={build} commit={commit} room={room} who={textNameOf(release.requested_by, me, names)} />

@@ -359,66 +359,90 @@ describe("a database not made now on an approval (the 1018 delta review, L2)", (
 // The architect's ruling of 2026-12-28 (PR 1391's staging run): an approval dialog says exactly what approving does. A
 // rollback serves the kept copy again and uploads nothing, so it never says "uploads exactly commit".
 describe("approving a rollback", () => {
-  const rollback = (names?: ApprovalItem["rollback"]): ApprovalItem => ({ ...item({ rollback_env_version: 1 }), ...(names ? { rollback: names } : {}) });
+  const rollback = (names?: ApprovalItem["rollback"], switches?: boolean): ApprovalItem => ({ ...item({ rollback_env_version: 1, ...(switches === undefined ? {} : { services_switch: switches }) }), ...(names ? { rollback: names } : {}) });
+  const open = async (name = "Approve going back to commit a1b2c3d4e5f6") => {
+    await userEvent.setup().click(screen.getByRole("button", { name }));
+    return screen.findByRole("alertdialog");
+  };
 
-  it("says it's a rollback to release N, that the kept copy is served again with no upload or build, and what stops", async () => {
-    const user = userEvent.setup();
-    show(read([rollback({ to: 3, live: 5 })]));
+  it("with services_switch true, says it serves release N's kept copy with nothing uploaded or built, what stops, and the fallback", async () => {
+    show(read([rollback({ to: 3, live: 5 }, true)]));
     const card = screen.getByRole("article", { name: "Going back to release 3" });
     expect(card).toHaveAccessibleDescription("Rollback waiting for your approval");
-    await user.click(within(card).getByRole("button", { name: "Approve going back to commit a1b2c3d4e5f6" }));
-    const dialog = await screen.findByRole("alertdialog");
+    const dialog = await open();
     expect(within(dialog).getByRole("heading")).toHaveTextContent("Approve going back to release 3?");
     expect(dialog).toHaveTextContent(
-      "This is a rollback to release 3, commit a1b2c3d4e5f6. Podster serves release 3's kept copy again as Billing's app, once it has checked again that release is allowed. Nothing new is uploaded and nothing is built. Release 5 stops being served; what it added stays in the repository, and someone can release it again later. If that copy is no longer kept, Podster uploads commit a1b2c3d4e5f6 again instead.",
+      "This is a rollback to release 3, commit a1b2c3d4e5f6. Podster serves release 3's kept copy again as Billing's app, once it has checked again that release is allowed. Serving the kept copy uploads nothing new and builds nothing. Release 5 stops being served; what it added stays in the repository, and someone can release it again later. If the kept copy can't be used when it switches, Podster uploads commit a1b2c3d4e5f6 again instead.",
     );
     expect(dialog).toHaveTextContent(WHAT_AN_APP_IS);
     expect(dialog).not.toHaveTextContent("uploads exactly commit");
-    await user.click(within(dialog).getByRole("button", { name: "Approve" }));
+    await userEvent.setup().click(within(dialog).getByRole("button", { name: "Approve" }));
     await waitFor(() => expect(sent).toHaveLength(1));
     expect(sent[0]).toMatchObject({ url: `/api/v1/workspaces/ws_1/releases/${REL}/approve`, method: "POST" });
   });
 
+  it("with services_switch false, says plainly it uploads the commit again, and never the kept copy", async () => {
+    show(read([rollback({ to: 3, live: 5 }, false)]));
+    const dialog = await open();
+    expect(dialog).toHaveTextContent(
+      "This is a rollback to release 3, commit a1b2c3d4e5f6. Podster uploads commit a1b2c3d4e5f6 again from Billing's repository and serves it as Billing's app, once it has checked again that release is allowed. Release 5 stops being served;",
+    );
+    expect(dialog).not.toHaveTextContent("kept copy");
+    expect(dialog).not.toHaveTextContent("builds nothing");
+  });
+
+  it("with services_switch missing, words it as an upload too", async () => {
+    show(read([rollback({ to: 3, live: 5 })]));
+    const dialog = await open();
+    expect(dialog).toHaveTextContent("Podster uploads commit a1b2c3d4e5f6 again from Billing's repository");
+    expect(dialog).not.toHaveTextContent("kept copy");
+  });
+
   it("is still worded as a rollback where the page couldn't name the releases", async () => {
-    const user = userEvent.setup();
-    show(read([rollback()]));
-    await user.click(screen.getByRole("button", { name: "Approve going back to commit a1b2c3d4e5f6" }));
-    const dialog = await screen.findByRole("alertdialog");
+    show(read([rollback(undefined, true)]));
+    const dialog = await open();
     expect(within(dialog).getByRole("heading")).toHaveTextContent("Approve going back to commit a1b2c3d4e5f6?");
     expect(dialog).toHaveTextContent("This is a rollback to an earlier release, commit a1b2c3d4e5f6. Podster serves that release's kept copy again");
     expect(dialog).toHaveTextContent("The release the app serves now stops being served");
-    expect(dialog).not.toHaveTextContent("uploads exactly commit");
+  });
+
+  it("says no release is taken off when nothing is served, and keeps the generic sentence for a failed read", () => {
+    const nothing = rollbackApprovalWords({ commit: "abc", room: "Billing", names: { to: 3, live: null, nothingLive: true }, switches: true });
+    expect(nothing).toContain("Nothing is served now, so no release is taken off the live site.");
+    expect(nothing).not.toContain("stops being served");
+    expect(rollbackApprovalWords({ commit: "abc", room: "Billing", names: { to: 3, live: null }, switches: true })).toContain("The release the app serves now stops being served");
+    expect(rollbackApprovalWords({ commit: "abc", room: "Billing", names: { to: null, live: 2 } })).toContain("Release 2 stops being served");
   });
 
   it("declines a rollback by its own words, and keeps the ordinary release's wording for anything else", async () => {
-    const user = userEvent.setup();
-    show(read([rollback({ to: 3, live: null }), { ...item({ rollback_env_version: null }), release: { ...item().release, id: `rel_${"b2".repeat(16)}`, rollback_env_version: null } }]));
+    show(read([rollback({ to: 3, live: null }, true), { ...item(), release: { ...item().release, id: `rel_${"b2".repeat(16)}`, rollback_env_version: null } }]));
     expect(screen.getByRole("button", { name: "Decline going back to commit a1b2c3d4e5f6" })).toBeInTheDocument();
     expect(screen.getByRole("article", { name: "Release of commit a1b2c3d4e5f6" })).toHaveAccessibleDescription("Release waiting for your approval");
-    await user.click(screen.getByRole("button", { name: "Approve release of commit a1b2c3d4e5f6" }));
-    const dialog = await screen.findByRole("alertdialog");
+    const dialog = await open("Approve release of commit a1b2c3d4e5f6");
     expect(dialog).toHaveTextContent("Podster uploads exactly commit a1b2c3d4e5f6 from Billing's repository");
     expect(dialog).not.toHaveTextContent("rollback");
   });
 
-  it("names the target and live release from the room's records, and nothing it can't find", () => {
+  it("names the target and live release from the room's records, nothing live only from a whole list, and nothing it can't find", () => {
     const id = (n: string) => `rel_${n.repeat(32)}`;
     const records = [
-      { id: id("9"), number: 6, served: false, rollbackTo: id("3") },
-      { id: id("5"), number: 5, served: true, rollbackTo: null },
-      { id: id("3"), number: 3, served: false, rollbackTo: null },
+      { id: id("9"), number: 6, served: false, state: "awaiting_approval", rollbackTo: id("3") },
+      { id: id("5"), number: 5, served: true, state: "served", rollbackTo: null },
+      { id: id("3"), number: 3, served: false, state: "replaced", rollbackTo: null },
     ];
-    expect(rollbackNames(id("9"), records)).toEqual({ to: 3, live: 5 });
-    expect(rollbackNames(id("9"), records.slice(0, 2))).toEqual({ to: null, live: 5 });
-    expect(rollbackNames(id("a"), records)).toEqual({ to: null, live: 5 });
-    expect(rollbackApprovalWords({ commit: "abc", room: "Billing", names: { to: null, live: 2 } })).toContain("Release 2 stops being served");
+    expect(rollbackNames(id("9"), records)).toEqual({ to: 3, live: 5, nothingLive: false });
+    expect(rollbackNames(id("9"), records.slice(0, 2))).toEqual({ to: null, live: 5, nothingLive: false });
+    expect(rollbackNames(id("a"), records)).toEqual({ to: null, live: 5, nothingLive: false });
+    const unpublished = [records[0], { ...records[1], served: false, state: "unpublished" }, records[2]];
+    expect(rollbackNames(id("9"), unpublished)).toEqual({ to: 3, live: null, nothingLive: true });
+    expect(rollbackNames(id("9"), unpublished, true)).toEqual({ to: 3, live: null, nothingLive: false });
+    // A newer release switching in: the one still recorded `served` is live until its marker comes back.
+    expect(rollbackNames(id("9"), [records[0], { ...records[1], served: false }, records[2]])).toEqual({ to: 3, live: 5, nothingLive: false });
   });
 
   it("passes axe with the rollback dialog open", async () => {
-    const user = userEvent.setup();
-    show(read([rollback({ to: 3, live: 5 })]));
+    show(read([rollback({ to: 3, live: 5 }, true)]));
     const rules = { rules: { "color-contrast": { enabled: false } } };
-    await user.click(screen.getByRole("button", { name: "Approve going back to commit a1b2c3d4e5f6" }));
-    expect((await axe.run(await screen.findByRole("alertdialog"), rules)).violations.map((v) => v.id)).toEqual([]);
+    expect((await axe.run(await open(), rules)).violations.map((v) => v.id)).toEqual([]);
   });
 });

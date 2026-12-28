@@ -159,8 +159,8 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const serviceRows = servicesRead.kind === "read" ? servicesRead.services.services : [];
   const parsedApprovals = approvalsRead?.ok ? parseApprovals(approvalsRead.data) : null;
   // A rollback's dialog names the release it goes back to and the one served now, from the room's release list read above.
-  const releaseRecords = releasesRead?.ok ? (parseReleaseList(releasesRead.data)?.releases ?? []) : [];
-  const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release, ...(isRollback(release) ? { rollback: rollbackNames(release.id, releaseRecords) } : {}) }));
+  const releaseList = releasesRead?.ok ? parseReleaseList(releasesRead.data) : null;
+  const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release, ...(isRollback(release) ? { rollback: releaseList ? rollbackNames(release.id, releaseList.releases, releaseList.more) : { to: null, live: null } } : {}) }));
   const hostname = hostnameRead ? hostnameAvailability(hostnameRead) : null;
   const domainRequest = hostname !== null && typeof hostname === "object" ? hostname.request : null;
   const previewHost = previewHostAnswer ? previewHostnameRead(previewHostAnswer) : null;

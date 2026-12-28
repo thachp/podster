@@ -4712,12 +4712,18 @@ function svcReleaseText() {
   const p = []; if (add.length) p.push('connects ' + add.join(' and ')); if (drop.length) p.push('disconnects ' + drop.join(' and '));
   return 'Databases: this release ' + p.join('; ') + '.';
 }
-// A rollback switches back to the kept release only while every database it was bound to is still connected (the switch
-// holds); otherwise Podster uploads that release again under today's databases, and the words name them.
+// A room keeps only one earlier script, the release just before the live one (decision 203, release_rollback::switch_target),
+// the same rule as the Rollback approval's rbaSwitches(). Going back to it switches to the kept copy only while every database
+// it was bound to is still connected (the switch holds). Going back further is a new release of that commit, in the web's words
+// for a go-back ("a new release of commit X, which customers had before"): Podster uploads it again under today's databases.
 function svcRollbackText(r) {
-  const had = S.svc.rel[r] || []; const now = svcConnected();
+  const had = S.svc.rel[r] || []; const now = svcConnected(); const today = now.length ? now.join(', ') : 'none';
+  if (r !== S.ship.live - 1) {
+    const c = RBA_COMMIT[r] ? 'commit <span class="mono">' + RBA_COMMIT[r].slice(0, 12) + '</span>' : 'that release\'s commit';
+    return 'Only release ' + (S.ship.live - 1) + ', the one just before the live one, has a kept copy. Going back to release ' + r + ' is a new release of ' + c + ', which customers had before: Podster uploads it again and binds today\'s databases: ' + today + '.';
+  }
   const lost = had.filter((b) => now.indexOf(b) < 0);
-  if (lost.length) return 'Databases: ' + lost.join(' and ') + (lost.length === 1 ? ' is' : ' are') + ' no longer connected, so going back uploads that release again and binds today\'s databases: ' + (now.length ? now.join(', ') : 'none') + '.';
+  if (lost.length) return 'Databases: ' + lost.join(' and ') + (lost.length === 1 ? ' is' : ' are') + ' no longer connected, so going back uploads that release again and binds today\'s databases: ' + today + '.';
   if (had.length === now.length) return '';
   return 'Databases: going back binds what that release had: ' + (had.length ? had.join(', ') : 'no databases') + '. If Podster has to upload it again, it binds today\'s databases instead.';
 }

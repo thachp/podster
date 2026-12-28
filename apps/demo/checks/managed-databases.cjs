@@ -41,8 +41,19 @@ module.exports = ({ src, indexHtml, views, section }) => {
   click({ act: 'svc-as' }); want('guest', 'Only people in this workroom, and its member agents, see the app&#39;s databases.'.replace('&#39;', '\''), 'Demo · back to Marco'); none('guest', 'ORDERS', 'SESSIONS', 'STORE', 'role="img"'); click({ act: 'svc-as' }); S.as = 'elena';
   // The release approval and the rollback say what changes
   S.svc.as = 'self'; S.shipTab = 'releases'; S.svc.rel[2] = ['SESSIONS']; S.ship.rbAsk = 2; __t.render(); if (html.indexOf('Databases: SESSIONS is no longer connected, so going back uploads that release again and binds today\'s databases: ORDERS.') < 0 || html.indexOf('binds what that release had: SESSIONS') >= 0) throw new Error('infra rollback line, switch fails'); S.ship.rbAsk = null; S.svc.rel[2] = [];
-  // The switch holds when every database the kept release had is still connected: release 1 had none.
-  S.ship.rbAsk = 1; __t.render(); if (html.indexOf('Databases: going back binds what that release had: no databases. If Podster has to upload it again, it binds today\'s databases instead.') < 0) throw new Error('infra rollback line, switch holds'); S.ship.rbAsk = null;
+  // The switch holds when every database the kept release had is still connected: release 2, just before the live one, had none.
+  S.ship.rbAsk = 2; __t.render(); if (html.indexOf('Databases: going back binds what that release had: no databases. If Podster has to upload it again, it binds today\'s databases instead.') < 0) throw new Error('infra rollback line, switch holds'); S.ship.rbAsk = null;
+  // Only the release just before the live one has a kept copy (decision 203, release_rollback::switch_target, as rbaSwitches()):
+  // going back to release 1 is a new release of its commit, uploaded again under today's databases, whatever the databases.
+  const R1 = 'Only release 2, the one just before the live one, has a kept copy. Going back to release 1 is a new release of commit <span class="mono">2b7d4f9a1c3e</span>, which customers had before: Podster uploads it again and binds today\'s databases: ';
+  S.ship.rbAsk = 1; __t.render(); want('rollback to release 1', 'Put release 1 back?', R1 + 'ORDERS.'); none('rollback to release 1', 'binds what that release had', 'If Podster has to upload it again', 'no longer connected');
+  S.svc.rel[1] = ['ORDERS']; __t.render(); want('release 1, its databases still connected', R1 + 'ORDERS.'); none('release 1, its databases still connected', 'binds what that release had'); S.svc.rel[1] = [];
+  S.svc.list.forEach((x) => { x.on = false; }); __t.render(); want('release 1, no database connected', R1 + 'none.'); S.svc.list.forEach((x) => { x.on = x.b === 'ORDERS'; });
+  // The kept copy is always the one just before whichever release is live; a release with no commit on record reads as "that release's commit".
+  S.ship.live = 2; S.ship.rbAsk = 1; __t.render(); want('release 1 just before the live one', 'Databases: going back binds what that release had: no databases.'); none('release 1 just before the live one', 'is a new release of');
+  S.ship.live = 5; S.ship.top = 5; S.ship.rbAsk = 4; __t.render(); want('no commit on record', 'Databases: going back binds what that release had: no databases.'); S.ship.rbAsk = 3; S.svc.rel[4] = ['ORDERS']; __t.render(); want('no commit on record', 'Only release 4, the one just before the live one, has a kept copy. Going back to release 3 is a new release of commit <span class="mono">4f2a9c1e7b3d</span>');
+  S.ship.live = 6; S.ship.top = 6; S.ship.rbAsk = 4; __t.render(); want('no commit on record', 'Going back to release 4 is a new release of that release\'s commit, which customers had before'); delete S.svc.rel[4];
+  S.ship.live = 3; S.ship.top = 3; S.ship.rbAsk = null;
   S.prev.pub = { build: 'bld_9a8b7c6d', commit: 'abcdef1234567890', at: 'today', by: 'Coding Agent', branch: null }; S.modal = 'pub-approve'; __t.render(); if (html.indexOf('Databases: this release connects ORDERS; disconnects SESSIONS.') < 0) throw new Error('infra approval line'); S.modal = null; S.prev.pub = null;
   S.trouble.svcFail = true; S.shipTab = 'infra'; __t.render(); want('quota', '<td>Failed · over the limit</td>'); S.trouble.svcFail = false;
   S.shipTab = 'releases'; S.toast = '';

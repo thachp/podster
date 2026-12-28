@@ -12,12 +12,12 @@ import type { RepoGrant, RoomRepository } from "../settings/repository-model";
 import type { RoomVisibilityValue } from "../settings/visibility-model";
 import { settingsHref } from "../settings/settings-model";
 import { ApprovalCard } from "../../../attention/release-approvals";
-import { parseApprovals, type ApprovalItem } from "../../../attention/attention-model";
+import { isRollback, parseApprovals, rollbackNames, type ApprovalItem } from "../../../attention/attention-model";
 import { previewHostnameRead, previewRead, previewState } from "./preview-model";
 import { PreviewSection } from "./preview-section";
 import { AppDomain, PreviewHostname } from "./custom-domain";
 import { ReleaseHistory, ReleaseStep } from "./release-step";
-import { historyRead, NOTHING, releaseNow, type HistoryRead, type ReleaseNow } from "./release-history";
+import { historyRead, NOTHING, parseReleaseList, releaseNow, type HistoryRead, type ReleaseNow } from "./release-history";
 import { candidateOf } from "./candidate-model";
 import { LiveBanner } from "./live-banner";
 import { ReleaseFailed, ReleaseGoing, TakenOff } from "./release-progress";
@@ -158,7 +158,9 @@ export default async function Ship({ params }: { params: Promise<{ id: string }>
   const servicesRead = appServicesRead(servicesAnswer);
   const serviceRows = servicesRead.kind === "read" ? servicesRead.services.services : [];
   const parsedApprovals = approvalsRead?.ok ? parseApprovals(approvalsRead.data) : null;
-  const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release }));
+  // A rollback's dialog names the release it goes back to and the one served now, from the room's release list read above.
+  const releaseList = releasesRead?.ok ? parseReleaseList(releasesRead.data) : null;
+  const approvals: ApprovalItem[] = (parsedApprovals?.releases ?? []).map((release) => ({ workspace: id, workspaceName: room.name, release, ...(isRollback(release) ? { rollback: releaseList ? rollbackNames(release.id, releaseList.releases, releaseList.more) : { to: null, live: null } } : {}) }));
   const hostname = hostnameRead ? hostnameAvailability(hostnameRead) : null;
   const domainRequest = hostname !== null && typeof hostname === "object" ? hostname.request : null;
   const previewHost = previewHostAnswer ? previewHostnameRead(previewHostAnswer) : null;

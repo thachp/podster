@@ -985,7 +985,11 @@ const S = {
     tstReqMoved: false,
     tstRmGone: false,
     tstRmKept: false,
+    tstRmNotAllowed: false,
+    tstRmNotFound: false,
+    tstRmRateLimited: false,
     tstRmRefused: false,
+    tstRmRevoked: false,
     tstRmUnknown: false,
     tstScanBad: false,
     tstStale: false,
@@ -3023,6 +3027,10 @@ function overlays() {
       ['tstRmKept', 'Remove gets no answer, and the file is still there', 'Remove on a file you attached gets no answer. The form reads the file again and finds it there, so it says the file is still there for now and offers Remove again; the lost remove may still land. Cancel says the same about the files it couldn\'t confirm, with the 7-day sentence.', 'testing', 'Try it in Testing'],
       ['tstRmUnknown', 'Remove gets no answer, and neither does the re-read', 'Remove on a file you attached gets no answer, and reading the file again fails too, so the form says it can\'t tell whether the file was removed. Submit stays off until another Remove of that file gets an answer, or the file leaves the list. Cancel says it can\'t tell, with the 7-day sentence.', 'testing', 'Try it in Testing'],
       ['tstRmRefused', 'Podster refuses a Remove', 'Remove on a file you attached is refused. The file stays listed and the form says nothing changed, with the 7-day sentence. Cancel says the files it couldn\'t remove couldn\'t be removed.', 'testing', 'Try it in Testing'],
+      ['tstRmNotAllowed', 'Podster refuses a Remove: not_allowed', 'A report filed elsewhere holds the file you remove, so only the workroom\'s owner or an admin may remove it now. As Marco or Rosa, Remove is refused with not_allowed: the file stays listed and the form says so, with the 7-day sentence. Elena is the owner, so her Remove goes ahead. Cancel says the files couldn\'t be removed.', 'testing', 'Try it in Testing'],
+      ['tstRmNotFound', 'Podster answers a Remove with file_not_found', 'Remove on a file you attached is answered 404 with file_not_found. Like the web, the form counts a file that isn\'t there as removed: the row goes, with no line.', 'testing', 'Try it in Testing'],
+      ['tstRmRevoked', 'Podster refuses a Remove: access_revoked', 'Remove on a file you attached is refused with access_revoked. The file stays listed and the form says you no longer have access to this workroom, with the 7-day sentence.', 'testing', 'Try it in Testing'],
+      ['tstRmRateLimited', 'Podster refuses a Remove: rate_limited', 'Remove on a file you attached is refused with rate_limited and a 30-second wait. The file stays listed and the form says too many requests, so nothing changed, and to wait 30 seconds, with the 7-day sentence.', 'testing', 'Try it in Testing'],
       ['tstNoAnswer', 'Podster doesn\'t answer when you submit a report', 'The report may already have been filed. The form says so and offers Try again, which can\'t file it twice. Cancel then leaves the files you attached, because the report may hold them.', 'testing', 'Try it in Testing'],
       ['tstNamedMore', 'More tasks wait on Rosa than Testing shows', 'Rosa, a guest, is a named tester on more untested tasks than Podster lists at once. Her Testing page shows the ones it has and says more are waiting on her than are shown here.', 'testing', 'Try it in Testing'],
       ['irwShort', 'Someone promises the last of the reward money first', 'While you raise a reward on an idea you accept, another acceptance uses what was left in the round. Your accept is refused and nothing changes; the reward shown when it was sent is still set aside.', 'ideas', 'Try it in Ideas'],
@@ -5992,17 +6000,28 @@ function tstAttach(f) {
    reads the file again: removed (or not found) and the row goes; any other state and the file "is still there for now", since the
    lost remove may still land; a failed re-read too and "We can't tell whether it was removed". The demo's three "What can go wrong"
    switches pick that re-read's answer, the strongest first (can't tell, then still there, then removed). A fourth switch has Podster
-   refuse the Remove outright: the web's explainRemove wording (here its general refusal), and Cancel's "couldn't be removed", which
+   refuse the Remove outright: the web's wording for that code (TST_RM_REFUSALS), and Cancel's "couldn't be removed", which
    wins over the lost answers since Podster answered. Every Remove is off while one is out, as in the web. Submit is off while a Remove
    or its re-read is out, and while any listed file's last Remove ended unknown; another Remove of that file, or the file leaving the
    list, frees it. The web gives up waiting after 9 s; the demo after 1.4 s. */
-const tstRmLost = () => S.trouble.tstRmRefused ? 'refused' : S.trouble.tstRmUnknown ? 'unknown' : S.trouble.tstRmKept ? 'kept' : S.trouble.tstRmGone ? 'gone' : '';
+/* A refusal's wording per code, as the web's evidence Remove: not_allowed only comes once a report holds the file and the caller isn't the
+   owner or a human admin (podster_policy::testing::authorize_evidence_removal), so the owner never sees it; access_revoked and the general line
+   as explainRemove; rate_limited from explainLink with the web's wait line (here a 30 s Retry-After). file_not_found (a 404) isn't a refusal:
+   the web counts it as removed (removeEvidence), so the row goes. One of these switches is on at a time. */
+const TST_RM_REFUSALS = [
+  ['tstRmNotAllowed', 'A report holds this file now, so only the workroom\'s owner or an admin can remove it. Nothing was removed.'],
+  ['tstRmRevoked', 'You no longer have access to this workroom.'],
+  ['tstRmRateLimited', 'Too many requests, so nothing changed. Wait 30 seconds and try again.'],
+  ['tstRmRefused', 'That didn\'t work, and nothing changed. Try again.']
+];
+const tstRmRefusal = () => { const r = TST_RM_REFUSALS.find((x) => S.trouble[x[0]] && !(x[0] === 'tstRmNotAllowed' && TST_PEOPLE[tstWho()][2] === 'owner')); return r ? r[1] : ''; };
+const tstRmLost = () => S.trouble.tstRmNotFound ? '' : tstRmRefusal() ? 'refused' : S.trouble.tstRmUnknown ? 'unknown' : S.trouble.tstRmKept ? 'kept' : S.trouble.tstRmGone ? 'gone' : '';
 const tstRmHeld = (f) => f.files.some((x) => x.rm === 'removing' || x.rm === 'unknown');
 function tstRemove(f, v) {
   const x = f.files.find((y) => String(y.id) === v); if (!x || x.st === 'uploading' || f.files.some((y) => y.rm === 'removing') || f.unknown) return;
   const lost = tstRmLost(); f.problem = '';
   if (!lost) { f.files.splice(f.files.indexOf(x), 1); x.st = 'removed'; x.rm = ''; return; }
-  if (lost === 'refused') { x.rm = ''; f.problem = 'That didn\'t work, and nothing changed. Try again. ' + TST_FILE_LINE; return; }
+  if (lost === 'refused') { x.rm = ''; f.problem = tstRmRefusal() + ' ' + TST_FILE_LINE; return; }
   x.rm = 'removing';
   setTimeout(() => {
     if (S.testing.form !== f || x.rm !== 'removing') return;
@@ -6751,6 +6770,7 @@ document.addEventListener('click', (e) => {
       if (k2 === 'dlvRuleWait' && S.trouble.dlvRuleWait) S.trouble.dlvRuleFail = false;
       if (k2 === 'dlvRuleFail' && S.trouble.dlvRuleFail) S.trouble.dlvRuleWait = false;
       if (k2 === 'ownerOnly') S.ownDisc = null;
+      if (/^tstRm(Refused|NotAllowed|NotFound|Revoked|RateLimited)$/.test(k2) && S.trouble[k2]) TST_RM_REFUSALS.map((x) => x[0]).concat('tstRmNotFound').forEach((x) => { if (x !== k2) S.trouble[x] = false; });
       if (/^mm[A-Z]/.test(k2)) mmTrouble(k2);
       const MACH = { offline: 'offline', nodocker: 'docker', update: 'update' };
       if (MACH[k2]) { Object.keys(MACH).forEach((m) => { if (m !== k2) S.trouble[m] = false; }); S.machine = S.trouble[k2] ? MACH[k2] : 'ok'; T(19).offline = S.trouble.offline; }

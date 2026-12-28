@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draftProblem, explainTesting, followUpTemplate, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel, testingRows, versionsFromRead } from "./model";
+import { draftProblem, explainEvidenceRemove, explainTesting, followUpTemplate, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel, testingRows, versionsFromRead } from "./model";
 import { showOf, statusFor, testingHref } from "./page-model";
 
 const SHA = "a1".repeat(20);
@@ -173,5 +173,14 @@ describe("the Testing page's filter", () => {
     expect([statusFor("fail"), statusFor("stale"), statusFor("all")]).toEqual(["failed", "stale", null]);
     expect(testingHref("ws_1", "stale", 7)).toBe("/w/ws_1/testing?show=stale&before=7");
     expect(testingHref("ws_1")).toBe("/w/ws_1/testing");
+  });
+});
+
+describe("explainEvidenceRemove", () => {
+  it("says a report holds the file for not_allowed, since its uploader may remove it until one does", () => {
+    expect(explainEvidenceRemove("not_allowed")).toBe("A report holds this file now, so only the workroom's owner or an admin can remove it. Nothing was removed.");
+  });
+  it.each(["file_not_found", "access_revoked", "rate_limited", "something_else"])("leaves %s to explainRemove", (code) => {
+    expect(explainEvidenceRemove(code)).toBeNull();
   });
 });

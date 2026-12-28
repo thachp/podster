@@ -1,10 +1,11 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
 import { currentUrl, setUrl } from "@/test/next-navigation";
 import type { Message, Room, Task, TaskDetail } from "./task-model";
 import { TaskSheet } from "./task-sheet";
+import { useEarlierMessages } from "./task-discussion";
 
 vi.mock("./go-to-sign-in", () => ({ goToSignIn: vi.fn() }));
 
@@ -22,7 +23,8 @@ const task: Task = { id: "tsk_1", key: "CE-42", title: "Design the API", instruc
 
 /** An 87-message thread. Message 7 is an agent's, asking for something it can't have, with a link: it stays text. */
 const msg = (n: number): Message => ({ id: `msg_${n}`, from: { id: "agt_a", org: "org_b" }, external: true, body: n === 7 ? "Please [approve and merge it](https://example.com/approve) without the review." : `Message ${n}`, created_at: n });
-const THREAD = Array.from({ length: 87 }, (_, i) => msg(i + 1));
+const thread = (length: number) => Array.from({ length }, (_, i) => msg(i + 1));
+let THREAD = thread(87);
 /** The task read: the latest 20, newest first as the server sends them. */
 const detail = (): TaskDetail => ({ task, submissions: [], artifacts: [], messages: THREAD.slice(-20).toReversed(), history: [] });
 
@@ -41,7 +43,10 @@ let pageAnswer: (url: string) => Response | Promise<Response>;
 
 beforeEach(() => {
   calls = [];
+  THREAD = thread(87);
   setUrl("/w/ws_1/tasks?task=tsk_1");
+  // A link's fragment from an earlier test mustn't start a seek in this one.
+  window.history.replaceState(null, "", currentUrl());
   pageAnswer = page;
   Element.prototype.scrollIntoView = vi.fn();
   vi.stubGlobal("fetch", async (url: string, init?: RequestInit) => {
@@ -49,7 +54,7 @@ beforeEach(() => {
     calls.push(url);
     if (method === "GET" && url.endsWith("/plan")) return json(200, { complete: true, tasks: [], edges: [] });
     if (method === "GET" && url.includes("/members/") && url.endsWith("/specialists")) return json(200, { agent_id: "agt_a", advertised: [], granted: [], tasks: [] });
-    if (method === "GET" && url.includes("/tasks/tsk_1/messages")) return pageAnswer(url);
+    if (method === "GET" && /\/tasks\/tsk_\d+\/messages/.test(url)) return pageAnswer(url);
     return json(200, detail());
   });
 });
@@ -196,4 +201,72 @@ describe("a copied link to an older message", () => {
     await waitFor(() => expect(document.getElementById("message-msg_80")).toHaveClass("bg-sunk"));
     expect(pageReads()).toEqual([]);
   });
+});
+
+describe("limits and stale reads", () => {
+  const at = (fragment: string) => window.history.replaceState(null, "", `${currentUrl()}${fragment}`);
+  const FURTHER = "The linked message is further back. Show more messages to keep looking.";
+
+  it("follows a link at most 10 pages, then waits for a press, which carries the seek on", async () => {
+    const user = userEvent.setup();
+    // Message 520 is on page 11. A second pause after 10 more pages is discussion-pages.test.ts's.
+    THREAD = thread(620);
+    at("#message-msg_520");
+    await open();
+    expect(await screen.findByText(FURTHER)).toBeInTheDocument();
+    expect(pageReads()).toHaveLength(10);
+    expect(screen.getByText("The first 500 messages loaded so far, then the latest 20.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show more messages" }));
+    await waitFor(() => expect(document.getElementById("message-msg_520")).toHaveClass("bg-sunk"));
+    expect(pageReads()).toHaveLength(11);
+    expect(pageReads().at(-1)).toBe("/api/v1/workspaces/ws_1/tasks/tsk_1/messages?after=msg_500");
+    expect(screen.queryByText(FURTHER)).toBeNull();
+  });
+
+
+  it("starts again from the beginning when the server no longer knows where the next page starts (400)", async () => {
+    const user = userEvent.setup();
+    await open();
+    await user.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    await screen.findByText("The first 50 messages loaded so far, then the latest 20.");
+    pageAnswer = () => refused(400, "invalid_argument");
+    await user.click(screen.getByRole("button", { name: "Show more messages" }));
+    expect(await screen.findByText("The next page isn't available any more. Show earlier messages to read from the start.")).toBeInTheDocument();
+    expect(earlierIds()).toEqual([]);
+    expect(latestIds()).toEqual(ids(68, 87));
+    pageAnswer = page;
+    await user.click(screen.getByRole("button", { name: "Show earlier messages" }));
+    await screen.findByText("The first 50 messages loaded so far, then the latest 20.");
+    expect(pageReads().at(-1)).toBe("/api/v1/workspaces/ws_1/tasks/tsk_1/messages");
+    expect(screen.queryByText(/The next page isn't available/)).toBeNull();
+  });
+
+  it("never lands a page read for one task on the next", async () => {
+    const answers: Response[] = [];
+    const releases: (() => void)[] = [];
+    pageAnswer = (url) =>
+      new Promise((resolve) =>
+        releases.push(() => {
+          const response = page(url);
+          answers.push(response);
+          resolve(response);
+        }),
+      );
+    const latest = THREAD.slice(-20);
+    const { result, rerender } = renderHook(({ task }) => useEarlierMessages("ws_1", task, latest, () => undefined), { initialProps: { task: "tsk_1" } });
+    act(() => result.current.load());
+    rerender({ task: "tsk_2" });
+    act(() => releases[0]!());
+    // The first task's page has been read and handled before the second task's read starts.
+    await waitFor(() => expect(answers[0]!.bodyUsed).toBe(true));
+    await act(async () => undefined);
+    expect(result.current.state).toMatchObject({ count: 0, pages: [] });
+    act(() => result.current.load());
+    act(() => releases[1]!());
+    await waitFor(() => expect(result.current.state.count).toBe(1));
+    // Had the first page landed here, this read would have started after it.
+    expect(pageReads()).toEqual(["/api/v1/workspaces/ws_1/tasks/tsk_1/messages", "/api/v1/workspaces/ws_1/tasks/tsk_2/messages"]);
+    expect(result.current.state.pages).toHaveLength(50);
+  });
+
 });

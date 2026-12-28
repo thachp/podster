@@ -5,7 +5,7 @@ import { cn } from "cn";
 import { AgentContent } from "@/components/agent-content/agent-content";
 import { Button } from "@/components/design-system/button";
 import { clientQuery } from "@/lib/gateway/client";
-import { cursorOf, failPage, hasEarlier, landPage, LATEST_MESSAGES, losePages, metLatest, NOTHING_EARLIER, seekMessage, shownMessages, startLoad, type EarlierState } from "./discussion-pages";
+import { cursorOf, failPage, hasEarlier, landPage, LATEST_MESSAGES, losePages, metLatest, NOTHING_EARLIER, pressLoad, restartPages, seekMessage, seekPaused, shownMessages, startLoad, type EarlierState } from "./discussion-pages";
 import { goToSignIn } from "./go-to-sign-in";
 import { Timestamp } from "./task-bits";
 import { anchorClass, ARRIVAL_MS, CopyLink, messageAnchor, type LinkTo } from "./task-links";
@@ -65,10 +65,13 @@ export function useEarlierMessages(workspace: string, taskId: string, latest: re
     inFlight.current = controller;
     const after = cursorOf(before);
     commit(startLoad(before));
+    // A page for a task that's no longer the one shown, or a read given up, never lands: checked when the answer arrives,
+    // not only when an effect cleans up, since the task can change in a render before that.
+    const gone = () => controller.signal.aborted || held.current.task !== taskId || inFlight.current !== controller;
     void (async () => {
       try {
         const result = await clientQuery<{ messages: Message[] }>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(taskId)}/messages${after ? `?after=${encodeURIComponent(after)}` : ""}`, { signal: controller.signal });
-        if (controller.signal.aborted) return;
+        if (gone()) return;
         inFlight.current = null;
         if (result.ok) {
           const seeking = held.current.state.seek;
@@ -80,6 +83,8 @@ export function useEarlierMessages(workspace: string, taskId: string, latest: re
           if (next === "more") readRef.current();
         } else if (result.status === 401) {
           goToSignIn();
+        } else if (result.status === 400) {
+          commit(restartPages());
         } else if (result.status === 403 || result.status === 404) {
           commit(losePages());
           setSpoken("");
@@ -87,13 +92,19 @@ export function useEarlierMessages(workspace: string, taskId: string, latest: re
           commit(failPage(held.current.state));
         }
       } catch {
-        if (controller.signal.aborted) return;
+        if (gone()) return;
         inFlight.current = null;
         commit(failPage(held.current.state));
       }
     })();
   }, [commit, taskId, workspace]);
   readRef.current = read;
+  // A press: a seek paused at its page limit may read as many again.
+  const load = useCallback(() => {
+    if (inFlight.current) return;
+    commit(pressLoad(held.current.state));
+    readRef.current();
+  }, [commit]);
 
   const seek = useCallback(
     (anchor: string) => {
@@ -124,7 +135,7 @@ export function useEarlierMessages(workspace: string, taskId: string, latest: re
     };
   }, [found]);
 
-  return { state: held.current.state, load: read, seek, back, marked, spoken };
+  return { state: held.current.state, load, seek, back, marked, spoken };
 }
 
 type DiscussionProps = { data: TaskDetail; me: string; names: Names; orgNames: Names; linkTo?: LinkTo; marked?: string | null; earlier?: EarlierMessages };
@@ -196,6 +207,8 @@ export function Discussion({ data, me, names, orgNames, linkTo, marked = null, e
           </p>
         ) : null}
         {state.seek && busy ? <p className="text-sm text-muted-foreground">Loading earlier messages to find the linked one…</p> : null}
+        {seekPaused(state) ? <p className="text-sm text-muted-foreground">The linked message is further back. Show more messages to keep looking.</p> : null}
+        {state.stale ? <p className="text-sm text-muted-foreground">The next page isn&apos;t available any more. Show earlier messages to read from the start.</p> : null}
         <div className="flex flex-wrap items-center gap-3">
           <Button ref={button} type="button" kind="ghost" size="sm" className="min-h-11 sm:min-h-8" aria-disabled={busy} onClick={() => (busy ? undefined : earlier?.load())}>
             {busy ? "Loading earlier messages" : more ? "Show more messages" : "Show earlier messages"}

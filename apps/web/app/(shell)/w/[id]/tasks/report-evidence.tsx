@@ -11,7 +11,7 @@ import { clientCommand } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { fileSize } from "@/lib/files/files";
 import { uploadFile, type UploadProgress } from "@/lib/uploads/client";
-import { CLEARS_ITSELF, evidenceState, explainEvidenceUpload, filesWithReport, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, type EvidenceFile } from "../testing/model";
+import { CLEARS_ITSELF, evidenceState, explainEvidenceRemove, explainEvidenceUpload, filesWithReport, MAX_EVIDENCE_BYTES, MAX_EVIDENCE_FILES, type EvidenceFile } from "../testing/model";
 
 const PHASES: Record<UploadProgress["phase"], string> = {
   hashing: "Checking the file…",
@@ -181,7 +181,7 @@ export function EvidenceFiles({ workspace, taskId, files, update, onBusy, onRemo
     if (removal.kind === "kept") replace(file.id, removal.file);
     const text =
       removal.kind === "refused"
-        ? explainRemove(removal.code, removal.status, removal.retryAfter)
+        ? (explainEvidenceRemove(removal.code) ?? explainRemove(removal.code, removal.status, removal.retryAfter))
         : removal.kind === "kept"
           ? "That file is still there for now. Try again."
           : "We can't tell whether it was removed. Try again.";

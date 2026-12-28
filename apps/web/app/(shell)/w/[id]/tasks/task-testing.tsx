@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { AgentContent } from "@/components/agent-content/agent-content";
 import { plainLine, plainName } from "@/components/agent-content/text";
+import { Toast } from "@/components/design-system/bits";
 import { Button } from "@/components/design-system/button";
 import { Notice } from "@/components/design-system/layout";
 import { Status } from "@/components/design-system/status";
@@ -16,7 +17,10 @@ import {
   CLEARS_ITSELF,
   explainReportFiles,
   explainTesting,
+  filedLine,
+  filesWithReport,
   followUpTemplate,
+  notifiedLine,
   isLink,
   MAX_LINKED,
   MAX_LINKS,
@@ -29,6 +33,7 @@ import {
   statusMeaning,
   statusText,
   targetLabel,
+  toldLine,
   type ItemResult,
   type Overall,
   type EvidenceFile,
@@ -41,7 +46,7 @@ import {
   type TestReportList,
   versionsFromRead,
 } from "../testing/model";
-import { isArchivedRoom, kindOf, nameOf, roleOf, type Names, type Room, type Submission, type Task } from "./task-model";
+import { isArchivedRoom, keyOf, kindOf, nameOf, roleOf, textNameOf, type Names, type Room, type Submission, type Task } from "./task-model";
 import type { PullRequestChange } from "./task-change";
 import { EvidenceFiles, removeUnfiled, ReportFiles } from "./report-evidence";
 
@@ -92,11 +97,14 @@ export type Sender = {
   held: (intent: string) => boolean;
   send: <R>(intent: string, path: string, body: Record<string, unknown>, method?: "POST" | "PUT") => Promise<GatewayResult<R> | null>;
   retry: (intent: string) => Promise<GatewayResult<unknown> | null>;
+  /** The body this intent was last sent with, so an answer, from Submit or Try again, can be matched to what was sent. */
+  lastBody: (intent: string) => Record<string, unknown> | null;
 };
 
 export function useSender(api: SheetApi<Loaded>): Sender {
   const keys = useRef(new Map<string, Held>());
   const flying = useRef(false);
+  const fired = useRef(new Map<string, Record<string, unknown>>());
   const [busy, setBusy] = useState(false);
   const [unknown, setUnknown] = useState<string | null>(null);
   async function fire<R>(intent: string, attempt: Attempt): Promise<GatewayResult<R> | null> {
@@ -107,6 +115,7 @@ export function useSender(api: SheetApi<Loaded>): Sender {
     const maybe = prior?.maybe ?? [];
     const unsettled = prior?.unsettled ?? false;
     keys.current.set(intent, { key: attempt.key, latest: attempt, maybe, unsettled });
+    fired.current.set(intent, attempt.body);
     try {
       const result = await api.run(() => clientCommand<R>(attempt.path, attempt.body, { method: attempt.method, idempotencyKey: attempt.key }), intent === "report" ? explainReport : explain);
       if (result?.ok || (!outcomeUnknown(result) && !unsettled)) {
@@ -136,6 +145,7 @@ export function useSender(api: SheetApi<Loaded>): Sender {
       const attempt = held?.maybe[0] ?? held?.latest;
       return attempt ? fire(intent, attempt) : Promise.resolve(null);
     },
+    lastBody: (intent) => fired.current.get(intent) ?? null,
   };
 }
 
@@ -154,6 +164,12 @@ function TryAgain({ sender, intent, onAnswer }: { sender: Sender; intent: string
     </p>
   );
 }
+
+/**
+ * Whether the room read lists the whole room to this viewer: crates/policy's `sees_whole_room`, a role whose effective task
+ * scope sees every task, as the read's own `access` says. Otherwise it lists only the viewer. Display only.
+ */
+const seesWholeRoom = (room: Room) => Boolean(room.access?.tasks) && !["own", "own_create"].includes(room.access?.tasks ?? "");
 
 /** Whether the viewer reports on any task they read: the owner, admins, and members who see the whole room. Display only. */
 const reportsBroadly = (room: Room, role: string | undefined) => role === "owner" || role === "admin" || (role === "member" && ["all", "all_create", "coordinate"].includes(room.access?.tasks ?? ""));
@@ -231,6 +247,12 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
   const reports = testing?.reports ?? 0;
   const updateFiles = useCallback((change: (files: EvidenceFile[]) => EvidenceFile[]) => setForm((now) => (now ? { ...now, files: change(now.files) } : now)), []);
   const sender = useSender(api);
+  // What happened after a command succeeded, as the demo's toast says it. Polite, and gone after a while.
+  const [said, setSaid] = useState<{ text: string; stamp: number } | null>(null);
+  const say = useCallback((text: string) => setSaid((now) => ({ text, stamp: (now?.stamp ?? 0) + 1 })), []);
+  const unsay = useCallback(() => setSaid(null), []);
+  // How many attached files each sent body left out, keyed by the body, so Try again's answer says the same as Submit's.
+  const leftOut = useRef(new Map<string, number>());
   /**
    * Reads the versions again after the server refused one as `version_unknown`, so the dead row goes from the picker, an open
    * form's and the next one's alike. A failed read keeps the list the server gave last; the server checks the target again.
@@ -269,14 +291,31 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
     setProblem(missing);
     if (missing) return;
     const body = reportBody(form, task.version, offered);
+    leftOut.current.set(JSON.stringify(body), form.files.length - filesWithReport(form.files).length);
     void sender.send<TestReport>("report", `${base}/tasks/${encodeURIComponent(task.id)}/test-reports`, body).then(afterReport);
   };
   /** A report send's answer, from Submit or Try again, also Try again after the form was cancelled. */
   const afterReport = (result: GatewayResult<unknown> | null) => {
     if (result?.ok) {
+      const filed = result.data as TestReport;
+      const sent = sender.lastBody("report");
+      const left = sent ? (leftOut.current.get(JSON.stringify(sent)) ?? 0) : 0;
+      leftOut.current.clear();
       setForm(null);
-      setOpen((result.data as TestReport).id);
-    } else if (result && !result.ok && result.code === "version_unknown") {
+      setOpen(filed.id);
+      // Names only from what the page already has; anyone it has no name for is called by their role on the task.
+      const nameFor = (id: string) => (Object.hasOwn(names, id) ? textNameOf(id, me, names) : null);
+      // Someone who left isn't told, as the API's `participant` says. Only a viewer who sees the whole room has a room read
+      // listing everyone (a guest's lists only themselves, and a public participant's names no owner), so only then is it
+      // checked; anyone else's line names the task's parties as they are.
+      const inRoom = seesWholeRoom(room) ? (id: string) => (id === room.owner ? !room.owner_left_at : (room.members ?? []).some((m) => m.principal_id === id)) : undefined;
+      const told = toldLine(task, me, nameFor, inRoom);
+      if (filed.target) say(filedLine(filed.target, keyOf(task), told, left, notifiedLine(task.requester, me, keyOf(task), nameFor, inRoom)));
+      return;
+    }
+    // A definite refusal released the key, so that body is never answered later: forget its count.
+    if (!sender.held("report")) leftOut.current.clear();
+    if (result && !result.ok && result.code === "version_unknown") {
       rereadVersions();
     } else if (form && result && (result.code === "file_not_available" || result.code === "file_not_found")) {
       // Say what each file is now, so the one to remove shows which it is.
@@ -362,10 +401,11 @@ export function TaskTesting({ api, me, names }: { api: SheetApi<Loaded>; me: str
       {list && list.reports.length > 0 ? (
         <ul aria-label="Test reports" className="flex flex-col rounded-[11px] border">
           {list.reports.map((report) => (
-            <ReportRow key={report.id} api={api} sender={sender} report={report} me={me} names={names} open={open === report.id} onToggle={() => setOpen(open === report.id ? null : report.id)} on={on && !archived} criteria={items} />
+            <ReportRow key={report.id} api={api} sender={sender} say={say} report={report} me={me} names={names} open={open === report.id} onToggle={() => setOpen(open === report.id ? null : report.id)} on={on && !archived} criteria={items} />
           ))}
         </ul>
       ) : null}
+      <Toast message={said?.text ?? null} stamp={said?.stamp} ms={8000} onDone={unsay} />
     </section>
   );
 }
@@ -516,7 +556,7 @@ function ReportForm({ task, items, versions, draft, setDraft, problem, saving, u
 }
 
 /** One report (the demo's `tstReportRow`): who, how, the version and the result; open, each item and what was written. */
-function ReportRow({ api, sender, report, me, names, open, onToggle, on, criteria }: { api: SheetApi<Loaded>; sender: Sender; report: TestReport; me: string; names: Names; open: boolean; onToggle: () => void; on: boolean; criteria: string[] }) {
+function ReportRow({ api, sender, say, report, me, names, open, onToggle, on, criteria }: { api: SheetApi<Loaded>; sender: Sender; say: (text: string) => void; report: TestReport; me: string; names: Names; open: boolean; onToggle: () => void; on: boolean; criteria: string[] }) {
   const [step, setStep] = useState<"link" | "follow" | "erase" | null>(null);
   const { workspace, task, room } = api.data;
   const tested = splitCriteria(report.criteria);
@@ -528,6 +568,11 @@ function ReportRow({ api, sender, report, me, names, open, onToggle, on, criteri
   const mayErase = !report.erased && !isArchivedRoom(room) && (mine || role === "owner" || role === "admin");
   const fails = report.overall !== "pass";
   const path = `/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks/${encodeURIComponent(task.id)}/test-reports/${encodeURIComponent(report.id)}`;
+  const afterErase = (result: GatewayResult<unknown> | null) => {
+    if (!result?.ok) return;
+    setStep(null);
+    say("Erased. The results stay in the history.");
+  };
   return (
     <li className="border-b last:border-b-0">
       <button type="button" aria-expanded={open} onClick={onToggle} className="flex w-full flex-wrap items-center gap-2.5 px-3 py-2.5 text-left hover:bg-sunk">
@@ -603,21 +648,21 @@ function ReportRow({ api, sender, report, me, names, open, onToggle, on, criteri
               </Button>
             ) : null}
           </div>
-          {step === "link" ? <LinkBug api={api} sender={sender} path={path} report={report} onDone={() => setStep(null)} /> : null}
-          {step === "follow" ? <FollowUp api={api} sender={sender} report={report} onDone={() => setStep(null)} /> : null}
+          {step === "link" ? <LinkBug api={api} sender={sender} say={say} path={path} report={report} onDone={() => setStep(null)} /> : null}
+          {step === "follow" ? <FollowUp api={api} sender={sender} say={say} report={report} onDone={() => setStep(null)} /> : null}
           {step === "erase" ? (
             <div className="flex flex-col gap-2 rounded-[11px] border bg-surface p-3">
               <b>Erase what this report says?</b>
-              <span className="text-sm text-muted-foreground">Its notes, item notes, tool and links are deleted, and can&apos;t be brought back. The results, the version and who reported stay, so the history and counts stay right.</span>
+              <span className="text-sm text-muted-foreground">Its notes, item notes, tool, links and files are deleted, and can&apos;t be brought back. The results, the version and who reported stay, so the history and counts stay right.</span>
               <div className="flex gap-2">
-                <Button kind="danger" size="sm" disabled={sender.busy} onClick={() => void sender.send(`erase:${report.id}`, `${path}/erase`, {}).then((result) => { if (result?.ok) setStep(null); })}>
+                <Button kind="danger" size="sm" disabled={sender.busy} onClick={() => void sender.send(`erase:${report.id}`, `${path}/erase`, {}).then(afterErase)}>
                   Erase
                 </Button>
                 <Button kind="ghost" size="sm" onClick={() => setStep(null)}>
                   Cancel
                 </Button>
               </div>
-              <TryAgain sender={sender} intent={`erase:${report.id}`} onAnswer={(result) => { if (result?.ok) setStep(null); }} />
+              <TryAgain sender={sender} intent={`erase:${report.id}`} onAnswer={afterErase} />
             </div>
           ) : null}
         </div>
@@ -631,7 +676,7 @@ const sameItems = (a: string[], b: string[]) => a.length === b.length && a.every
 type TaskRow = { id: string; title: string; key?: string | null };
 
 /** Link a bug (the demo's link step): another task in this room the reporter can read. Only people who can read both see it. */
-function LinkBug({ api, sender, path, report, onDone }: { api: SheetApi<Loaded>; sender: Sender; path: string; report: TestReport; onDone: () => void }) {
+function LinkBug({ api, sender, say, path, report, onDone }: { api: SheetApi<Loaded>; sender: Sender; say: (text: string) => void; path: string; report: TestReport; onDone: () => void }) {
   const { workspace, task } = api.data;
   const [tasks, setTasks] = useState<TaskRow[] | null>(null);
   const [chosen, setChosen] = useState("");
@@ -643,6 +688,14 @@ function LinkBug({ api, sender, path, report, onDone }: { api: SheetApi<Loaded>;
     return () => controller.abort();
   }, [workspace, task.id, report.linked_tasks]);
   const pick = chosen || tasks?.[0]?.id || "";
+  const afterLink = (result: GatewayResult<unknown> | null) => {
+    if (!result?.ok) return;
+    // The task last sent, as Try again resends it, never whatever the picker shows now.
+    const linked = String(sender.lastBody(`link:${report.id}`)?.task_id ?? pick);
+    const row = tasks?.find((t) => t.id === linked);
+    onDone();
+    say(`Linked ${row ? keyOf(row) : linked} as a bug. ${keyOf(task)} didn't move.`);
+  };
   return (
     <div className="flex flex-col gap-2 rounded-[11px] border bg-surface p-3">
       <b>Link a bug to this report</b>
@@ -655,27 +708,33 @@ function LinkBug({ api, sender, path, report, onDone }: { api: SheetApi<Loaded>;
         ))}
       </select>
       <div className="flex gap-2">
-        <Button size="sm" disabled={!pick || sender.busy} onClick={() => void sender.send(`link:${report.id}`, `${path}/tasks`, { task_id: pick }).then((result) => { if (result?.ok) onDone(); })}>
+        <Button size="sm" disabled={!pick || sender.busy} onClick={() => void sender.send(`link:${report.id}`, `${path}/tasks`, { task_id: pick }).then(afterLink)}>
           Link
         </Button>
         <Button kind="ghost" size="sm" onClick={onDone}>
           Cancel
         </Button>
       </div>
-      <TryAgain sender={sender} intent={`link:${report.id}`} onAnswer={(result) => { if (result?.ok) onDone(); }} />
+      <TryAgain sender={sender} intent={`link:${report.id}`} onAnswer={afterLink} />
     </div>
   );
 }
 
 /** Create a follow-up (the demo's follow-up step): an ordinary task, linked to this report. Nothing is copied unless kept here. */
-function FollowUp({ api, sender, report, onDone }: { api: SheetApi<Loaded>; sender: Sender; report: TestReport; onDone: () => void }) {
+function FollowUp({ api, sender, say, report, onDone }: { api: SheetApi<Loaded>; sender: Sender; say: (text: string) => void; report: TestReport; onDone: () => void }) {
   const { workspace, task } = api.data;
   const template = followUpTemplate(report, task.title);
   const [title, setTitle] = useState(template.title);
   const [body, setBody] = useState(template.body);
+  const afterCreate = (result: GatewayResult<unknown> | null) => {
+    if (!result?.ok) return;
+    const created = result.data as Partial<Task> | null;
+    onDone();
+    say(created?.id ? `Created ${keyOf({ id: created.id, key: created.key })}, a follow-up to ${keyOf(task)}. ${keyOf(task)} didn't move.` : `Created a follow-up to ${keyOf(task)}. ${keyOf(task)} didn't move.`);
+  };
   return (
     <div className="flex flex-col gap-2 rounded-[11px] border bg-surface p-3">
-      <b>Create a follow-up to this task</b>
+      <b>Create a follow-up to {keyOf(task)}</b>
       <span className="text-sm text-muted-foreground">An ordinary task, linked to this report. Nothing from the report is copied unless you keep it here.</span>
       <label className="flex flex-col gap-1 text-sm">
         Title
@@ -686,14 +745,14 @@ function FollowUp({ api, sender, report, onDone }: { api: SheetApi<Loaded>; send
         <textarea className="min-h-[140px] rounded-md border p-2" value={body} onChange={(event) => setBody(event.target.value)} />
       </label>
       <div className="flex gap-2">
-        <Button size="sm" disabled={!title.trim() || !body.trim() || sender.busy} onClick={() => void sender.send(`follow:${report.id}`, `/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks`, { title: title.trim(), instructions: body, follow_up_of: task.id, from_report: report.id }).then((result) => { if (result?.ok) onDone(); })}>
+        <Button size="sm" disabled={!title.trim() || !body.trim() || sender.busy} onClick={() => void sender.send(`follow:${report.id}`, `/api/v1/workspaces/${encodeURIComponent(workspace)}/tasks`, { title: title.trim(), instructions: body, follow_up_of: task.id, from_report: report.id }).then(afterCreate)}>
           Create task
         </Button>
         <Button kind="ghost" size="sm" onClick={onDone}>
           Cancel
         </Button>
       </div>
-      <TryAgain sender={sender} intent={`follow:${report.id}`} onAnswer={(result) => { if (result?.ok) onDone(); }} />
+      <TryAgain sender={sender} intent={`follow:${report.id}`} onAnswer={afterCreate} />
     </div>
   );
 }

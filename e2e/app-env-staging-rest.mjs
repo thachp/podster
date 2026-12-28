@@ -395,12 +395,15 @@ try {
       await said.waitFor({ state: "visible", timeout: 30_000 }).catch(() => {});
       const shown = await said.isVisible();
       const diff = await page.locator('ul[aria-label="Variable changes"]').count();
-      // Staging has previews on. Ship's model reaches the static notice only through a preview of the live task, or with
-      // previews off; a room whose release didn't come from a preview gets "Make a preview of the approved work first."
+      // Staging has previews on. Before PR 1402, Ship asked for a preview of work already live ("Make a preview of the
+      // approved work first."), which never reaches the static notice; from PR 1402 it says nothing new, with the static
+      // notice where the variables changed. A page still asking for a preview is recorded as waiting on 1402's deploy.
+      const nothingNew = await page.getByText("Nothing new to release. Customers have everything approved so far.").isVisible();
       const askedPreview = await page.getByText("Make a preview of the approved work first.").isVisible();
       const preview = await owner.dash("GET", `${W()}/preview`);
-      if (!shown && askedPreview) rec("ship", "Web (owner, Ship › Releases): the static notice", null, `not reached: previews are on (preview read ${preview.status}, preview ${preview.body?.preview === null ? "none" : "present"}) and the release didn't come from a preview, so the step asks for a preview first; variable-change lists=${diff}`);
-      else rec("ship", "Web (owner, Ship › Releases): the release step says the variables changed but a static site gets none, so there's nothing new to release, and lists no variable change", status === 200 && shown && diff === 0, `page=${status} says it=${shown} asks for a preview=${askedPreview} variable-change lists=${diff}`);
+      const seen = `page=${status} static notice=${shown} nothing new=${nothingNew} asks for a preview=${askedPreview} preview read=${preview.status} preview=${preview.body?.preview === null ? "none" : "present"} variable-change lists=${diff}`;
+      if (!shown && askedPreview) rec("ship", "Web (owner, Ship › Releases): the static notice", null, `waiting on PR 1402's deploy: Ship still asks for a preview of work already live; ${seen}`);
+      else rec("ship", "Web (owner, Ship › Releases): the release step says the variables changed but a static site gets none, so there's nothing new to release, and lists no variable change", status === 200 && shown && diff === 0, seen);
     });
   });
 

@@ -48,6 +48,13 @@ module.exports = () => {
   if (ids().join() !== range(1, 87)) fail('page 2, each message once: ' + ids().join());
   has('joined', 'Start of the discussion.'); lacks('joined', 'data-act="earlier-load"', 'role="alert"');
   if (html.indexOf('Start of the discussion.') > html.indexOf('id="message-msg_15_h1"')) fail('the start line is above the first message');
+  // Once the pages have met the latest 20, a link to a message that isn't there asks for nothing and says so; one that is, marks it.
+  visit('COT-15#message-msg_15_h999');
+  if (S.flash !== null || S.earlier[15].seek || S.earlier[15].land || S.earlier[15].missing !== 'message-msg_15_h999') fail('met: a missing message is said');
+  has('met, missing', 'The linked message isn\'t in this discussion.', 'Start of the discussion.'); if (ids().length !== 87) fail('met, missing keeps everything');
+  visit('COT-15#message-msg_15_h30'); if (S.flash !== 'message-msg_15_h30' || S.earlier[15].missing !== null) fail('met: a loaded message is marked');
+  lacks('met, found', 'isn\'t in this discussion'); has('met, found', '<div class="msg flash" id="message-msg_15_h30"');
+  S.flash = null; visit('task');
   // Every loaded message has its Copy link, in the grammar core reads.
   click({ act: 'anchor-copy', id: '15', a: 'message-msg_15_h3' }); if (!S.linkCopied.endsWith('/tasks/COT-15#message-msg_15_h3')) fail('copy link ' + S.linkCopied);
   // A new message moves the latest 20 on by one; what was loaded stays, so nothing is lost and nothing is shown twice.
@@ -88,13 +95,17 @@ module.exports = () => {
 
   // A refused read (403, or 404 for the task): what was loaded goes, with the latest 20, and the Discussion says so. No control.
   S.earlier = {}; visit('task'); click({ act: 'earlier-load', id: '15' }); land(); S.trouble.earlierRefused = true; click({ act: 'earlier-load', id: '15' }); land();
-  has('refused', '<p role="alert" style="margin:0">You can&#39;t see these messages any more.</p>'.replace('&#39;', '\''));
+  has('refused', '<p role="alert" style="margin:0">You can&#39;t see these messages any more. <button class="btn ghost" data-act="earlier-newest" data-id="15">Back to the newest</button></p>'.replace('&#39;', '\''));
+  lacks('refused, no composer', 'id="msg-draft"');
   if (ids().length) fail('a refusal clears what was loaded');
   lacks('refused', 'data-act="earlier-load"', 'Couldn\'t load earlier messages', 'Start of the discussion.');
   click({ act: 'earlier-load', id: '15' }); if (S.earlier[15].land) fail('a refused thread asks for nothing more');
   S.trouble.earlierRefused = false;
   // A link opened after a refusal doesn't ask again.
   visit('COT-15#message-msg_15_h10'); if (S.earlier[15].seek || S.earlier[15].land) fail('no seek after a refusal');
+  // Back to the newest: the task read's latest 20 again, the control and the composer back.
+  click({ act: 'earlier-newest', id: '15' }); if (ids().join() !== range(68, 87)) fail('back to the newest: ' + ids().join());
+  has('back to the newest', SHOW, 'id="msg-draft"'); lacks('back to the newest', 'any more');
 
   // "What can go wrong" offers the failure and the refusal, on #15.
   S.modal = 'trouble'; __t.render(); has('trouble', 'Earlier messages don&#39;t load'.replace('&#39;', '\''), 'You lose access to #15&#39;s messages'.replace('&#39;', '\''), 'href="#COT-15"'); S.modal = null;

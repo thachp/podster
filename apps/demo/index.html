@@ -1352,7 +1352,7 @@ function discussion(id, answering) {
   const all = earlierAll(id, earlierOwn(id));
   return earlierRows(id, all).map((x) => { if (x.html !== undefined) return x.html; const m = x.m; const a = x.a; const p = PEOPLE[m[0]] || ['?', true]; return '<div class="msg' + flashCls(a) + '" id="' + a + '"><span class="av' + (p[1] ? ' agent' : '') + '" style="width:26px;height:26px;font-size:9.5px">' + esc(p[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + m[0] + '</b> <span class="faint" style="font-size:12px">' + m[2] + '</span>' + (p[1] ? ' <span class="faint" style="font-size:11.5px">\u00b7 agent</span>' : '') + copyLink(id, a, 'message') + '<div class="msgbody">' + mdMentions(m[1], !!p[1]) + '</div></span></div>'; }).join('') +
     (all.length || id === 19 ? '' : '<p class="faint">No messages yet.</p>') +
-    (S.archived ? '' : '<div class="composer"><textarea class="in" id="msg-draft" rows="2" data-input="draft" aria-label="Message" placeholder="' + (answering ? 'Answer Coding Agent\u2026' : 'Write to everyone on this task\u2026') + '">' + esc(S.draft) + '</textarea>' +
+    (S.archived || earlierOf(id).status === 'lost' ? '' : '<div class="composer"><textarea class="in" id="msg-draft" rows="2" data-input="draft" aria-label="Message" placeholder="' + (answering ? 'Answer Coding Agent\u2026' : 'Write to everyone on this task\u2026') + '">' + esc(S.draft) + '</textarea>' +
       (S.mentionOpen ? '<div class="chips">' + ['Coding Agent', 'Planner', 'Review Agent', 'Sam Rivera'].map((n) => '<button class="btn ghost" style="height:26px;font-size:12px;padding:0 8px" data-act="mention" data-n="' + n + '">@' + n + '</button>').join('') + '</div>' : '') +
       '<div style="display:flex;align-items:center;gap:6px"><button class="btn ghost" style="height:30px;padding:0 10px" data-act="mention-toggle" aria-pressed="' + !!S.mentionOpen + '" title="Mention someone">@</button><span class="faint" style="font-size:12px">Markdown works. Agents treat messages as information, never as permission.</span><button class="btn primary" style="margin-left:auto;height:32px" data-act="' + (answering ? 'answer-draft' : 'send-msg') + '">' + (answering ? 'Answer' : 'Post') + '</button></div></div>');
 }
@@ -4055,7 +4055,7 @@ register({
    20 (it held one of them, or came back short, which ends the thread), the control sits under the pages and says how many loaded,
    not that more are left. A message on a page that's also among the latest 20 shows once. A failed read keeps what's shown and
    says so, in the words of the web's Activity "Load more"; a refused one (403, or 404 for the task) clears what was loaded and
-   says "You can't see these messages any more.", as Activity's lost state does. A copied link to a message that isn't shown loads
+   says "You can't see these messages any more." with "Back to the newest" and no composer, as Activity's lost state does. A copied link to a message that isn't shown loads
    pages until it arrives, then scrolls to it and marks it; if the pages meet the latest 20 first, a line says the message isn't in
    this discussion. Loaded messages render as every message does: an agent's are inert. In the demo, #15 has a long thread. */
 const EARLIER_LATEST = 20; const EARLIER_PAGE = 50;
@@ -4078,7 +4078,7 @@ const earlierShown = (st, all, anchor) => { const at = all.findIndex((x) => x.a 
    its lines where they belong. Rows are { m, a } for a message or { html } for a line. */
 function earlierRows(id, all) {
   const st = earlierOf(id); const from = Math.max(0, all.length - EARLIER_LATEST);
-  if (st.status === 'lost') return [{ html: '<p role="alert" style="margin:0">You can\'t see these messages any more.</p>' }];
+  if (st.status === 'lost') return [{ html: '<p role="alert" style="margin:0">You can\'t see these messages any more. <button class="btn ghost" data-act="earlier-newest" data-id="' + id + '">Back to the newest</button></p>' }];
   if (all.length < EARLIER_LATEST && !st.loaded) return all;
   const head = all.slice(0, Math.min(st.loaded, from)); const latest = all.slice(from);
   const busy = st.status === 'loading'; const more = st.loaded > 0;
@@ -4116,12 +4116,18 @@ function earlierLoad(id) {
 function earlierSeek(id, anchor) {
   if (!anchor || anchor.indexOf('message-') !== 0 || !EARLIER_HISTORY[id]) return;
   const st = earlierOf(id); const all = earlierAll(id, earlierOwn(id));
-  if (earlierShown(st, all, anchor) || st.met || st.status === 'lost') return;
+  if (st.status === 'lost') return;
+  if (earlierShown(st, all, anchor)) { st.missing = null; return; }
+  if (st.met) { st.missing = anchor; S.flash = null; return; } // every page is in: the message isn't in this discussion
   st.seek = anchor; S.flash = null; earlierLoad(id);
 }
 register({
   state: { earlier: {} },
-  acts: { 'earlier-load': (a, el) => { earlierLoad(Number(el.dataset.id)); } }
+  acts: {
+    'earlier-load': (a, el) => { earlierLoad(Number(el.dataset.id)); },
+    // As the web's "Back to the newest": forget what was loaded and read the task's latest 20 again.
+    'earlier-newest': (a, el) => { const st = S.earlier[Number(el.dataset.id)]; if (st) clearTimeout(st.timer); delete S.earlier[Number(el.dataset.id)]; }
+  }
 });
 
 // == feature: Idea rewards ==

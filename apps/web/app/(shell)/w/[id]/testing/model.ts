@@ -328,6 +328,15 @@ export function followUpTemplate(report: Pick<TestReport, "results" | "criteria"
 /** Said wherever an unfiled evidence file may be left behind, so nobody is stuck at the limit. The API's sweep is 7 days. */
 export const CLEARS_ITSELF = "A file no report names clears itself within 7 days of its upload.";
 
+/**
+ * A refusal to remove an evidence file (`removeFile`) that means something else than for other room files, or null for
+ * `explainRemove`'s words. Its uploader may remove it while no report holds it, and nobody else can see it then, so not_allowed
+ * only comes once a report holds it and the caller isn't the owner or a human admin (`authorize_evidence_removal`). Nothing was removed.
+ */
+export function explainEvidenceRemove(code: string): string | null {
+  return code === "not_allowed" ? "A report holds this file now, so only the workroom's owner or an admin can remove it. Nothing was removed." : null;
+}
+
 /** A refusal of an evidence upload (`createUpload` with `report_task_id`), or null for the upload's own words. Nothing was uploaded. */
 export function explainEvidenceUpload(code: string): string | null {
   switch (code) {

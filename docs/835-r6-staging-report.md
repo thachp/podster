@@ -151,6 +151,30 @@ Run 1's wording question was settled by the architect's ruling and built in PR 1
 
 - **No Podster bug was found.** The wording matched the copy as served, which uses the kept copy (`services_switch` true). The `services_switch` false wording, "Podster uploads commit … again", wasn't shown: this run had no rollback that needed a new upload.
 - Not covered: as in run 1.
+## Web check of going back by an upload, and the live banner's "Go back…" (2026-12-28)
+
+The other 2026-12-28 runs (PR 1391) only went back to the kept copy, and only from History. A room keeps one previous script (`release_config.kept_previous`). So going back to an older release than that is an upload, and the owner's approval is worded for an upload (`services_switch` false, PR 1392's wording). This check drove both ways in headless Chromium, as test people. The browser was started with the allow-listed environment from `e2e/child-env.mjs`. The script is `e2e/ship-rollback-reupload-staging.mjs`.
+
+- **Date:** 2026-12-28, 18:17 to 19:20 UTC, 63 minutes, against `gateway-staging.podster.dev` and `app-staging.podster.dev`. Staging was at `46862b1f`, as the coordinator said; this run didn't read the deployed version itself. Staging wasn't deployed or changed for it.
+- **Uploads:** four, in a room whose cap is 2 per hour. Releases 1 and 2 went out at once. Release 3 waited 3505 s, about 58 minutes, in `uploading` for a slot. The go-back to release 1 was the fourth upload, served 20 s after approval. The go-back to release 2 used the kept copy and took none.
+- **People and agents:** two test people (2 sign-ups, no 429), an owner and a room admin with merge and deploy grants, and agent `agt_35b794a7…`.
+- **Room:** `ws_2747a37cdb29481799bef1213254f81b` in the new test organization `org_0a9974e7ca274f538f444e3bca9e1abf`. It was public, with person review on, release on and a separate Release branch.
+- **GitHub:** `podsterdev/e2e-m6-rru-202612281817-483b` (ID 1515527305). **It was left for the owner to delete.** An earlier attempt at 18:15 stopped on the script's own mistake: it read the app's host before any release had made one. That attempt used 2 sign-ups and 1 upload in its own room, and it was cleaned up. Its repository, `podsterdev/e2e-m6-rru-202612281815-baa1`, was left too.
+- **Clean-up:** passed. Grants were taken back, release was switched off, the room was deleted (200, then a read answered 404), the agent was disconnected and both people were signed out. No credential appeared in the output.
+- **Result:** **29 passed, 0 failed, 0 not run.**
+
+| Stage | Result | What was seen |
+| --- | --- | --- |
+| Releases 1 to 3 | **PASS** | Each was a merge adding a page (`/one`, `/two`, `/three`), promoted, asked for by the admin and approved by the owner, all through the API. `rel_862af7c5…`, `rel_0fa03c8d…` and `rel_85b4a81e…` were served. Each time the marker named the new release, its page answered 200, and the release before read `replaced`. |
+| The live banner's "Something wrong? Go back…" | **PASS** | On the admin's Ship, the banner said "Release 3 is live" and offered the go-back. Its dialog was titled "Go back to release 2?" and named release 2's commit. It said the go-back needs approval by the owner or an admin, and that what release 3 added stays in the code. "Ask to go back" answered 200, and the page said it waits for approval. Read back: `rel_91710cd4…`, `awaiting_approval`, with `rollback_to` = release 2, while the marker still named release 3. |
+| Approving going back to the kept copy | **PASS** | The owner's card read "Going back to release 2". The dialog was titled "Approve going back to release 2?". It said "This is a rollback to release 2, commit …", "Podster serves release 2's kept copy again as …", "Serving the kept copy uploads nothing new and builds nothing." and that release 3 stops being served. It said neither "Podster uploads exactly commit" nor "Podster uploads commit … again from". The approval answered 200. It was served 4 s later, and the marker named **release 2's own release**: the kept copy, no upload. `/three` answered 404, `/two` 200, and release 3 read `replaced`. |
+| Ship after it | **PASS** | The banner said "Release 2 is live again" and "put back as release 4", and offered no banner go-back. |
+| Going back to release 1 from History | **PASS** | Release 1 isn't the kept copy. History offered "Go back to this" on its row, and the dialog named its commit. The ask answered 200, and the page said it waits for approval. Read back: `rel_d81c706f…`, `awaiting_approval`, with `rollback_to` = release 1. |
+| Approving going back by an upload | **PASS** | The owner's card read "Going back to release 1". The dialog was titled "Approve going back to release 1?". It said "This is a rollback to release 1, commit …", "Podster uploads commit … again from …'s repository" and that the live release stops being served. It **never mentioned the kept copy** and didn't say "uploads exactly". The approval answered 200. The go-back was uploaded and served. The marker named **the go-back itself** at release 1's commit, which means a new script, not release 1's. `/two` answered 404, `/one` 200, and the go-back to release 2 read `replaced`. |
+| Ship at the end | **PASS** | The banner said "Release 1 is live again" and "put back as release 5". History had five rows, with r5 Live, going back to r1, at release 1's commit. |
+
+- **No Podster bug was found.** Both wordings matched how the job then served the go-back: the kept copy's own release with no upload, then an upload as its own release.
+- **Not covered:** a go-back approved as the kept copy whose copy can't be used at the switch, which the dialog says becomes an upload; that needs a kept script made unusable. Also RB-06, phone widths, dark mode, screen readers and keyboard-only use.
 
 ## Web check of the would-discard panel and its "Roll back…" link (2026-12-28)
 

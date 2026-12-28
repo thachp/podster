@@ -80,9 +80,18 @@ const say = (line = "") => console.log(line);
 
 // Any 429 stops the run: nothing here waits a limit out.
 let limited = null;
+let retryAfter = null;
+/** When a limit resets, from a 429's Retry-After (seconds or a date), as an ISO time; null without one. */
+const resetAt = (value) => {
+  if (!value) return null;
+  const at = /^\d+$/.test(value.trim()) ? Date.now() + Number(value) * 1000 : Date.parse(value);
+  return Number.isFinite(at) ? new Date(at).toISOString() : null;
+};
 class NoWait extends Target {
-  fetch(url, init = {}) {
-    return super.fetch(url, { ...init, retry: false });
+  async fetch(url, init = {}) {
+    const response = await super.fetch(url, { ...init, retry: false });
+    if (response.status === 429) retryAfter ??= resetAt(response.headers.get("retry-after")) ?? "no Retry-After header";
+    return response;
   }
 }
 const T = new NoWait(BASE, { pollMs: 2000, onRequest: ({ url, status }) => status === 429 && (limited ??= new URL(url).pathname) });
@@ -99,7 +108,7 @@ const rec = (id, name, pass, detail = "") => {
 };
 class Stop extends Error {}
 const checkLimit = () => {
-  if (limited) throw new Stop(`429 from ${limited}`);
+  if (limited) throw new Stop(`429 from ${limited}; the limit resets at ${retryAfter ?? "an unknown time (no Retry-After seen)"}`);
 };
 const step = async (id, name, fn) => {
   checkLimit();
@@ -201,7 +210,11 @@ async function withPage({ width = 1440, height = 900, dark = false, clipboard = 
       dialogs += 1;
       dialog.dismiss().catch(() => {});
     });
-    page.on("response", (response) => response.status() === 429 && (limited ??= new URL(response.url()).pathname));
+    page.on("response", (response) => {
+      if (response.status() !== 429) return;
+      limited ??= new URL(response.url()).pathname;
+      retryAfter ??= resetAt(response.headers()["retry-after"]) ?? "no Retry-After header";
+    });
     const writes = [];
     page.on("request", (request) => {
       const { pathname } = new URL(request.url());
@@ -305,7 +318,7 @@ try {
   if (card.status !== 200) throw new Stop(`staging's agent configuration answered ${card.status}`);
   {
     const res = await T.http("/api/auth/sign-up/e2e", { method: "POST", headers: { authorization: `Bearer ${signupSecret}` } });
-    if (res.status === 429) throw new Stop("the test sign-up answered 429");
+    if (res.status === 429) throw new Stop(`the test sign-up answered 429; the limit resets at ${resetAt(res.headers.get("retry-after")) ?? "an unknown time (no Retry-After header)"}`);
     if (res.status !== 200) throw new Stop(`the test sign-up answered ${res.status}`);
     const cookie = res.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ");
     sessions.push(cookie);

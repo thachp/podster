@@ -456,6 +456,35 @@ describe("release approvals (M6 step 10(b))", () => {
     expect(result.approvals).toMatchObject({ state: "read", items: [], uncheckedRooms: 2 });
     expect(result.gaps?.approvalsUnchecked).toEqual(list.slice(MAX_APPROVAL_ROOMS).map((item) => item.workspace_id));
   });
+
+  // The architect's ruling of 2026-12-28 (PR 1391's staging run): a rollback's dialog names the release it goes back to.
+  it("reads one page of releases only for a room with a rollback waiting, and names its target and the live release", async () => {
+    const record = (id: string, number: number, over: Record<string, unknown> = {}) => ({ id: `rel_${id.padStart(32, "0")}`, number, task_id: "tsk_1", commit_sha: SHA, state: "replaced", served: false, requested_at: number, approved_at: number, served_at: number, finished_at: null, rollback_to: null, failure_code: null, ...over });
+    const { query, asked } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [approval("9", 10, { rollback_env_version: 1 })], more: false }),
+      "/api/v1/workspaces/ws_2/release-approvals": ok({ releases: [approval("8", 5, { rollback_env_version: null })], more: false }),
+      "/api/v1/workspaces/ws_1/releases": ok({ releases: [record("9", 6, { state: "awaiting_approval", served_at: null, rollback_to: `rel_${"3".padStart(32, "0")}` }), record("5", 5, { state: "served", served: true }), record("3", 3)], next_cursor: null }),
+      "/api/v1/workspaces/ws_": page([]),
+      "/api/v1/workspaces": rooms(room("ws_1", "owner"), room("ws_2", "owner")),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(asked.filter((path) => path.endsWith("/releases"))).toEqual(["/api/v1/workspaces/ws_1/releases"]);
+    expect(result.approvals).toMatchObject({ state: "read", items: [{ workspace: "ws_1", rollback: { to: 3, live: 5 } }, { workspace: "ws_2" }] });
+    expect(result.approvals.state === "read" && "rollback" in result.approvals.items[1]).toBe(false);
+  });
+
+  it("names nothing when the releases page fails, and still marks the rollback", async () => {
+    const { query } = stub({
+      "/api/v1/inbox": ok(emptyInbox),
+      "/api/v1/workspaces/ws_1/release-approvals": ok({ releases: [approval("9", 10, { rollback_env_version: 0 })], more: false }),
+      "/api/v1/workspaces/ws_1/releases": fail(500),
+      "/api/v1/workspaces/ws_": page([]),
+      "/api/v1/workspaces": rooms(room("ws_1", "owner")),
+    });
+    const result = await loadAttention(query, "per_me");
+    expect(result.approvals).toMatchObject({ state: "read", items: [{ workspace: "ws_1", rollback: { to: null, live: null } }] });
+  });
 });
 
 describe("Today's other cards and quiet lines (DEMO-TO-WEB.md slice 4)", () => {

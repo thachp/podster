@@ -282,6 +282,21 @@ describe("where the release stands now (gap item 4)", () => {
     vi.unstubAllGlobals();
   });
 
+  // The architect's ruling of 2026-12-28 (PR 1391's staging run): the approval dialog says it's a rollback, to which release.
+  it("words a waiting rollback's approval by the release it goes back to and the one it takes off, from the release list", async () => {
+    owner();
+    releases(rec(5, "awaiting_approval", false, { rollback_to: ID(3) }), rec(4, "served", true), rec(3, "replaced"));
+    state.replies.set("/api/v1/workspaces/ws_1/release-approvals", { ok: true, data: { releases: [{ id: ID(5), task_id: "tsk_z", commit_sha: "3".repeat(40), state: "awaiting_approval", requested_by: "per_owner", requested_at: 5, env_version: 0, env_static: true, env_changes: null, rollback_env_version: 0, rollback_env: null }], more: false } });
+    await show();
+    const waiting = screen.getByRole("list", { name: "Releases waiting for approval" });
+    await userEvent.click(within(waiting).getByRole("button", { name: "Approve going back to commit 333333333333" }));
+    const dialog = await screen.findByRole("alertdialog");
+    expect(dialog).toHaveTextContent("Approve going back to release 3?");
+    expect(dialog).toHaveTextContent("Podster serves release 3's kept copy again");
+    expect(dialog).toHaveTextContent("Nothing new is uploaded and nothing is built. Release 4 stops being served");
+    expect(dialog).not.toHaveTextContent("uploads exactly commit");
+  });
+
   it("offers no Go back without the viewer's own deployment grant, in a private room or in an archived one", async () => {
     for (const setup of [
       () => state.replies.set("/api/v1/workspaces/ws_1/repository/grants", { ok: true, data: { grants: [] } }),

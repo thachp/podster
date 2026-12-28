@@ -5,7 +5,8 @@ import type { NotificationItem, NotificationPage } from "../notifications/notifi
 import { isRecord } from "../w/[id]/tasks/payment-model";
 import { flaggedFor, IDEA_NOTICES_PATH, ideaCardOf, ideaRoomsOf, ideasInboxPath, liveCandidates, liveStandOf, MAX_LIVE_CHECKS, MAX_LIVE_ROOMS, MAX_PAYMENT_READS, mergedAtOf, movingOf, paymentNoticesOf, testReportNoticesOf, updatesOf, UPDATES_PATH, workLogNoticesOf, type IdeaCard, type PaymentCard, type RoomTask, type Updates } from "./today-model";
 import { RULES_ATTENTION_PATH, rulesAttentionOf, type RulesAttention } from "./runner-rules-today";
-import { asksForApprovals, parseApprovals, reviewsFor, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
+import { asksForApprovals, isRollback, parseApprovals, reviewsFor, rollbackNames, type ApprovalItem, type Inbox, type ReviewItem, type RoomEntry } from "./attention-model";
+import { parseReleaseList } from "../w/[id]/ship/release-history";
 
 type Query = <T>(path: string) => Promise<GatewayResult<T>>;
 
@@ -21,7 +22,9 @@ type Query = <T>(path: string) => Promise<GatewayResult<T>>;
  * Release approvals (M6 step 10(b)) add 1 read while release is off for the deployment, which is everywhere today, when
  * the first room the person owns or administers answers: it answers as a route that doesn't exist, and that says it for
  * every room. If that room can't be read (the person left it, say), the rest are asked too, so it is at most
- * `MAX_APPROVAL_ROOMS`, off or on: at most 46 a render at these limits.
+ * `MAX_APPROVAL_ROOMS`, off or on: at most 46 a render at these limits. A room with a rollback waiting adds 1 page of its
+ * releases, so the rollback's dialog can name the release it goes back to and the one served now (the architect's ruling of
+ * 2026-12-28): only where one waits, so none today and at most `MAX_APPROVAL_ROOMS` more.
  *
  * Today (DEMO-TO-WEB.md slice 4) adds, only while release answers for the deployment, for at most `MAX_LIVE_ROOMS` rooms
  * the person owns or administers, 1 configuration read each and, where release is on, 1 page of its newest completed tasks,
@@ -433,6 +436,15 @@ async function loadApprovals(query: Query, listed: RoomEntry[], roomNames: Recor
       gaps.approvalsFull.push(workspace);
     }
     for (const release of parsed.releases) items.push({ workspace, workspaceName: roomNames[workspace] ?? workspace, release });
+  });
+  // A rollback's names, from 1 page of each such room's releases. A read that fails names nothing, and the dialog still says
+  // it is a rollback, in words that need no number.
+  const rollbackRooms = [...new Set(items.filter((entry) => isRollback(entry.release)).map((entry) => entry.workspace))];
+  const pages = await Promise.all(rollbackRooms.map((workspace) => query<unknown>(`/api/v1/workspaces/${encodeURIComponent(workspace)}/releases`)));
+  rollbackRooms.forEach((workspace, index) => {
+    const page = pages[index];
+    const records = page.ok ? (parseReleaseList(page.data)?.releases ?? []) : [];
+    for (const entry of items) if (entry.workspace === workspace && isRollback(entry.release)) entry.rollback = rollbackNames(entry.release.id, records);
   });
   items.sort((a, b) => b.release.requested_at - a.release.requested_at);
   return { state: "read", items, failedRooms, fullRooms, uncheckedRooms: rooms.length - asked.length };

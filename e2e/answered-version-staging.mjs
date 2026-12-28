@@ -20,10 +20,10 @@
 //
 // - Team: Coordinator access for A, then Make admin (two in a row); A changes the tags, then O's Remove admin (an
 //   authority command) is refused.
-// - Overview: two tags, then the goal (three in a row); a tag added and removed at once; A changes the goal, then O's
+// - Overview: three tags, then the goal (four in a row); a tag added and removed at once; A changes the goal, then O's
 //   new tag is refused.
 // - Settings: the Cycles switch, then the Design switch (two in a row); the Testing switch flipped twice (it must end
-//   where it started); A turns Testing on, then O's Deliverables switch is refused; A changes the goal, then O's Make
+//   where it started); two Runner rules edits in Rules (both kept); A turns Testing on, then O's Deliverables switch is refused; A changes the goal, then O's Make
 //   public (visibility, an authority command, naming the preview's hash) is refused.
 // - Release (Settings, Code and releases): Switch release on, then Switch release off (two in a row). Needs a ready managed
 //   repository and a public room, so the run asks for a podsterdev repository (it stays on GitHub) and makes the room
@@ -372,6 +372,7 @@ try {
       const { answers, conflicts } = await inARow(page, ctl, [
         { method: "PUT", re: /\/tags$/, act: tag("alpha") },
         { method: "PUT", re: /\/tags$/, act: tag("beta") },
+        { method: "PUT", re: /\/tags$/, act: tag("gamma") },
         {
           method: "PUT",
           re: /\/brief$/,
@@ -384,9 +385,9 @@ try {
       ]);
       const read = await roomRead();
       const tags = read.tags ?? [];
-      const all = ["by-admin", "alpha", "beta"].every((t) => tags.includes(t));
-      rec("overview", "Overview: a tag, another tag, then the goal, in one page load: all three saved, no conflict", allOk(answers) && conflicts === 0 && secondHeld(answers) && read.goal === "Cache the build", `${pairLine(answers, conflicts)}; goal saved=${read.goal === "Cache the build"}`);
-      rec("overview", "Overview: the second tag keeps the first (the tags read back hold by-admin, alpha and beta)", all, `tags read back=${JSON.stringify(tags)}`);
+      const all = ["by-admin", "alpha", "beta", "gamma"].every((t) => tags.includes(t));
+      rec("overview", "Overview: three tags, then the goal, in one page load: all four saved, no conflict", allOk(answers) && conflicts === 0 && secondHeld(answers) && read.goal === "Cache the build", `${pairLine(answers, conflicts)}; goal saved=${read.goal === "Cache the build"}`);
+      rec("overview", "Overview: each tag keeps the ones before (the tags read back hold by-admin, alpha, beta and gamma)", all, `tags read back=${JSON.stringify(tags)}`);
     });
   });
   await step("overview", "add then remove a tag", async () => {
@@ -419,7 +420,7 @@ try {
         re: /\/tags$/,
         act: async () => {
           const box = page.getByRole("textbox", { name: "New tag" });
-          await box.fill("gamma");
+          await box.fill("epsilon");
           await box.press("Enter");
         },
       });
@@ -458,6 +459,23 @@ try {
       ]);
       const now = (await owner.dash("GET", `${R()}/testing/settings`)).body?.enabled;
       rec("settings", "Settings: the Testing switch flipped twice in one page load: both saved, no conflict, and it ends where it started (the second flip isn't composed from the stale read)", allOk(answers) && conflicts === 0 && secondHeld(answers) && typeof was === "boolean" && now === was, `${pairLine(answers, conflicts)}; testing ${was}->${now}`);
+    });
+  });
+  await step("settings", "two Runner rules edits", async () => {
+    const before = (await owner.must("GET", `${R()}/runner-rules`)).rules;
+    await withPage(owner, async (page, ctl) => {
+      await open(page, `/w/${room}/settings?section=rules`);
+      const edit = (label) => async () => {
+        await page.getByRole("switch", { name: label, exact: true }).click({ timeout: 15_000 });
+        await page.getByRole("region", { name: "Unsaved Runner rules" }).getByRole("button", { name: /^Save \d+ change/ }).click({ timeout: 15_000 });
+      };
+      const { answers, conflicts } = await inARow(page, ctl, [
+        { method: "PUT", re: /\/runner-rules$/, act: edit("Require approval before each run") },
+        { method: "PUT", re: /\/runner-rules$/, act: edit("Owner checks each run before it's sent") },
+      ]);
+      const after = (await owner.must("GET", `${R()}/runner-rules`)).rules;
+      const both = after?.require_attended === !before?.require_attended && after?.outputs_review === !before?.outputs_review;
+      rec("settings", "Settings › Rules: two Runner rules edits in one page load: both saved, no conflict, and the second keeps the first", allOk(answers) && conflicts === 0 && secondHeld(answers) && both, `${pairLine(answers, conflicts)}; approval ${before?.require_attended}->${after?.require_attended} owner checks ${before?.outputs_review}->${after?.outputs_review}`);
     });
   });
   await step("settings", "someone else, a switch", async () => {

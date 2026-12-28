@@ -1,6 +1,6 @@
 # Answered-version fixes: staging check
 
-There are two runs. [Run 2](#run-2-2026-12-26-after-pr-1387) is the rerun after PR 1387's fix. Run 1 below found the bug that PR 1387 fixes, and is kept as history.
+There are three runs, newest last. [Run 3](#run-3-2026-12-28-after-pr-1387) is the clean rerun on PR 1387's fix: 26 passed, 0 failed. [Run 2](#run-2-2026-12-26-after-pr-1387) was spoiled by the machine's load and the network. Run 1 found the bug that PR 1387 fixes. Runs 1 and 2 are kept as history.
 
 ## Run 1, 2026-12-26 05:11 UTC
 
@@ -127,3 +127,66 @@ Clean-up passed: release was off, the room was made private and deleted (a read 
 - Runner rules edited twice in a row. No check was added; the switch-flip check was added instead.
 - Every someone-else case on this deployment. They passed in run 1, at `957f71ac`.
 - The Deliverables expectation fix. Its check couldn't test anything here, because A's change was refused.
+
+## Run 3, 2026-12-28, after PR 1387
+
+This run was on staging at `26a85a97`, which includes PR 1387, according to the coordinator; this run didn't read the deployed version itself. `origin/main` hadn't moved, so the branch already contained it.
+
+- **Time:** 16:32 to 16:35 UTC. The 1-minute load average was 9 when it started, and this was the only script run.
+- **People:** 2 sign-ups, with no 429.
+- **IDs:** room `ws_5cec903fe28940f3962980bf2f2bc389`, deleted at the end; organization `org_dafe0bbb3cdd4e5997009f4306308d4f`; repository `podsterdev/e2e-m6-qaav-202612281633-2c68`, left on GitHub.
+
+Since run 2, the script has four changes:
+
+- Overview's pair is now **three tags, then the goal**.
+- A new check makes **two Runner rules edits** in a row in Settings › Rules: Require approval before each run, then Owner checks each run before it's sent, each saved on its own.
+- The **admin fallback** runs whatever the Team page did, and stops the run if it fails.
+- A someone-else check **skips O's change** when A's change was refused.
+
+**Result: 26 passed, 0 failed. No product bug was found.**
+
+### Two in a row
+
+Every answer was 200 and there were no conflict messages. At every later send, at least one refresh was still held.
+
+| Screen | Changes | Refreshes held at the later sends | Read back |
+| --- | --- | --- | --- |
+| Team | Coordinator access, then Make admin | 1 | A is admin |
+| Overview | `alpha`, `beta`, `gamma`, then the goal | 1, 2, 3 | tags `by-admin, alpha, beta, gamma`; goal saved |
+| Overview | add `delta`, then remove it at once | 1 | the list as it was before |
+| Settings | Cycles on, then Design on | 1 | both on |
+| Settings | the Testing switch flipped twice | 1 | off to off |
+| Settings › Rules | two Runner rules edits | 1 | both switches went false to true |
+| Release | on, then off | 1 | off, version 0 to 2 |
+| Design | Anyone with the link, then Room only | 1 | Room only, version 0 to 2 |
+| Ideas | Archive, then Restore | 1 | not archived, version 2 to 4 |
+| Decisions | Accept, Deprecate, Archive | 1, 2 | deprecated and archived |
+| Cycles | edit the goal, then end | 1 | goal saved, ended |
+
+### Someone else
+
+In all nine cases A's change answered 200, O's change answered 409 `version_conflict`, and exactly one conflict message showed. In every case the read-back kept A's change:
+
+- **Team:** Remove admin was refused (authority); A is still admin.
+- **Overview:** a new tag was refused; A's goal stayed.
+- **Settings:**
+  - the Deliverables switch was refused; it stayed on, as staging starts new rooms.
+  - Make public was refused (visibility, authority); the room stayed private.
+- **Ship:** the release branch was refused; release stayed off with no branch, at A's version. No setup started.
+- **Design:** O's change was refused; the Demo stayed public, at A's version.
+- **Ideas:** Archive was refused ("Someone decided first").
+- **Decisions:** Reject was refused; the decision stayed accepted.
+- **Cycles:** O's edit was refused; A's goal stayed.
+
+The Deliverables expectation fix passed here for the first time.
+
+Clean-up passed: the Demo went back to Room only, release was off, the room was made private and deleted (a read gave 404 afterwards), and both people were signed out. No secret or session appeared in the output.
+
+### Not covered by run 3
+
+- **The two new safeguards never fired.** Every A change was accepted and the web made A an admin, so the admin fallback and the skip on a refused change both ran without being triggered.
+- **A successful separate release branch,** as in run 1.
+- **Timing without held refreshes, other browsers and sizes, and logs.**
+- **Leftovers from earlier runs, not checked:**
+  - Whether run 2's release branch setup left rulesets or a `release-qa` branch on `podsterdev/e2e-m6-qaav-202612262228-18d8`.
+  - The repositories from runs 1 and 2, which are still on GitHub.

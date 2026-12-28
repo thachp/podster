@@ -175,3 +175,28 @@ The other 2026-12-28 runs (PR 1391) only went back to the kept copy, and only fr
 
 - **No Podster bug was found.** Both wordings matched how the job then served the go-back: the kept copy's own release with no upload, then an upload as its own release.
 - **Not covered:** a go-back approved as the kept copy whose copy can't be used at the switch, which the dialog says becomes an upload; that needs a kept script made unusable. Also RB-06, phone widths, dark mode, screen readers and keyboard-only use.
+
+## Web check of the would-discard panel and its "Roll back…" link (2026-12-28)
+
+The RB-05 rerun showed `release_would_discard_live` through the API only, and no run had shown its "Not published" panel in a browser. This check used the RB-05 recipe to show that panel and its "Roll back…" link (`apps/web` ship/release-step.tsx) in headless Chromium, as test people. The browser was started with the allow-listed environment from `e2e/child-env.mjs`. The script is `e2e/ship-would-discard-web-staging.mjs`.
+
+- **Date:** 2026-12-28, 19:25 to 20:27 UTC, 62 minutes, against `gateway-staging.podster.dev` and `app-staging.podster.dev`. Staging was as last deployed; the coordinator named `46862b1f`, and this run didn't read the deployed version. Staging wasn't deployed or changed for it.
+- **Uploads:** three, in a room capped at 2 per hour. Releases 1 and 2 went out at once. The preview was the third, served 3498 s after it was asked for: it waited for a slot. The go-back used the kept copy and took none.
+- **People and agents:** two test people (2 sign-ups, no 429), an owner and a room admin with merge and deploy grants, and agent `agt_d12fb0fa…`.
+- **Room:** `ws_d9fec4111a394287a624a791d145be45` in the new test organization `org_127369be787c44e3b4b238cbc6c091e1`. It was public with person review on.
+- **GitHub:** `podsterdev/e2e-m6-wdw-202612281925-21f9` (ID 1515601361). **It was left for the owner to delete.**
+- **Clean-up:** passed. Grants were taken back, release was switched off, the room was deleted (200, then a read answered 404), the agent was disconnected and both people were signed out. No credential appeared in the output.
+- **Result:** **24 passed, 0 failed, 0 not run.**
+
+| Stage | Result | What was seen |
+| --- | --- | --- |
+| Release 1 | **PASS** | The base merge was released from the Preview branch: a task-form request by the admin, approved by the owner, through the API. `rel_a8c818cd…` was served, and the marker named it. |
+| Release 2 | **PASS** | A separate Release branch was set up (ready in 16 s). A merge adding `/spanish` was promoted (merged in 13 s, as `726b59e2`), then asked for and approved through the API. `rel_db316c4f…` was served. The marker named it, `/spanish` answered 200, and release 1 read `replaced`. |
+| Would-discard setup | **PASS** | Release was set back to the Preview branch (configuration version 3), and a merge adding `/khmer` landed there. The candidate was that merge, reading **`would_discard_live`**. A task preview of it was made through the API, so that step 3 offers its release, and it was served with a build. |
+| The panel | **PASS** | Step 3 offered "Release to customers" for the preview's build. The admin asked, unmodified, and the browser's request got **409 `release_would_discard_live`**. The panel said "Not published" and "This build doesn't include what customers have now". It also said "It leaves out r2 (`726b59e`). Publishing it would take those changes away. To go back on purpose, use Roll back." Its way on was the **"Roll back…" link, `href="#ship-history"`**, beside Dismiss, with no "Release the newest instead". Read back: 2 releases before and after, and the marker still named release 2. |
+| "Roll back…" | **PASS** | Clicking it set the address to `#ship-history`, with History's heading on screen. From there History offered going back to release 1 by its commit. "Ask to go back" answered 200, and the page said it waits for approval. Read back: `rel_61a7e586…`, `awaiting_approval`, with `rollback_to` = release 1. |
+| Approval and serving | **PASS** | The owner's card read "Going back to release 1". The dialog was titled "Approve going back to release 1?". It said "This is a rollback to release 1, commit …" and "Serving the kept copy uploads nothing new and builds nothing.", and it didn't say "uploads exactly". The approval was given in the web app (200), and the go-back was served 4 s later. Read back: the marker named release 1 again, which means the kept copy and no upload. `/spanish` answered 404, `/` 200, and release 2 read `replaced`. |
+| Ship after it | **PASS** | The banner said "Release 1 is live again" and "put back as release 3". The candidate read `ready`: the `/khmer` merge descends from what's live again, as in the RB-05 rerun. |
+
+- **No Podster bug was found.** The panel's words were candidate-model.ts's `release_would_discard_live` wording with the live release's name and commit, and the link went where release-step.tsx sends it.
+- **Not covered:** the panel's Dismiss; the candidate-form (separate branch) request, which can't be would-discard because the Release branch only moves by promotions; RB-06; phone widths; dark mode; screen readers; and keyboard-only use.

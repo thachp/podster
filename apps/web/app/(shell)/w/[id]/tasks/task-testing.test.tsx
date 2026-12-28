@@ -36,10 +36,10 @@ function api(over: Record<string, unknown> = {}) {
   } as unknown as SheetApi<never> & { run: typeof run };
 }
 
-const show = async (props: { me?: string; over?: Record<string, unknown> } = {}) => {
+const show = async (props: { me?: string; over?: Record<string, unknown>; names?: Record<string, string> } = {}) => {
   const a = api(props.over);
   await act(async () => {
-    render(<TaskTesting api={a as never} me={props.me ?? "per_member"} names={{ per_member: "Marco", per_guest: "Rosa" }} />);
+    render(<TaskTesting api={a as never} me={props.me ?? "per_member"} names={props.names ?? { per_member: "Marco", per_guest: "Rosa" }} />);
   });
   return a;
 };
@@ -250,7 +250,7 @@ describe("sending a Testing command again (decision 11, rejected: never a second
     await act(async () => {
       fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
     });
-    expect(screen.getByRole("status")).toHaveTextContent("We can't tell whether this saved.");
+    expect(screen.getByText(/^We can't tell whether this saved\./)).toBeInTheDocument();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
@@ -301,7 +301,7 @@ describe("sending a Testing command again (decision 11, rejected: never a second
     const bodies = state.sent.map((sent) => JSON.stringify(sent.body));
     expect(new Set(bodies).size).toBe(3);
     // A mismatch says an earlier attempt committed: still held, and Try again is offered.
-    expect(screen.getByRole("status")).toHaveTextContent("We can't tell whether this saved.");
+    expect(screen.getByText(/^We can't tell whether this saved\./)).toBeInTheDocument();
     await act(async () => {
       fireEvent.click(screen.getByRole("button", { name: "Try again" }));
     });
@@ -390,11 +390,11 @@ describe("sending a Testing command again (decision 11, rejected: never a second
   });
 
   it.each([
-    ["erase", "Erase what it says…", "Erase", "Erase what this report says?"],
-    ["link", "Link a bug…", "Link", "Link a bug to this report"],
-    ["follow-up", "Create a follow-up…", "Create task", "Create a follow-up to this task"],
-  ])("closes the %s form when Try again succeeds, so it can't be sent under a new key", async (_name, opener, action, heading) => {
-    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: true, data: report }));
+    ["erase", "Erase what it says…", "Erase", "Erase what this report says?", report, "Erased. The results stay in the history."],
+    ["link", "Link a bug…", "Link", "Link a bug to this report", report, "Linked ORD-2 as a bug. tsk_1 didn't move."],
+    ["follow-up", "Create a follow-up…", "Create task", "Create a follow-up to tsk_1", { ...task, id: "tsk_9", key: "ORD-9" }, "Created ORD-9, a follow-up to tsk_1. tsk_1 didn't move."],
+  ])("closes the %s form when Try again succeeds, so it can't be sent under a new key, and says what happened", async (_name, opener, action, heading, answer, said) => {
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: true, data: answer }));
     await show();
     const section = screen.getByRole("region", { name: /Testing/ });
     fireEvent.click(within(section).getByRole("button", { name: /You · person/ }));
@@ -411,6 +411,7 @@ describe("sending a Testing command again (decision 11, rejected: never a second
     expect(state.sent).toHaveLength(2);
     expect(new Set(state.keys).size).toBe(1);
     expect(section).not.toHaveTextContent(heading);
+    expect(screen.getByText(said)).toBeInTheDocument();
   });
 
   it("resends a follow-up under the same key after a 5xx", async () => {
@@ -465,6 +466,43 @@ describe("sending a Testing command again (decision 11, rejected: never a second
     expect(state.sent.map((sent) => sent.path)).toEqual(["/api/v1/workspaces/ws_1/tasks/tsk_1/test-reports/trp_1/erase", "/api/v1/workspaces/ws_1/tasks/tsk_1/test-reports/trp_1/erase"]);
     expect(new Set(state.keys).size).toBe(1);
     await act(async () => answer({ ok: true, data: report }));
+  });
+});
+
+describe("what the page says once a report is filed (the demo's tstFile toast)", () => {
+  it("says the version, who is told in their inbox, never the reporter, and that the task didn't move", async () => {
+    state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
+    await show({ names: { per_member: "Marco", per_owner: "Elena", agt_coder: "Coding Agent" } });
+    const form = fillReport();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("Report filed on Commit a1a1a1a. Elena and Coding Agent are told in their inboxes. Nothing about tsk_1 moved.");
+    expect(screen.getByText(/^Report filed on /)).not.toHaveTextContent(/notification|Marco/);
+  });
+
+  it("calls anyone the page has no name for by their role, and leaves out the reporter even when they're the assignee", async () => {
+    state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
+    await show({ me: "agt_coder", names: {}, over: { room: { ...room, members: [...room.members, { principal_id: "agt_coder", kind: "agent", org_id: "org_b", role: "member" }] } } });
+    const form = fillReport();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("Report filed on Commit a1a1a1a. The requester is told in their inbox. Nothing about tsk_1 moved.");
+  });
+
+  it("says the same after Try again files it", async () => {
+    state.answers.push(async () => ({ ok: false, status: 503, code: "unavailable" }), async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
+    await show();
+    const form = fillReport();
+    await act(async () => {
+      fireEvent.click(within(form).getByRole("button", { name: "Submit report" }));
+    });
+    expect(screen.queryByText(/^Report filed on /)).toBeNull();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    });
+    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("The requester and the assignee are told in their inboxes. Nothing about tsk_1 moved.");
   });
 });
 

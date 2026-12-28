@@ -210,8 +210,11 @@ describe("a test report's evidence files (testing slice T5)", () => {
     const form = openForm();
     await choose(new File(["abc"], "bad.zip"));
     expect(within(form).getByRole("list", { name: "Attached files" })).toHaveTextContent("bad.zip · blocked by its scan, so it won't be filed");
+    state.answers.push(async () => ({ ok: true, data: { ...report, id: "trp_new" } }));
     await submit(form);
     expect(state.sent[0].body).not.toHaveProperty("asset_ids");
+    // The filed line says the file was left out, as the demo's toast does.
+    expect(screen.getByText(/^Report filed on /)).toHaveTextContent("A file that won't be filed was left out.");
   });
 
   it("lets the uploader remove a file before filing, through removeFile", async () => {

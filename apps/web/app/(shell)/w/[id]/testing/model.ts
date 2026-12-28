@@ -316,6 +316,41 @@ export function reportBody(draft: ReportDraft, version: number, versions: KnownV
   };
 }
 
+/**
+ * Who a new report reaches (TESTING.md section 9.4; the demo's `tstToldLine`): `test_report.submitted` goes to the task's
+ * requester, reviewer and assignee inboxes, never the reporter's. Each is named by `nameFor`, from names the page already
+ * has, or by their role on the task when it has none. Always worded as an inbox, never a notification (architect ruling for
+ * slice T6). Display only: the API decides who gets the event.
+ */
+export function toldLine(parties: { requester: string; reviewer: string; assignee: string | null }, reporter: string, nameFor: (id: string) => string | null): string {
+  const roles: [string, string | null][] = [
+    ["requester", parties.requester],
+    ["reviewer", parties.reviewer],
+    ["assignee", parties.assignee],
+  ];
+  const seen = new Set<string>();
+  const told: string[] = [];
+  for (const [role, id] of roles) {
+    if (!id || id === reporter || seen.has(id)) continue;
+    seen.add(id);
+    const name = nameFor(id);
+    // A role word that opens the sentence is capitalized; a name someone chose is never changed.
+    told.push(name ?? `${told.length === 0 ? "The" : "the"} ${role}`);
+  }
+  if (told.length === 0) return "Nobody else is told in an inbox.";
+  const who = told.length === 1 ? told[0] : `${told.slice(0, -1).join(", ")} and ${told[told.length - 1]}`;
+  return `${who} ${told.length === 1 ? "is told in their inbox." : "are told in their inboxes."}`;
+}
+
+/**
+ * What the page says once a report is filed (the demo's `tstFile` toast): the version it names, who is told, that the task
+ * didn't move, and how many attached files weren't filed because they never could be (blocked, failed or removed).
+ */
+export function filedLine(target: ReportTarget, taskLabel: string, told: string, left: number): string {
+  const out = left === 0 ? "" : left === 1 ? " A file that won't be filed was left out." : ` ${left} files that won't be filed were left out.`;
+  return `Report filed on ${targetLabel(target)}. ${told} Nothing about ${taskLabel} moved.${out}`;
+}
+
 /** The follow-up the demo offers from a failing report: a title and a template the person keeps or changes. Nothing is sent from the report itself. */
 export function followUpTemplate(report: Pick<TestReport, "results" | "criteria">, title: string) {
   const items = splitCriteria(report.criteria);

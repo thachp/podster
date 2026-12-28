@@ -2734,7 +2734,7 @@ function shipOffPage() {
     '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Ship is off</span><b style="font-weight:600">Ship is off in this workroom</b>' +
     '<span class="muted">' + (S.shipOffBy === me().name ? 'You' : esc(S.shipOffBy)) + ' turned it off. Podster refuses new previews, releases, rollbacks, approvals and promotions to the Release branch, new custom domains and their checks, and changes to the release settings, the preview hostname and the app\'s variables, including when an agent asks. Turning Ship off takes nothing down. Nothing was unpublished or deleted: customers still get release ' + sh.live + ', and the app, its domains, variables and history come back as they were when Ship is on again.</span>' +
     (P.serving ? '<span class="muted">The preview at <span class="mono">' + esc(P.label) + '</span> stays up until it expires. It can\'t be updated while Ship is off' + (P.host ? ', and its custom hostname, <span class="mono">' + esc(P.host.name) + '</span>, stays connected but can\'t be changed or checked' : '') + '.</span>' : '') +
-    (P.pub ? '<div class="row" style="border:1px solid var(--line);border-radius:10px"><span class="dot" style="background:var(--faint)"></span><span style="flex:1;min-width:0"><b style="font-weight:600">Release of build ' + esc(shortBld(P.pub.build)) + ' waits for approval</b><br><span class="faint">Asked by ' + esc(P.pub.by) + '. It isn\'t cancelled, but it can\'t be approved while Ship is off.</span></span></div>' : '') +
+    (P.pub ? '<div class="row" style="border:1px solid var(--line);border-radius:10px"><span class="dot" style="background:var(--faint)"></span><span style="flex:1;min-width:0"><b style="font-weight:600">Release of build ' + esc(shortBld(P.pub.build)) + ' waits for approval</b><br><span class="faint">Asked by ' + esc(P.pub.by) + '.' + (S.rbAppr ? '' : ' It isn\'t cancelled, but it can\'t be approved while Ship is off.') + '</span></span></div>' : '') +
     (asked ? '<div>' + asked + '</div>' : '') +
     rbaOffLine() + (S.rbAppr && !member() ? rbaCard(true) : '') +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="ship-settings">Turn Ship on in Settings</button></div>' + askBtn + '</div>' +
@@ -5645,14 +5645,15 @@ function rbaWords() {
   return ['This is a rollback to ' + (n.to !== null ? 'release ' + n.to : 'an earlier release') + ', commit ' + c + '.'].concat(serves).join(' ');
 }
 // The web's servicesChangeWords for a rollback: against what the live release is bound to, what going back binds (a switch: what that
-// release had) or what an upload binds (today's databases). Binding names only. The demo's app carries code.
+// release had) or what an upload binds (today's databases). Binding names only. The demo's app carries code (env_static false), so the
+// web's ", if it carries code; a static site gets none" doesn't apply.
 function rbaDbWords() {
   const sw = rbaSwitches(); const was = S.svc.rel[S.ship.live] || []; const to = sw ? (S.svc.rel[S.rbAppr.to] || []) : svcConnected();
   const add = to.filter((b) => was.indexOf(b) < 0); const drop = was.filter((b) => to.indexOf(b) < 0);
   if (!add.length && !drop.length) return '';
   const parts = []; if (add.length) parts.push('connects ' + add.join(' and ')); if (drop.length) parts.push('disconnects ' + drop.join(' and '));
   return sw ? 'Databases: going back ' + parts.join('; ') + ', to bind what that release had. If Podster has to upload it again, it binds today\'s databases instead.'
-    : 'Databases: this release ' + parts.join('; ') + ', if it carries code; a static site gets none.';
+    : 'Databases: this release ' + parts.join('; ') + '.';
 }
 const rbaHeadline = () => { const n = rbaNames(); return n.to !== null ? 'Going back to release ' + n.to : 'Going back to commit ' + rbaCommit(); };
 const rbaLower = (s) => s.charAt(0).toLowerCase() + s.slice(1);

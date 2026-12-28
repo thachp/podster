@@ -39,8 +39,8 @@ module.exports = () => {
   // services_switch false, from "What can go wrong": the commit uploaded again, under today's databases.
   T.rbaUpload = true; __t.render();
   want('upload', 'This is a rollback to release 2, commit ' + c2 + '. Podster uploads commit ' + c2 + ' again from Customer order tracker\'s repository and serves it as Customer order tracker\'s app, once it has checked again that release is allowed. ' + STOPS3 + ' ' + APP,
-    'Databases: this release connects ORDERS; disconnects SESSIONS, if it carries code; a static site gets none.');
-  none('upload', 'kept copy', 'uploads nothing new', 'to bind what that release had');
+    'Databases: this release connects ORDERS; disconnects SESSIONS.');
+  none('upload', 'kept copy', 'uploads nothing new', 'to bind what that release had', 'if it carries code', 'a static site');
   T.rbaUpload = false;
   // services_switch false because a database release 2 had is no longer connected.
   S.svc.rel[2] = ['SESSIONS']; __t.render();
@@ -78,6 +78,11 @@ module.exports = () => {
   location.hash = '#settings'; S.setTab = 'general'; __t.fromHash(); click({ act: 'ship-toggle' }); click({ act: 'ship-off-go' }); if (S.shipOn) throw new Error('rollback approval: ship off');
   today(); want('today off', 'Rollback waiting for your approval', '<button class="btn" ' + DECLINE2); none('today off', 'Approve going back', 'data-v="approve"');
   ship(); want('ship off page', 'Ship is off in this workroom', 'A release waits for approval. It isn\'t cancelled, but it can\'t be approved while Ship is off. It can still be declined.', 'Rollback waiting for your approval', '<button class="btn" ' + DECLINE2); none('ship off page', 'Approve going back');
+  // A release from a preview waits too: one count, and the sentence once.
+  S.prev.pub = { build: 'bld_5a8c2e0f7b1d3946e2c8a0f4b6d1e3a7', commit: 'e7a13c5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a10', at: 'today', by: 'Coding Agent', storage: false }; __t.render();
+  want('two waiting', '2 releases wait for approval. It isn\'t cancelled, but it can\'t be approved while Ship is off. It can still be declined.', 'Asked by Coding Agent.</span>');
+  if (html.split('it can\'t be approved while Ship is off').length !== 2) throw new Error('rollback approval: the Ship-off sentence shows once');
+  S.prev.pub = null; __t.render();
   click({ act: 'rba-go', v: 'approve' }); if (!S.rbAppr || S.ship.phase) throw new Error('rollback approval: Ship off approves nothing');
   S.shipOn = true;
   // Approve: the rollback runs, and the card goes.

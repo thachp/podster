@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { draftProblem, explainEvidenceRemove, explainTesting, followUpTemplate, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel, testingRows, versionsFromRead } from "./model";
+import { draftProblem, explainEvidenceRemove, explainTesting, filedLine, followUpTemplate, notifiedLine, newDraft, reportBody, splitCriteria, statusMeaning, statusText, targetLabel, testingRows, toldLine, versionsFromRead } from "./model";
 import { showOf, statusFor, testingHref } from "./page-model";
 
 const SHA = "a1".repeat(20);
@@ -173,6 +173,47 @@ describe("the Testing page's filter", () => {
     expect([statusFor("fail"), statusFor("stale"), statusFor("all")]).toEqual(["failed", "stale", null]);
     expect(testingHref("ws_1", "stale", 7)).toBe("/w/ws_1/testing?show=stale&before=7");
     expect(testingHref("ws_1")).toBe("/w/ws_1/testing");
+  });
+});
+
+describe("toldLine, notifiedLine and filedLine (TESTING.md 9.4 as revised 2026-12-12; the demo's tstToldLine and tstFile)", () => {
+  const parties = { requester: "per_owner", reviewer: "per_rev", assignee: "agt_coder" };
+  const names: Record<string, string> = { per_owner: "Elena", per_rev: "Sam", agt_coder: "Coding Agent" };
+  const named = (id: string) => names[id] ?? null;
+
+  it("names the requester, reviewer and assignee in that order, never the reporter, each once", () => {
+    expect(toldLine(parties, "per_member", named)).toBe("Elena, Sam and Coding Agent are told in their inboxes.");
+    expect(toldLine(parties, "per_rev", named)).toBe("Elena and Coding Agent are told in their inboxes.");
+    expect(toldLine({ requester: "per_owner", reviewer: "per_owner", assignee: null }, "per_member", named)).toBe("Elena is told in their inbox.");
+    expect(toldLine({ requester: "per_owner", reviewer: "per_owner", assignee: "per_owner" }, "per_owner", named)).toBe("Nobody else is told in an inbox.");
+  });
+
+  it("calls anyone without a name by their role, capitalized only at the start", () => {
+    expect(toldLine(parties, "per_member", () => null)).toBe("The requester, the reviewer and the assignee are told in their inboxes.");
+    expect(toldLine(parties, "per_member", (id) => (id === "per_owner" ? "the bot" : null))).toBe("the bot, the reviewer and the assignee are told in their inboxes.");
+  });
+
+  it("says the version, that the task didn't move, and how many files were left out", () => {
+    const target = { kind: "commit" as const, commit_sha: SHA };
+    expect(filedLine(target, "ORD-1", "Elena is told in their inbox.", 0)).toBe("Report filed on Commit a1a1a1a. Elena is told in their inbox. Nothing about ORD-1 moved.");
+    expect(filedLine(target, "ORD-1", "Elena is told in their inbox.", 1)).toMatch(/moved\. A file that won't be filed was left out\.$/);
+    expect(filedLine({ kind: "submission", submission_no: 2 }, "ORD-1", "x", 3)).toBe("Report filed on Submission 2. x Nothing about ORD-1 moved. 3 files that won't be filed were left out.");
+    expect(filedLine(target, "ORD-1", "Elena and Sam are told in their inboxes.", 0, "Elena, who asked for ORD-1, gets a notification.")).toBe("Report filed on Commit a1a1a1a. Elena and Sam are told in their inboxes. Elena, who asked for ORD-1, gets a notification. Nothing about ORD-1 moved.");
+  });
+
+  it("gives the requester a notification unless they filed it, by name or without one", () => {
+    expect(notifiedLine("per_owner", "per_member", "ORD-1", named)).toBe("Elena, who asked for ORD-1, gets a notification.");
+    expect(notifiedLine("per_owner", "per_member", "ORD-1", () => null)).toBe("Whoever asked for ORD-1 gets a notification.");
+    expect(notifiedLine("per_owner", "per_owner", "ORD-1", named)).toBe("");
+    // Only people get one; an agent requester's delivery is no notification (the API's notice_of).
+    expect(notifiedLine("agt_coder", "per_member", "ORD-1", named)).toBe("");
+    // Nor does a requester who has left the room.
+    expect(notifiedLine("per_owner", "per_member", "ORD-1", named, () => false)).toBe("");
+  });
+
+  it("names no party who is no longer in the room", () => {
+    expect(toldLine(parties, "per_member", named, (id) => id !== "per_rev")).toBe("Elena and Coding Agent are told in their inboxes.");
+    expect(toldLine(parties, "per_member", named, () => false)).toBe("Nobody else is told in an inbox.");
   });
 });
 

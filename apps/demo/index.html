@@ -1275,7 +1275,7 @@ function taskPage(sheet) {
   if (!T(S.taskId)) S.taskId = 18;
   const t = T(S.taskId);
   const qOpen = t.id === 19 && S.q.state === 'open';
-  const act = t.blocked ? (asgManages(t) ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>' : '')
+  const act = t.blocked ? (asgManages(t) && !payLocked(t.id) ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>' : '')
     : t.stage === 'review' && !t.design ? '<a class="btn need" href="#review">Review it</a>'
     : t.id === 20 && t.stage === 'planned' ? '<a class="btn primary" href="#find">Find a tester</a>'
     : t.ship === 'ready' && !shipOff() ? '<a class="btn primary" href="#ship">Release it</a>' : '';
@@ -5449,8 +5449,10 @@ const ASG_HELD = 'Accepted work can\'t be offered to someone else until it\'s ta
 const UNASSIGN_NO = {
   payment_locked: 'Payment is under way for this task\'s assignee, so it can\'t be taken back. Cancel the task, or ask its assignee to give it back.',
   invalid_transition: 'This task has moved on (submitted or finished), so it can\'t be taken back. Request changes or cancel instead.',
-  not_allowed: ASG_WHO + '.', person_only: 'Only a person can take back work that\'s been accepted.'
+  not_allowed: 'Only this task\'s requester, or an owner or admin of this workroom, can take it back, and never from yourself.', person_only: 'Only a person can take back work that\'s been accepted.'
 };
+/* A refusal, as the web words it: nothing changed, then why. */
+const unassignNo = (no) => 'That didn\'t save, and nothing changed. ' + UNASSIGN_NO[no];
 const taskAccepted = (t) => t.stage === 'building' || !!t.blocked;
 const taskOffered = (t) => !t.blocked && t.stage === 'planned' && ASG_AGENTS.indexOf(t.who) >= 0;
 /* The payee is locked from Checkout until the record is final (paid out or refunded); a locked task is offered to no one else. */
@@ -5459,12 +5461,12 @@ function payLocked(tid) { const st = payStatus(tid); return !!st && st !== 'budg
 function asgViewer(t) { const id = S.as === 'marco' ? 'marco' : 'elena'; return { kind: 'person', name: me().name, admin: !member(), requester: tstRequester(t) === id }; }
 const asgManages = (t) => { const v = asgViewer(t); return v.admin || v.requester; };
 /* Who may take it back, and from what: the requester (an agent only from an offer) or a human owner or admin, never the
-   assignee, who declines or releases instead. Then the status, then a locked payee. Null when it may go through. */
+   assignee, who declines or releases instead. Then a locked payee (the API's payment guard runs before core), then the status. Null when it may go through. */
 function unassignRefusal(t, by) {
   if (!(by.requester || (by.admin && by.kind === 'person')) || by.name === t.who) return 'not_allowed';
   if (by.kind === 'agent' && taskAccepted(t)) return 'person_only';
-  if (!taskOffered(t) && !taskAccepted(t)) return 'invalid_transition';
   if (payLocked(t.id)) return 'payment_locked';
+  if (!taskOffered(t) && !taskAccepted(t)) return 'invalid_transition';
   return null;
 }
 /* A blocked run's text: with the payee locked it can't be taken back, so it says so instead of offering that. */
@@ -6749,12 +6751,12 @@ document.addEventListener('click', (e) => {
       if (who === 'Nobody yet') {
         // Unassigned (ruling 132): nothing to take back from a task nobody holds; otherwise refused as the server would.
         if (!taskOffered(t) && !taskAccepted(t) && t.stage === 'planned') break;
-        const no = unassignRefusal(t, asgViewer(t)); if (no) { toast(UNASSIGN_NO[no]); break; }
+        const no = unassignRefusal(t, asgViewer(t)); if (no) { toast(unassignNo(no)); break; }
         const was = t.who; const told = taskAccepted(t) && ASG_AGENTS.indexOf(was) >= 0;
         delete t.blocked; if (t.id === 19) S.trouble.paused = false; S.spec.of[t.id] = null;
         t.who = 'Nobody yet'; t.av = '?'; t.stage = 'planned'; t.when = 'unassigned just now'; toast(told ? 'Unassigned. ' + was + ' is told to stop.' : 'Unassigned.'); break;
       }
-      if (!asgManages(t)) { toast(UNASSIGN_NO.not_allowed); break; }
+      if (!asgManages(t)) { toast(ASG_WHO + '.'); break; }
       if (t.stage === 'review' || t.stage === 'done') { toast('Can\'t change once the work is submitted.'); break; }
       // Accepted work: the current agent's row only shows how it runs (fixed), and no one else is offered it.
       if (who === 'Coding Agent' && !member() && S.spec.adv.length && (!taskAccepted(t) || t.who === who)) { S.asgStep = who; S.assignOpen = true; break; }
@@ -7054,7 +7056,7 @@ document.addEventListener('click', (e) => {
       if (k2 === 'release' && S.ship.phase === 'failed') S.ship.phase = null;
       break;
     }
-    case 'take-back': { const t = T(id); const no = unassignRefusal(t, asgViewer(t)); if (no) { toast(UNASSIGN_NO[no]); break; } delete t.blocked; S.trouble.paused = false; t.stage = 'planned'; t.who = 'Nobody yet'; t.av = '?'; t.when = 'taken back from Coding Agent'; S.drawer = null; toast('Taken back. It\'s on the board as Planned.'); break; }
+    case 'take-back': { const t = T(id); const no = unassignRefusal(t, asgViewer(t)); if (no) { toast(unassignNo(no)); break; } delete t.blocked; S.spec.of[t.id] = null; S.trouble.paused = false; t.stage = 'planned'; t.who = 'Nobody yet'; t.av = '?'; t.when = 'taken back from Coding Agent'; S.drawer = null; toast('Taken back. It\'s on the board as Planned.'); break; }
     case 'fail-send': S.rv.failed = false; T(18).stage = 'building'; T(18).when = 'fixing a failed test'; toast('Sent back with the failed test attached.'); break;
     case 'release-retry': S.ship.phase = null; S.ship.refused = null; S.ship.confirm = canRelease(); break;
     case 'run-again': startRun(); break;

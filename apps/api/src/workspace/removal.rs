@@ -354,6 +354,11 @@ fn remove_if_due(sql: &SqlStorage, id: &str, rule: Rule, now: i64) -> R<()> {
     };
     if due.is_some_and(|due| due <= now) {
         remove(sql, &SYSTEM, id, now)?;
+        // A blocked or failed evidence file's name goes from every kept answer that named it, as for any other removal of one
+        // (slice T5).
+        if super::testing::evidence_of_file(sql, id)?.is_some() {
+            super::testing::after_removed(sql, id)?;
+        }
     }
     Ok(())
 }

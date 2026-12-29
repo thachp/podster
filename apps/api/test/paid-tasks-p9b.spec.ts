@@ -523,6 +523,70 @@ describe("the payer's Today notifications", () => {
   });
 });
 
+describe("the payer's fund notice, once per offer", () => {
+  // Each offer of a budgeted task makes a new `payment.fund_due`, and only the task's newest still shows: a re-offer asks the
+  // payer once, never once per offer the task has had.
+  const fundDue = (r: Room, task: string) =>
+    inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM event WHERE type = 'payment.fund_due' AND task_id = ?", task).one().n as number);
+  const asked = (task: string) => [{ kind: "payment_fund", task_id: task, actor_id: "podster" }];
+
+  it("shows one notice for a task offered again after an unassign, and one for the same offer read twice", async () => {
+    const r = await room();
+    const task = await offered(r);
+    await budget(r, task.id);
+    await alarmPass(stub(r.id));
+    expect(await notices(r.owner)).toEqual(asked(task.id));
+    expect(await notices(r.owner)).toEqual(asked(task.id));
+    // The event an item is rechecked against is the Worker's alone, never in the answer.
+    const raw = await api(r.owner, "GET", "/v1/notifications");
+    for (const item of raw.body.items) expect(item).not.toHaveProperty("event_id");
+    const back = await api(r.owner, "POST", at(r, `/tasks/${task.id}/unassign`), { version: task.version });
+    expect([back.status, back.body?.status], back.text).toEqual([200, "open"]);
+    const again = await api(r.owner, "POST", at(r, `/tasks/${task.id}/assign`), { assignee: r.payee.id, version: back.body.version });
+    expect(again.status, again.text).toBe(200);
+    await alarmPass(stub(r.id));
+    expect(await fundDue(r, task.id)).toBe(2);
+    expect(await notices(r.owner)).toEqual(asked(task.id));
+    expect(await notices(r.owner)).toEqual(asked(task.id));
+    for (const who of [r.admin, r.member, r.payee]) expect(await notices(who)).toEqual([]);
+  });
+
+  it("shows one notice for a task the payee declined and the owner offered again", async () => {
+    const r = await room();
+    const task = await offered(r);
+    await budget(r, task.id);
+    await alarmPass(stub(r.id));
+    const declined = await api(r.payee, "POST", at(r, `/tasks/${task.id}/decline`), { version: task.version, reason: "Not now." });
+    expect([declined.status, declined.body?.status], declined.text).toEqual([200, "open"]);
+    const again = await api(r.owner, "POST", at(r, `/tasks/${task.id}/assign`), { assignee: r.member.id, version: declined.body.version });
+    expect(again.status, again.text).toBe(200);
+    await alarmPass(stub(r.id));
+    expect(await fundDue(r, task.id)).toBe(2);
+    expect(await notices(r.owner)).toEqual(asked(task.id));
+  });
+
+  it("leaves another task's notice as it was when one task is offered again", async () => {
+    const r = await room();
+    const first = await offered(r);
+    await budget(r, first.id);
+    const second = await offered(r);
+    await budget(r, second.id);
+    await alarmPass(stub(r.id));
+    const both = await notices(r.owner);
+    expect(both).toHaveLength(2);
+    expect(both).toEqual(expect.arrayContaining([...asked(first.id), ...asked(second.id)]));
+    const back = await api(r.owner, "POST", at(r, `/tasks/${first.id}/unassign`), { version: first.version });
+    expect(back.status, back.text).toBe(200);
+    expect(await notices(r.owner)).toEqual(asked(second.id));
+    const again = await api(r.owner, "POST", at(r, `/tasks/${first.id}/assign`), { assignee: r.payee.id, version: back.body.version });
+    expect(again.status, again.text).toBe(200);
+    await alarmPass(stub(r.id));
+    const after = await notices(r.owner);
+    expect(after).toHaveLength(2);
+    expect(after).toEqual(expect.arrayContaining([...asked(first.id), ...asked(second.id)]));
+  });
+});
+
 describe("a person's notification store", () => {
   // The store's check names its kinds, and SQLite can't change a check in place, so an older store is rebuilt the first
   // time it's read, keeping every row, its `seq` and its marks. Forward-only: nothing goes back to an older check.

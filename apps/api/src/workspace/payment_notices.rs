@@ -9,6 +9,9 @@
 //!   to nobody else. Its delivery to that payer, and to nobody else, is the notification: no table carries the kind.
 //! - **Checked every time it's read**, as the person's own: only the record's payer, a person who may still read the task,
 //!   and only while the record and the task are as it says.
+//! - **A fund notice is for one offer.** Each offer of a budgeted task makes a new `payment.fund_due`, and only the newest
+//!   of the task's still shows, so a task offered again (after an unassign, a decline or a release) asks its payer once,
+//!   not once per offer it has had.
 use super::*;
 use podster_core::payment_notices::{fund_due, release_due, visible as shows, Facts, Notice};
 use podster_core::payments::{Status, FAILURE_PAYMENT_FAILED};
@@ -89,11 +92,13 @@ pub(super) fn notice_of(
 /// Whether a paid-task notification still shows to this caller, each time they read their list (`notices::check`): its
 /// record's payer, a person who may read the task now, while the record and the task are as it says. `switched_on` is
 /// whether new money may go in now (`PAID_TASKS` on and the room private). Anything else, or a kind that isn't one of
-/// these, doesn't show.
+/// these, doesn't show. `event_id` is the event the item was made by: a fund item shows only while it is the task's newest
+/// `payment.fund_due`, the current offer's, and one naming no event doesn't show.
 pub(super) fn notice_visible(
     sql: &SqlStorage,
     caller: &Caller,
     kind: &str,
+    event_id: Option<&str>,
     task: Option<&Task>,
     switched_on: bool,
 ) -> R<bool> {
@@ -112,6 +117,9 @@ pub(super) fn notice_visible(
     if row["payer_person_id"].as_str() != Some(caller.id.as_str()) {
         return Ok(false);
     }
+    if notice == Notice::Fund && !current_offer(sql, &task.id, event_id)? {
+        return Ok(false);
+    }
     let (status, failed) = record_state(&row)?;
     Ok(shows(
         notice,
@@ -123,4 +131,21 @@ pub(super) fn notice_visible(
             switched_on,
         },
     ))
+}
+
+/// Whether this event is the task's newest `payment.fund_due`: the one its current offer made. An earlier offer's is
+/// stale once the task has been offered again, even to the same assignee.
+fn current_offer(sql: &SqlStorage, task_id: &str, event_id: Option<&str>) -> R<bool> {
+    let Some(event_id) = event_id else {
+        return Ok(false);
+    };
+    let newest = rows(
+        sql,
+        "SELECT id FROM event WHERE task_id = ? AND type = ? ORDER BY seq DESC LIMIT 1",
+        vec![task_id.into(), Notice::Fund.event().into()],
+    )?;
+    Ok(newest
+        .first()
+        .and_then(|row| row["id"].as_str())
+        .is_some_and(|newest| newest == event_id))
 }

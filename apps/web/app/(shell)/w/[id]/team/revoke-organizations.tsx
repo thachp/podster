@@ -23,11 +23,13 @@ const initials = (name: string) =>
  * 247): for the room's owner and human admins only, the only people the read sends the room's organization and `removed`.
  * The room's own organization is listed and never offered. Another one gets **Revoke organization**, which asks first and
  * then calls `DELETE /api/v1/workspaces/{ws}/organizations/{org}`. A human admin gets no button where someone from it is an
- * admin here, and an archived room's button is disabled, as the demo has them; Rust decides all of it either way.
+ * admin here, as the demo has it. The button stays in an archived room, as the per-person Revoke does: the API lets an
+ * archived room lose participants (`stops_when_archived`), so the spec wins over the demo there (architect, 2026-12-29).
+ * Rust decides all of it either way.
  * Never optimistic: after a success, a refusal or a version conflict the page reads the room again, so who left, the
  * Removed rows and their times are the server's.
  */
-export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName, archived, base, room, label, send, focusAfter }: { organizations: RoomOrganization[]; ownOrg: string; isOwner: boolean; ownerName: string; archived: boolean; base: string; room: string; label: (id: string) => string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
+export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName, base, room, label, send, focusAfter }: { organizations: RoomOrganization[]; ownOrg: string; isOwner: boolean; ownerName: string; base: string; room: string; label: (id: string) => string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const router = useRouter();
   const owner = ownerName === UNNAMED_PERSON ? "the owner" : ownerName;
   return (
@@ -49,14 +51,16 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
           {organizations.map((org) => {
             const here = org.here.map((member) => label(member.id));
             const ownerOnly = org.hasAdmin && !isOwner;
-            const why = ownerOnly ? "owner_only" : archived ? "archived" : null;
+            const why = ownerOnly ? "owner_only" : null;
             const nameId = `organization-${org.id}`;
             return (
               <li key={org.id} data-organization-row={org.id} className="flex flex-wrap items-center gap-3.5 border-b border-border px-4 py-[13px] last:border-b-0">
                 <Avatar name={org.label} initials={initials(org.label)} decorative />
                 <div id={nameId} className="min-w-0 flex-1 basis-56">
                   <p className="break-words">
-                    <span className="font-semibold">{org.label}</span> <span className="text-muted-foreground">· Invited</span>
+                    <span className="font-semibold">{org.label}</span>
+                    {/* "Invited" only while someone from it is here: one known only from who left, or already revoked, isn't in the room. */}
+                    {here.length ? <span className="text-muted-foreground"> · Invited</span> : null}
                   </p>
                   <p className="break-words text-sm text-muted-foreground">{organizationLine(org.label, here, why, owner)}</p>
                 </div>
@@ -65,7 +69,6 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
                     label="Revoke organization"
                     variant="ghost"
                     destructive
-                    disabled={archived}
                     describedBy={nameId}
                     title={<>Revoke {org.label}?</>}
                     description={

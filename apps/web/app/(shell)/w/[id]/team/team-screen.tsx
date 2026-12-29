@@ -249,7 +249,7 @@ export function TeamScreen(props: TeamProps) {
 
       {canManage ? <PendingInvitations openings={roles?.roles ?? []} base={base} room={room} archived={archived} invitations={invitations} orgLabel={orgLabel} label={(id) => textNameOf(id, viewer.id, names)} send={send} focusAfter={noticeRef} /> : null}
 
-      {canManage && organizations !== null && roomOrg !== null ? <RevokeOrganizations organizations={organizations} ownOrg={orgNameOf(roomOrg, orgNames)} isOwner={isOwner} ownerName={nameOf(owner, "person", names)} archived={archived} base={base} room={room} label={label} send={send} focusAfter={noticeRef} /> : null}
+      {canManage && organizations !== null && roomOrg !== null ? <RevokeOrganizations organizations={organizations} ownOrg={orgNameOf(roomOrg, orgNames)} isOwner={isOwner} ownerName={nameOf(owner, "person", names)} base={base} room={room} label={label} send={send} focusAfter={noticeRef} /> : null}
 
       {canManage && removed !== null ? <RemovedAgents agents={removed} isOwner={isOwner} archived={archived} base={base} label={label} orgName={(id) => orgNameOf(id, orgNames)} openings={roles?.roles ?? []} policyVersion={version} send={send} focusAfter={noticeRef} /> : null}
 

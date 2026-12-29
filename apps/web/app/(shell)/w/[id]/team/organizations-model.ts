@@ -52,10 +52,9 @@ export const organizationsHeading = (isOwner: boolean) => (isOwner ? "Organizati
 export const OWN_ORGANIZATION_LINE = "This workroom belongs to it, so it can't be revoked.";
 
 /** A row's sentence: who is here, then why the button is missing or disabled, as the demo says it. */
-export function organizationLine(org: string, here: string[], why: "owner_only" | "archived" | null, ownerName: string) {
+export function organizationLine(org: string, here: string[], why: "owner_only" | null, ownerName: string) {
   const who = here.length ? `${namesList(here)} ${here.length === 1 ? "is" : "are"} here.` : `No one from ${org} is here now.`;
   if (why === "owner_only") return `${who} Someone from it is an admin here, so only ${ownerName}, the owner, can revoke it.`;
-  if (why === "archived") return `${who} Unarchive the workroom to revoke it.`;
   return who;
 }
 
@@ -75,7 +74,6 @@ export function revokedNotice(org: string, left: string[]) {
 }
 
 export const OWNER_ONLY_REFUSAL = "Only the owner can revoke an organization that has an admin here. Nothing changed.";
-export const ARCHIVED_REFUSAL = "This workroom is archived. Unarchive it to revoke an organization. Nothing changed.";
 export const NOT_ALLOWED_REFUSAL = "Only the workroom's owner and human admins can revoke an organization. Nothing changed.";
 export const OWN_ORGANIZATION_REFUSAL = `${OWN_ORGANIZATION_LINE} Nothing changed.`;
 
@@ -87,7 +85,6 @@ export const OWN_ORGANIZATION_REFUSAL = `${OWN_ORGANIZATION_LINE} Nothing change
  */
 export function explainRevokeOrganizationRefusal(code: string, status: number, ownerOnly: boolean) {
   if (status < 500) {
-    if (code === "workspace_archived") return ARCHIVED_REFUSAL;
     if (code === "not_allowed") return ownerOnly ? OWNER_ONLY_REFUSAL : NOT_ALLOWED_REFUSAL;
     if (code === "invalid_argument") return OWN_ORGANIZATION_REFUSAL;
   }

@@ -109,10 +109,24 @@ describe("Team › Organizations", () => {
     expect(row("org_r")).not.toHaveTextContent("only Elena Lopez");
   });
 
-  it("disables the button in an archived workroom and says why", () => {
+  it("offers the button in an archived workroom too, as the API allows, and revokes there", async () => {
     render(<TeamScreen {...props} archived />);
-    expect(revoke("org_r")).toBeDisabled();
-    expect(within(row("org_r")).getByText("Lee Chen, Planner and Coding Agent are here. Unarchive the workroom to revoke it.")).toBeInTheDocument();
+    expect(revoke("org_r")).toBeEnabled();
+    expect(within(row("org_r")).getByText("Lee Chen, Planner and Coding Agent are here.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent(/Unarchive the workroom to revoke/);
+    await confirmRevoke("org_r", "Rivera Labs");
+    expect(await screen.findByText("Rivera Labs revoked. Lee Chen, Planner and Coding Agent left.")).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "DELETE", url: "/api/v1/workspaces/ws_1/organizations/org_r", body: { policy_version: 4 } }]);
+    expect(routerCalls.refresh).toBe(1);
+  });
+
+  it("says Invited only while someone from the organization is here", () => {
+    render(<TeamScreen {...props} />);
+    expect(row("org_r")).toHaveTextContent("Rivera Labs · Invited");
+    expect(row("org_p")).toHaveTextContent("Park Tools · Invited");
+    // Known only from who left, as a revoked one is after the re-read: not in the room, so no "Invited".
+    expect(row("org_o")).not.toHaveTextContent("Invited");
+    expect(row("org_far")).not.toHaveTextContent("Invited");
   });
 
   it("asks first with the demo's words, then revokes with the room's policy version and reads the room again", async () => {
@@ -157,7 +171,6 @@ describe("Team › Organizations", () => {
   });
 
   it.each([
-    ["workspace_archived", 409, props.viewer, "This workroom is archived. Unarchive it to revoke an organization. Nothing changed."],
     ["not_allowed", 403, admin, "Only the owner can revoke an organization that has an admin here. Nothing changed."],
     ["not_allowed", 403, props.viewer, "Only the workroom's owner and human admins can revoke an organization. Nothing changed."],
     ["invalid_argument", 400, props.viewer, "This workroom belongs to it, so it can't be revoked. Nothing changed."],

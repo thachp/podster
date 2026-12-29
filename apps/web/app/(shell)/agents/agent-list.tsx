@@ -11,6 +11,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { Skeleton } from "@/components/ui/skeleton";
 import { clientQuery } from "@/lib/gateway/client";
 import { ConnectionBadge, LastSeen } from "./connection-badge";
+import { ControllerWake } from "./agent-wake";
 import { OwnerDisconnect } from "./owner-disconnect";
 import { initialsOf, isArchived, onStatusAnnounced, seenOf, type AgentConnection, type ConnectionStatus, type DirectoryAgent, type Seen } from "./model";
 
@@ -157,6 +158,9 @@ export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; t
   const archived = rows.filter((row) => archivedOf(row, statuses[row.agent.id]));
   const disconnected = rows.filter((row) => isDisconnected(row, statuses[row.agent.id]) && !archivedOf(row, statuses[row.agent.id]));
   const listed = rows.filter((row) => !isDisconnected(row, statuses[row.agent.id]));
+  // Its wake address, for an agent this person linked but whose organization they don't administer (apps/demo's ownerOnly view),
+  // only while their link stands: a disconnect ends it (ruling WK-06b), so the section goes with it.
+  const controlled = rows.filter((row) => !row.canOpen && row.linkedByYou === true && row.agent.revoked_at === null && !ownerOff.includes(row.agent.id));
   return (
     <>
       {listed.length > 0 ? (
@@ -164,6 +168,11 @@ export function AgentList({ rows, truncated, canConnect }: { rows: AgentRow[]; t
           <Rows rows={listed} statuses={statuses} seen={seen} owner={owner} />
         </Panel>
       ) : null}
+      {controlled.map(({ agent, organization }) => (
+        <div key={agent.id} className="rounded-[14px] border border-border bg-surface px-4 py-3.5">
+          <ControllerWake agentId={agent.id} name={plainName(agent.name)} organization={organization ? plainName(organization) : undefined} heading="h2" label={controlled.length > 1 ? plainName(agent.name) : undefined} />
+        </div>
+      ))}
       {disconnected.length > 0 ? (
         <details className="rounded-[14px] border border-border bg-surface">
           <summary className="min-h-6 w-fit cursor-pointer rounded-sm px-4 py-3 text-sm font-medium outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50 focus-visible:ring-inset">Access revoked ({disconnected.length})</summary>

@@ -3076,9 +3076,9 @@ mod queries {
                 "reason": reason, "prior_status": row["prior_status"], "new_status": row["new_status"], "created_at": row["created_at"],
             });
             specialists::describe_event(sql, kind, &mut event)?;
-            store::describe_changed_fields(sql, &mut event)?;
             events.push(event);
         }
+        store::describe_changed_fields(sql, &mut events)?;
         let next = more.then_some(last).flatten();
         Ok(if newest {
             json!({ "events": events, "next_before": next })
@@ -3266,7 +3266,7 @@ mod queries {
         let shown_change = podster_policy::repositories::sees_task_change(&who.caller, &task);
         // Each entry as the room's activity shows it, by `can_see_event`: a change's and a merge's events to fewer than
         // may read the task, and a token's to those who see the holder's grants. The switch is applied by the caller.
-        let history: Vec<Value> = history
+        let mut history: Vec<Value> = history
             .iter()
             .filter(|r| {
                 can_see_event(
@@ -3284,10 +3284,10 @@ mod queries {
                     r["type"].as_str().unwrap_or_default(),
                     &mut entry,
                 )?;
-                store::describe_changed_fields(sql, &mut entry)?;
                 Ok(entry)
             })
             .collect::<R<_>>()?;
+        store::describe_changed_fields(sql, &mut history)?;
         let files = super::submission_files::for_task(sql, who, &task, oversight)?;
         // A task's pull request is for people who see the task and for its assignee and reviewer, not everyone who may read it.
         let change = if shown_change {

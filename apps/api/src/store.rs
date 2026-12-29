@@ -2593,26 +2593,37 @@ fn record_changed_fields(sql: &SqlStorage, event_id: &str, fields: &[TaskField])
     )
 }
 
-/// Adds `changed_fields` to an update's entry, for a read that already decided the viewer may see it: the names of the
-/// fields it changed, possibly none. An event recorded before step 133, or that isn't an update, is left as it was.
-pub fn describe_changed_fields(sql: &SqlStorage, entry: &mut Value) -> R<()> {
-    let id = entry["id"].as_str().unwrap_or_default().to_string();
-    let Some(row) = rows(
-        sql,
-        "SELECT fields FROM event_changed_fields WHERE event_id = ?",
-        vec![id.into()],
-    )?
-    .into_iter()
-    .next() else {
-        return Ok(());
-    };
-    let fields: Vec<&str> = row["fields"]
-        .as_str()
-        .unwrap_or_default()
-        .split(',')
-        .filter(|f| !f.is_empty())
+/// Event IDs read at once by [`describe_changed_fields`], kept under the storage's limit on bound parameters.
+const CHANGED_FIELDS_AT_ONCE: usize = 50;
+
+/// Adds `changed_fields` to each update's entry, for a read that already decided the viewer may see them: the names of the
+/// fields it changed, possibly none. One query per 50 entries, so a page costs one. An event recorded before step 133, or
+/// that isn't an update, is left as it was.
+pub fn describe_changed_fields(sql: &SqlStorage, entries: &mut [Value]) -> R<()> {
+    let ids: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e["id"].as_str().map(str::to_string))
         .collect();
-    entry["changed_fields"] = serde_json::json!(fields);
+    let mut found = std::collections::HashMap::new();
+    for chunk in ids.chunks(CHANGED_FIELDS_AT_ONCE) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let query = format!(
+            "SELECT event_id, fields FROM event_changed_fields WHERE event_id IN ({marks})"
+        );
+        let bindings = chunk.iter().map(|id| V::from(id.as_str())).collect();
+        for row in rows(sql, &query, bindings)? {
+            if let (Some(id), Some(fields)) = (text(&row["event_id"]), text(&row["fields"])) {
+                found.insert(id, fields);
+            }
+        }
+    }
+    for entry in entries.iter_mut() {
+        let Some(fields) = entry["id"].as_str().and_then(|id| found.get(id)) else {
+            continue;
+        };
+        let names: Vec<&str> = fields.split(',').filter(|f| !f.is_empty()).collect();
+        entry["changed_fields"] = serde_json::json!(names);
+    }
     Ok(())
 }
 

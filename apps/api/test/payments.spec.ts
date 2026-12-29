@@ -388,7 +388,9 @@ describe("checkout", () => {
     expect(await inbox(r.owner.id, "payment.funded")).toEqual([funding[0].id]);
     const joined = lines.join("\n");
     expect(joined).not.toContain("checkout.stripe.com");
-    expect(joined).not.toContain("100000");
+    // The amount as a number of its own, never digits inside a random hex ID (pay_…100000…).
+    expect(["pay_a100000b", "evt_1000000"].filter((text) => /(?<!\w)100000(?!\w)/.test(text))).toEqual([]);
+    expect(joined).not.toMatch(/(?<!\w)100000(?!\w)/);
     expect(joined).toContain(pay);
   });
 

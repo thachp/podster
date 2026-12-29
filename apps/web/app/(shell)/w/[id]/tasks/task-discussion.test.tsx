@@ -5,7 +5,8 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { currentUrl, setUrl } from "@/test/next-navigation";
 import type { Message, Room, Task, TaskDetail } from "./task-model";
 import { TaskSheet } from "./task-sheet";
-import { useEarlierMessages } from "./task-discussion";
+import { Discussion, useEarlierMessages, type EarlierMessages } from "./task-discussion";
+import { NOTHING_EARLIER, SEEK_PAGES, seekPaused } from "./discussion-pages";
 
 vi.mock("./go-to-sign-in", () => ({ goToSignIn: vi.fn() }));
 
@@ -208,20 +209,34 @@ describe("limits and stale reads", () => {
   const FURTHER = "The linked message is further back. Show more messages to keep looking.";
 
   it("follows a link at most 10 pages, then waits for a press, which carries the seek on", async () => {
-    const user = userEvent.setup();
-    // Message 520 is on page 11. A second pause after 10 more pages is discussion-pages.test.ts's.
+    // The hook alone, so no message is rendered: message 520 of 620 is on page 11. A second pause is discussion-pages.test.ts's.
     THREAD = thread(620);
-    at("#message-msg_520");
-    await open();
-    expect(await screen.findByText(FURTHER)).toBeInTheDocument();
+    const latest = THREAD.slice(-20);
+    const { result } = renderHook(() => useEarlierMessages("ws_1", "tsk_1", latest, () => undefined));
+    act(() => result.current.seek("message-msg_520"));
+    await waitFor(() => expect(seekPaused(result.current.state)).toBe(true));
     expect(pageReads()).toHaveLength(10);
-    expect(screen.getByText("The first 500 messages loaded so far, then the latest 20.")).toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "Show more messages" }));
-    await waitFor(() => expect(document.getElementById("message-msg_520")).toHaveClass("bg-sunk"));
+    expect(result.current.state).toMatchObject({ seek: "msg_520", status: "idle" });
+    expect(result.current.state.pages).toHaveLength(500);
+    act(() => result.current.load());
+    await waitFor(() => expect(result.current.state.seek).toBeNull());
     expect(pageReads()).toHaveLength(11);
     expect(pageReads().at(-1)).toBe("/api/v1/workspaces/ws_1/tasks/tsk_1/messages?after=msg_500");
-    expect(screen.queryByText(FURTHER)).toBeNull();
+    expect(result.current.marked).toBe("message-msg_520");
+    expect(result.current.state.missing).toBe(false);
   });
+
+  it("says a paused seek's message is further back, and a press reads on", async () => {
+    const user = userEvent.setup();
+    const load = vi.fn();
+    const pages = THREAD.slice(0, 50);
+    const earlier: EarlierMessages = { state: { ...NOTHING_EARLIER, pages, count: 10, seek: "msg_520", seekPages: SEEK_PAGES }, load, seek: vi.fn(), back: vi.fn(), marked: null, spoken: "" };
+    render(<Discussion data={detail()} me="per_me" names={{}} orgNames={{}} earlier={earlier} />);
+    expect(screen.getByText(FURTHER)).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Show more messages" }));
+    expect(load).toHaveBeenCalledTimes(1);
+  });
+
 
 
   it("starts again from the beginning when the server no longer knows where the next page starts (400)", async () => {

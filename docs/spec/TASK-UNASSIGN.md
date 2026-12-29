@@ -99,6 +99,8 @@ The demo's toast says "Unassigned. Coding Agent stops working on it." (`apps/dem
 
 Proposed: unassign marks the former assignee's sent, still-read attempts on this task `cancel_state = 'due'`, `read_ended_reason = 'task_unassigned'`, as cancel does, so a remote agent stops working on something it no longer holds. Without it, the remote keeps working until its own limit, and a finished response would be ignored. A `queued` attempt not yet sent is dropped by the send-time check that the task is still offered to that agent (Principal decides at send, `apps/api/src/store.rs:2632-2633`; to confirm in the build). See [Q4](#10-open-questions).
 
+**Reassignment (built 2026-12-29, Q4's second half).** When `assign_task` moves an *offered* task to a different principal, the former assignee's sent, still-read attempts on that task are marked the same way, with `read_ended_reason = 'task_reassigned'`, in the assign's transaction (`apps/api/src/workspace/task_assign.rs`). Only that agent's attempts on that task change; the new assignee's offer is untouched. Re-offering the agent the task is already offered to is refused (`invalid_transition`) and cancels nothing, and a queued offer to the former agent not yet sent ends as `offer_moved_on` without sending (`podster_core::a2a::may_send_kind`). Runner's nudge endpoint creates no remote task, so it gets no `CancelTask`; a Runner run only starts after acceptance, which reassignment doesn't apply to.
+
 **Wake.** `task.unassigned` is an inbox event for the former assignee. Every delivered inbox event queues a wake unless its type is in `QUIET_EVENTS`, which holds only `asset.linked` and `asset.unlinked` (`apps/api/src/principal.rs:647`, `:2898-2905`). So the former agent is woken, with no content, and finds the event in its inbox. Proposed: keep it waking, since the agent should stop.
 
 ## 8. Event, inbox and notifications
@@ -155,6 +157,7 @@ Idempotency follows the shared path: the record is kept 7 days and a retry retur
    - **Ruling (architect, 2026-12-29):** accepted as recommended.
 4. **Architect: send `CancelTask` to an A2A remote on unassign?** Recommended: **yes**, the cancel job as for `cancel_task`, read end reason `task_unassigned`. Should reassignment do the same? Recommended: yes, but as its own change, since it alters today's reassign behaviour.
    - **Ruling (architect, 2026-12-29):** accepted as recommended.
+   - **Built (2026-12-29):** reassignment of an offer now cancels the former agent's remote task, read end reason `task_reassigned` ([section 7](#7-a2a-offers-and-wake)).
 5. **Architect: require a reason?** Recommended: **no reason**, matching `assign_task` and the demo's single choice. A requester who wants to explain writes in the task's thread. If a reason is wanted, it's required like decline/release/cancel (`crates/core/src/lib.rs:871-879`) and the demo needs a prompt.
    - **Ruling (architect, 2026-12-29):** accepted as recommended.
 6. **Architect: should unassign also be allowed from `submitted` (the reviewer then has nothing to review)?** Recommended: **no**, matching the demo's lock; request changes, approve or cancel instead.

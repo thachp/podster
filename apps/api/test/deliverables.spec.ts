@@ -342,7 +342,9 @@ describe("which fields an update changed", () => {
     // Only names are stored and read: none of the values sent appears in the rows or the entries.
     const stored = await all(r.id, "SELECT fields FROM event_changed_fields ORDER BY fields");
     expect(stored.map((row) => row.fields)).toEqual(["", "acceptance_criteria,deliverable", "title"]);
-    const shown = JSON.stringify([await history(r, t.id), (await api(r.owner, "GET", path(r, "/activity"))).body.events]);
+    // An activity entry's `task_title` is the task's current title, shown before this step too, so it's left out here.
+    const listed = ((await api(r.owner, "GET", path(r, "/activity"))).body.events as any[]).map(({ task_title: _, ...rest }) => rest);
+    const shown = JSON.stringify([await history(r, t.id), listed]);
     for (const value of ["phase one", "slow queries", "design note"]) expect(shown).not.toContain(value);
     // Other events name no fields, and an update recorded before step 133, with no row, says nothing about its fields.
     const created = (await history(r, t.id))[0];

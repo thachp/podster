@@ -48,6 +48,7 @@ function NeedsGrant({ roomId, manages }: { roomId: string; manages: boolean }) {
 const SAME_BUILD = "Customers get exactly the build the preview shows, so you release what you tried.";
 export const ENV_ONLY = "This release carries only changes to the app's variables. The code customers have stays the same.";
 export const ENV_UNLISTED = "The app's variables changed since the live release. Ship can't list which, so the approval names them.";
+export const RELEASE_STATUS_HIDDEN = "Podster doesn't show you the release status of this finished task, so Ship offers no release here.";
 export const STATIC_ENV = "The app's variables changed, but a static site gets none, so there's nothing new to release.";
 
 /**
@@ -195,6 +196,41 @@ export function ReleaseStep({
   const askPreview = (task: ShipTask & { mergeSha: string }) =>
     send(`${base}/tasks/${encodeURIComponent(task.id)}/preview`, { commit_sha: task.mergeSha }, "Asked. The preview keeps serving its current build, if it has one, until the new one answers.", { explain: explainPreviewRefusal });
 
+  // Update preview, to the owner and admins only (the release configuration's answer). Rust decides the request again.
+  const updatePreview = (task: ShipTask) =>
+    managesPreview && task.mergeSha ? (
+      <div>
+        <ShipConfirm
+          kind="ink"
+          label="Update preview"
+          disabled={retrying}
+          title={`Update the preview to commit ${shortCommit(task.mergeSha)}?`}
+          description={
+            <>
+              <p>
+                Podster builds merged commit <code className="font-mono">{shortCommit(task.mergeSha)}</code> with the preview&apos;s own store, apart from production&apos;s. The preview keeps showing its current build until the new one answers.
+              </p>
+              <p>Customers aren&apos;t affected, and nothing is released.</p>
+            </>
+          }
+          confirm="Update preview"
+          action={() => askPreview(task as ShipTask & { mergeSha: string })}
+          focusAfter={after}
+        />
+      </div>
+    ) : null;
+  // The preview doesn't hold the newest merge: said, with Update preview, beside a release already asked for or going live,
+  // as the demo's preview panel keeps offering it whenever the preview is behind.
+  const behindLine = (task: ShipTask | undefined) =>
+    task ? (
+      <>
+        <p className="text-muted-foreground">
+          The preview doesn&apos;t include the newest approved work yet: <span className="text-foreground">{titleOf(task)}</span>, merged as <code className="font-mono">{task.mergeSha ? shortCommit(task.mergeSha) : ""}</code>.
+        </p>
+        {updatePreview(task)}
+      </>
+    ) : null;
+
   let body: React.ReactNode;
   switch (plan.kind) {
     case "unavailable":
@@ -213,7 +249,12 @@ export function ReleaseStep({
       body = <p className="text-muted-foreground">{plan.staticEnv ? STATIC_ENV : "Nothing new to release. Customers have everything approved so far."}</p>;
       break;
     case "unchecked":
-      body = <p className="text-muted-foreground">Ship couldn&apos;t check every finished task&apos;s release just now, so it offers no release. Reload to try again.</p>;
+      body = (
+        <>
+          <p className="text-muted-foreground">{plan.hidden ? RELEASE_STATUS_HIDDEN : "Ship couldn't check every finished task's release just now, so it offers no release. Reload to try again."}</p>
+          {behindLine(plan.behind)}
+        </>
+      );
       break;
     case "wait-preview":
       body = <p className="text-muted-foreground">Wait for the preview to finish. {SAME_BUILD}</p>;
@@ -233,27 +274,7 @@ export function ReleaseStep({
             )}
             {SAME_BUILD}
           </p>
-          {managesPreview && task?.mergeSha ? (
-            <div>
-              <ShipConfirm
-                kind="ink"
-                label="Update preview"
-                disabled={retrying}
-                title={`Update the preview to commit ${shortCommit(task.mergeSha)}?`}
-                description={
-                  <>
-                    <p>
-                      Podster builds merged commit <code className="font-mono">{shortCommit(task.mergeSha)}</code> with the preview&apos;s own store, apart from production&apos;s. The preview keeps showing its current build until the new one answers.
-                    </p>
-                    <p>Customers aren&apos;t affected, and nothing is released.</p>
-                  </>
-                }
-                confirm="Update preview"
-                action={() => askPreview(task as ShipTask & { mergeSha: string })}
-                focusAfter={after}
-              />
-            </div>
-          ) : null}
+          {task ? updatePreview(task) : null}
         </>
       );
       break;
@@ -277,12 +298,24 @@ export function ReleaseStep({
           <span className="text-muted-foreground">Nothing is asked for twice.</span>
         </p>
       );
+      body = (
+        <>
+          {body}
+          {behindLine(plan.behind)}
+        </>
+      );
       break;
     case "going-live":
       body = (
         <p>
           A release of commit <code className="font-mono">{shortCommit(plan.release.commit_sha)}</code> is going out to customers. <span className="text-muted-foreground">It&apos;s live only once Podster has seen it served.</span>
         </p>
+      );
+      body = (
+        <>
+          {body}
+          {behindLine(plan.behind)}
+        </>
       );
       break;
     case "from-preview": {

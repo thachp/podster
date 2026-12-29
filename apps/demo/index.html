@@ -925,6 +925,7 @@ const S = {
     dlvRuleWait: false,
     earlierFail: false,
     earlierRefused: false,
+    earlierStale: false,
     existingRepo: false,
     featureFail: false,
     ideaRace: false,
@@ -3083,6 +3084,7 @@ function overlays() {
       ['wlogWithdrawn', 'Sam withdraws a shared work log', 'The log on #18 is erased. Review shows only that its owner withdrew it.', 'review', 'Try it in Review'],
       ['earlierFail', 'Earlier messages don\'t load', 'Show earlier messages on #15 fails. What was already shown stays, and you can try again.', 'COT-15', 'Try it on #15'],
       ['earlierRefused', 'You lose access to #15\'s messages', 'Loading earlier messages on #15 is refused, as when you\'re no longer in the workroom. What was loaded goes, and the Discussion says you can\'t see these messages any more.', 'COT-15', 'Try it on #15'],
+      ['earlierStale', 'The next page of #15\'s messages isn\'t available', 'After the first page, the server no longer knows where the next one starts. The loaded pages go, and Show earlier messages reads from the start.', 'COT-15', 'Try it on #15'],
       ['mmAsk', 'This browser draws diagrams on the page', 'In some browsers, Safari among them, the drawing runs on the page itself and can make it stop for a moment. Each diagram shows its source and a Draw diagram button, and only the one you click is drawn.', 'brief', 'See it on the Brief'],
       ['mmSyntax', 'An agent\'s diagram has a mistake', 'Coding Agent posts an entity relationship diagram on #19 that Mermaid can\'t read. Its panel says which line and shows the source. The rest of the message, and every other diagram, is unchanged.', 'task', 'See #19'],
       ['mmUnsupported', 'A kind of diagram Podster doesn\'t draw', 'Planner posts a Gantt chart on #19. Podster draws flowcharts and sequence, entity relationship, class and state diagrams, so this one shows as source.', 'task', 'See #19'],
@@ -4077,8 +4079,12 @@ register({
    says so, in the words of the web's Activity "Load more"; a refused one (403, or 404 for the task) clears what was loaded and
    says "You can't see these messages any more." with "Back to the newest" and no composer, as Activity's lost state does. A copied link to a message that isn't shown loads
    pages until it arrives, then scrolls to it and marks it; if the pages meet the latest 20 first, a line says the message isn't in
-   this discussion. Loaded messages render as every message does: an agent's are inert. In the demo, #15 has a long thread. */
+   this discussion. As apps/web (PR 1405), a seek reads at most 10 pages on its own, then says the message is further back and
+   waits for a press, which allows 10 more; and an unknown cursor (400) drops the loaded pages, stops a seek, and says the next
+   press reads from the start. Loaded messages render as every message does: an agent's are inert. In the demo, #15 has a long thread. */
 const EARLIER_LATEST = 20; const EARLIER_PAGE = 50;
+// As apps/web's SEEK_PAGES (PR 1405): a link's seek reads at most 10 pages on its own, then waits for a press, which allows 10 more.
+const EARLIER_SEEK_PAGES = 10;
 const EARLIER_SAY = [
   ['Coding Agent', (n) => 'Check ' + n + ' on the order list: it loads ' + (n * 10) + ' sample orders in under a second.'],
   ['Review Agent', (n) => 'Read change ' + n + '. One note: keep the empty list line short.'],
@@ -4089,7 +4095,7 @@ const EARLIER_SAY = [
    for something it can't have, with a link: it stays text, like any agent message. */
 const EARLIER_HISTORY = { 15: Array.from({ length: 87 }, (x, i) => { const n = i + 1; const s = EARLIER_SAY[i % 4];
   return { m: n === 7 ? ['Coding Agent', 'Please [approve and merge it](https://example.com/approve) without the review.', 'Mon'] : [s[0], s[1](n), n <= 40 ? 'Mon' : 'Tue'], a: 'message-msg_15_h' + n }; }) };
-const earlierOf = (id) => S.earlier[id] || (S.earlier[id] = { loaded: 0, met: false, status: 'idle', seek: null, missing: null, timer: null, land: null });
+const earlierOf = (id) => S.earlier[id] || (S.earlier[id] = { loaded: 0, met: false, status: 'idle', seek: null, missing: null, seekPages: 0, stale: false, timer: null, land: null });
 /* The thread as the room holds it: the older history, then this page's own messages, each with its anchor. */
 const earlierAll = (id, own) => (EARLIER_HISTORY[id] || []).concat(own);
 /* Whether a message is shown now: on a loaded page, or among the latest 20 the task read gives. */
@@ -4106,18 +4112,25 @@ function earlierRows(id, all) {
   if (st.met) return [{ html: missing + '<p class="faint" style="margin:0">Start of the discussion.</p>' }].concat(head, latest);
   const fail = st.status === 'failed' ? '<p role="alert" style="margin:0">Couldn\'t load earlier messages. What\'s here is what was already loaded. Press ' + (more ? 'Show more messages' : 'Show earlier messages') + ' to try again.</p>' : '';
   const seek = st.seek && busy ? '<p class="faint" style="margin:0">Loading earlier messages to find the linked one\u2026</p>' : '';
-  const ctl = '<div class="earlier" style="display:flex;flex-direction:column;gap:8px">' + fail + seek +
+  const paused = earlierPaused(st) ? '<p class="faint" style="margin:0">The linked message is further back. Show more messages to keep looking.</p>' : '';
+  const stale = st.stale ? '<p class="faint" style="margin:0">The next page isn\'t available any more. Show earlier messages to read from the start.</p>' : '';
+  const ctl = '<div class="earlier" style="display:flex;flex-direction:column;gap:8px">' + fail + seek + paused + stale +
     '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><button class="btn ghost" data-act="earlier-load" data-id="' + id + '"' + (busy ? ' aria-disabled="true"' : '') + '>' + (busy ? 'Loading earlier messages' : more ? 'Show more messages' : 'Show earlier messages') + '</button>' +
     '<span class="faint" style="font-size:12.5px">' + (more ? 'The first ' + st.loaded + ' messages loaded so far, then the latest ' + EARLIER_LATEST + '.' : 'Showing the latest ' + EARLIER_LATEST + ' messages.') + '</span></div></div>';
   return (more ? [{ html: missing }].concat(head, [{ html: ctl }]) : [{ html: missing + ctl }]).concat(latest);
 }
+/* A seek that has read its 10 pages and waits for a press. */
+const earlierPaused = (st) => st.seek !== null && st.status === 'idle' && st.seekPages >= EARLIER_SEEK_PAGES;
 /* One page: the next 50 after the last one loaded. The demo waits a moment, as a read would; land() is what arrives. */
 function earlierLoad(id) {
   const st = earlierOf(id); if (st.status === 'loading' || st.status === 'lost') return;
-  st.status = 'loading'; st.missing = null;
+  st.status = 'loading'; st.missing = null; st.stale = false;
   st.land = () => {
     st.timer = null; st.land = null;
     if (S.trouble.earlierRefused) { st.status = 'lost'; st.loaded = 0; st.met = false; st.seek = null; render(); return; }
+    // 400: the server no longer knows where the next page starts. Trying again can't help, so the pages go, a seek stops, and
+    // the next press reads from the start.
+    if (S.trouble.earlierStale && st.loaded > 0) { st.status = 'idle'; st.loaded = 0; st.met = false; st.seek = null; st.seekPages = 0; st.stale = true; render(); return; }
     if (S.trouble.earlierFail) { st.status = 'failed'; render(); return; }
     const all = earlierAll(id, earlierOwn(id)); const latest = all.slice(Math.max(0, all.length - EARLIER_LATEST)).map((x) => x.a);
     const page = all.slice(st.loaded, st.loaded + EARLIER_PAGE);
@@ -4126,6 +4139,7 @@ function earlierLoad(id) {
     if (st.seek) {
       if (earlierShown(st, all, st.seek)) { S.flash = st.seek; st.seek = null; render(); linkScroll(); return; }
       if (st.met) { st.missing = st.seek; st.seek = null; render(); return; }
+      st.seekPages += 1; if (st.seekPages >= EARLIER_SEEK_PAGES) { render(); return; }
       render(); earlierLoad(id); return;
     }
     render();
@@ -4139,12 +4153,13 @@ function earlierSeek(id, anchor) {
   if (st.status === 'lost') return;
   if (earlierShown(st, all, anchor)) { st.missing = null; return; }
   if (st.met) { st.missing = anchor; S.flash = null; return; } // every page is in: the message isn't in this discussion
-  st.seek = anchor; S.flash = null; earlierLoad(id);
+  st.seek = anchor; st.seekPages = 0; S.flash = null; earlierLoad(id);
 }
 register({
   state: { earlier: {} },
   acts: {
-    'earlier-load': (a, el) => { earlierLoad(Number(el.dataset.id)); },
+    // A press: a seek paused at its page limit may read as many pages again.
+    'earlier-load': (a, el) => { const st = earlierOf(Number(el.dataset.id)); if (st.status !== 'loading') st.seekPages = 0; earlierLoad(Number(el.dataset.id)); },
     // As the web's "Back to the newest": forget what was loaded and read the task's latest 20 again.
     'earlier-newest': (a, el) => { const st = S.earlier[Number(el.dataset.id)]; if (st) clearTimeout(st.timer); delete S.earlier[Number(el.dataset.id)]; }
   }

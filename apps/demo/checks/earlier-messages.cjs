@@ -107,8 +107,39 @@ module.exports = () => {
   click({ act: 'earlier-newest', id: '15' }); if (ids().join() !== range(68, 87)) fail('back to the newest: ' + ids().join());
   has('back to the newest', SHOW, 'id="msg-draft"'); lacks('back to the newest', 'any more');
 
-  // "What can go wrong" offers the failure and the refusal, on #15.
-  S.modal = 'trouble'; __t.render(); has('trouble', 'Earlier messages don&#39;t load'.replace('&#39;', '\''), 'You lose access to #15&#39;s messages'.replace('&#39;', '\''), 'href="#COT-15"'); S.modal = null;
+  // A link's seek reads at most 10 pages on its own (apps/web SEEK_PAGES, PR 1405), then waits for a press, which allows 10 more.
+  // With 600 more messages of its own, #15's thread is 687 long; message 560 of its own is the 647th, on page 13.
+  const PAUSED = 'The linked message is further back. Show more messages to keep looking.';
+  S.earlier = {}; S.threads[15] = Array.from({ length: 600 }, (x, i) => ['Coding Agent', 'Note ' + (i + 1) + '.', 'Thu']); S.taskId = 15; visit('task');
+  visit('COT-15#message-msg_15_560'); const st = () => S.earlier[15];
+  for (let n = 1; n <= 9; n += 1) { land(); if (st().status !== 'loading' || st().seekPages !== n) fail('seek reads page ' + (n + 1) + ' on its own'); }
+  land(); // the 10th page: the seek stops here
+  if (st().loaded !== 500 || st().status !== 'idle' || st().land || st().seek !== 'message-msg_15_560' || st().seekPages !== 10) fail('seek pauses after 10 pages: ' + st().loaded);
+  has('paused', PAUSED, MORE); lacks('paused', 'Loading earlier messages to find the linked one', 'isn\'t in this discussion');
+  // The press goes on from where it stopped and finds the message on page 13, three pages later.
+  click({ act: 'earlier-load', id: '15' }); if (st().seekPages !== 0) fail('a press allows 10 more');
+  land(); land(); if (st().status !== 'loading' || st().loaded !== 600) fail('the press reads on');
+  land(); if (S.flash !== 'message-msg_15_560' || st().seek !== null || st().loaded !== 650) fail('found after the press: ' + st().loaded);
+  lacks('found after the press', PAUSED); has('found after the press', '<div class="msg flash" id="message-msg_15_560"');
+  // Opening a link again starts a fresh count of 10.
+  S.earlier = {}; S.flash = null; visit('COT-15#message-msg_15_560'); for (let n = 0; n < 10; n += 1) land(); has('paused again', PAUSED);
+  visit('COT-15#message-msg_15_450'); if (st().seekPages !== 0 || st().status !== 'loading') fail('a new link starts its own 10 pages');
+  clearTimeout(st().timer); delete S.threads[15]; S.earlier = {}; S.flash = null; visit('task');
+
+  // An unknown cursor (400): the loaded pages go, a seek stops, and the next press reads from the start.
+  const STALE = 'The next page isn&#39;t available any more. Show earlier messages to read from the start.'.replace('&#39;', '\'');
+  click({ act: 'earlier-load', id: '15' }); land(); S.trouble.earlierStale = true; click({ act: 'earlier-load', id: '15' }); land();
+  if (ids().join() !== range(68, 87) || st().loaded !== 0 || st().met || !st().stale) fail('a 400 drops the pages: ' + ids().join());
+  has('stale', STALE, SHOW); lacks('stale', 'role="alert"', 'The first 50');
+  S.trouble.earlierStale = false; click({ act: 'earlier-load', id: '15' }); lacks('stale, reading again', STALE); land();
+  if (ids().join() !== range(1, 50) + ',' + range(68, 87)) fail('from the start again: ' + ids().join());
+  // A seek under way stops at a 400: the link can be opened again.
+  S.earlier = {}; visit('COT-15#message-msg_15_h60'); land(); S.trouble.earlierStale = true; land();
+  if (st().seek !== null || st().loaded !== 0 || st().land || S.flash !== null) fail('a 400 stops the seek');
+  has('stale seek', STALE); S.trouble.earlierStale = false; S.earlier = {}; visit('task');
+
+  // "What can go wrong" offers the failure, the refusal and the unknown cursor, on #15.
+  S.modal = 'trouble'; __t.render(); has('trouble', 'Earlier messages don&#39;t load'.replace('&#39;', '\''), 'You lose access to #15&#39;s messages'.replace('&#39;', '\''), 'The next page of #15&#39;s messages isn&#39;t available'.replace(/&#39;/g, '\''), 'href="#COT-15"'); S.modal = null;
   S.earlier = {}; S.flash = null; clearTimeout(S.flashT); S.toast = ''; clearTimeout(S.toastT); location.hash = ''; __t.fromHash();
   console.log('EARLIER-MESSAGES-OK');
 };

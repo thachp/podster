@@ -9,7 +9,7 @@ import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { clientCommand } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
-import type { Wake } from "./model";
+import { wakeHost, type Wake } from "./model";
 
 /** The waits apps/demo offers (`WAKE_WAITS`), in seconds. The API takes 60 to 86,400, and 900 when left out. */
 export const WAKE_WAITS: [number, string][] = [
@@ -36,6 +36,22 @@ const failures = (n: number) => `${n} failed send${n === 1 ? "" : "s"} in a row`
 export function wakeStateText(wake: NonNullable<Wake>) {
   if (wake.enabled) return `On · ${wake.consecutive_failures > 0 ? failures(wake.consecutive_failures) : "no failed sends"}`;
   return wake.consecutive_failures > 0 ? `Off after ${failures(wake.consecutive_failures)}` : "Off";
+}
+
+/**
+ * The address as admins see it: only its host, with "/…" where it has a path or query (the architect's ruling of 2026-12-29 on
+ * PR 1444, after `wakeHost`): those can carry the agent's own secrets, and nobody here needs them. The full URL getAgent
+ * returns is never shown.
+ */
+export function wakeAddressText(wake: NonNullable<Wake>) {
+  const host = wakeHost(wake);
+  if (!host) return "Can't show it";
+  try {
+    const url = new URL(wake.url);
+    return url.pathname !== "/" || url.search ? `${host}/…` : host;
+  } catch {
+    return host;
+  }
 }
 
 /** `setAgentWake`'s answer: `setWake`'s, with the signing secret, which no read ever gives back. */
@@ -98,7 +114,7 @@ export function AgentWakeSection({ name, organization, viewer, wake = null, acti
   const [disconnected, setDisconnected] = useState(false);
   const [gone, setGone] = useState(false);
   const [unknown, setUnknown] = useState<"set" | "clear" | null>(null);
-  const secretPanel = useRef<HTMLDivElement | null>(null);
+  const secretPanel = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (secret) secretPanel.current?.focus();
   }, [secret]);
@@ -234,7 +250,7 @@ export function AgentWakeSection({ name, organization, viewer, wake = null, acti
     state = wake ? (
       <>
         {kv([
-          ["Address", wake.url, true],
+          ["Address", wakeAddressText(wake), true],
           ["Wakes", `At most one every ${waitText(wake.debounce)}`],
           ["State", wakeStateText(wake)],
           ["Last sent", wake.last_sent_at === null ? "Not yet" : <time dateTime={new Date(wake.last_sent_at).toISOString()}>{new Date(wake.last_sent_at).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}</time>],
@@ -278,8 +294,9 @@ export function AgentWakeSection({ name, organization, viewer, wake = null, acti
       </p>
 
       {secret ? (
-        <div ref={secretPanel} tabIndex={-1} role="status" aria-labelledby={ids.secret} className="outline-none">
-          <ConfirmNote label="Signing secret" needsYou>
+        // A labelled region that takes focus, never a live region: a screen reader mustn't read the secret out on its own.
+        <section ref={secretPanel} tabIndex={-1} aria-labelledby={ids.secret} className="outline-none">
+          <ConfirmNote label="Copy it now" needsYou>
             <Status meaning="needs-you" needsYou>
               Copy it now
             </Status>
@@ -309,9 +326,9 @@ export function AgentWakeSection({ name, organization, viewer, wake = null, acti
                 I&apos;ve copied it
               </Button>
             </span>
-            {copied ? <span className="text-sm">{copied}</span> : null}
+            <span role="status" className="text-sm">{copied}</span>
           </ConfirmNote>
-        </div>
+        </section>
       ) : null}
 
       {state}

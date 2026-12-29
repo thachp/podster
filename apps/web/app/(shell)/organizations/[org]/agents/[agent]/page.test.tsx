@@ -155,7 +155,8 @@ describe("its wake address (the architect's ruling of 2026-12-29, apps/demo's wa
     }));
     await show();
     const section = wakeSection();
-    expect(section).toHaveTextContent("https://menu.bakery.co/podster/wake");
+    expect(section).toHaveTextContent("menu.bakery.co/…");
+    expect(document.body.textContent).not.toContain("https://menu.bakery.co");
     expect(section).toHaveTextContent("Off after 3 failed sends in a row");
     expect(section).toHaveTextContent("Only admins of Bakery and the person who linked it see and change this.");
     await userEvent.click(within(section).getByRole("button", { name: "Set a new address" }));
@@ -181,6 +182,31 @@ describe("its wake address (the architect's ruling of 2026-12-29, apps/demo's wa
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("heading", { name: "A2A endpoint" })).toBeNull();
     expect(queries.some((path) => path.includes("/inbox") || path.includes("/rooms"))).toBe(false);
+  });
+
+  it("shows that person a set's secret once, and drops it for good", async () => {
+    replies.set(`/api/agents/${AGENT}`, { ok: false, status: 404, code: "agent_not_found" });
+    directory();
+    const secret = "whsec_" + "b".repeat(64);
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      sent.push(`${init.method ?? "GET"} ${url}`);
+      return Response.json({ url: "https://menu.bakery.co/marco", debounce: 900, enabled: true, secret });
+    }));
+    await show();
+    const section = wakeSection();
+    await userEvent.click(within(section).getByRole("button", { name: "Set an address" }));
+    await userEvent.type(within(section).getByLabelText("Address"), "https://menu.bakery.co/marco");
+    await userEvent.click(within(section).getByRole("button", { name: "Set address" }));
+    expect(await within(section).findByText(secret)).toBeInTheDocument();
+    expect(section).toHaveTextContent("On · set just now");
+    // No read follows: getAgent answers this person 404.
+    expect(sent).toEqual([`PUT /api/agents/${AGENT}/wake`]);
+    await userEvent.click(within(section).getByRole("button", { name: "I've copied it" }));
+    expect(document.body.textContent).not.toContain(secret);
+    await userEvent.click(within(section).getByRole("button", { name: "Set a new address" }));
+    expect(document.body.textContent).not.toContain(secret);
+    vi.unstubAllGlobals();
   });
 
   it("is the not-found page for a member who didn't link it, once their link is gone, and for another organization's agent", async () => {

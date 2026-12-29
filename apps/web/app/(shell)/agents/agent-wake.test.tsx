@@ -5,7 +5,7 @@ import { SheetLink } from "@/components/sheet/target-sheet";
 import { setUrl } from "@/test/next-navigation";
 import { AgentSheet } from "./agent-details-sheet";
 import { AgentList, type AgentRow } from "./agent-list";
-import { waitText, wakeStateText } from "./agent-wake";
+import { waitText, wakeAddressText, wakeStateText } from "./agent-wake";
 
 // An agent's wake address, set or cleared by a person (setAgentWake, deleteAgentWake; the architect's ruling of 2026-12-29),
 // after apps/demo's "feature: Agent wake": its organization's admins read it from getAgent's `wake`; a controller who isn't an
@@ -113,7 +113,9 @@ describe("an admin, on the agent's Sheet", () => {
     agent = { ...BASE, paired: true, wake: { url: "https://menu.bakery.co/podster/wake", debounce: 300, enabled: false, last_sent_at: Date.UTC(2026, 11, 16, 9, 12), consecutive_failures: 3 } };
     render(<Sheet />);
     const here = await section();
-    expect(here.getByText("https://menu.bakery.co/podster/wake")).toBeInTheDocument();
+    // Only the host, with "/…" for its path (the architect's ruling of 2026-12-29 on PR 1444): never the full URL.
+    expect(here.getByText("menu.bakery.co/…")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain("/podster/wake");
     expect(here.getByText("At most one every 5 minutes")).toBeInTheDocument();
     expect(here.getByText("Off after 3 failed sends in a row")).toBeInTheDocument();
     expect(here.getByText(/Podster stopped waking Notes Agent after 3 failed sends in a row\. Check that the address answers 2xx within 10 seconds/)).toBeInTheDocument();
@@ -142,6 +144,15 @@ describe("an admin, on the agent's Sheet", () => {
     expect(await screen.findByText("At most one every 1 hour")).toBeInTheDocument();
     expect(screen.getByText("On · no failed sends")).toBeInTheDocument();
     expect(screen.getByText("Not yet")).toBeInTheDocument();
+    expect(screen.getByText("hooks.example-co.dev/…")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(GOOD);
+    // The secret is in a labelled region that takes focus, never a live region that would read it out.
+    const panel = screen.getByRole("region", { name: "Signing secret" });
+    expect(panel).toHaveFocus();
+    for (let el: HTMLElement | null = screen.getByText(SECRET); el; el = el.parentElement) {
+      expect(["status", "alert", "log", "marquee", "timer"]).not.toContain(el.getAttribute("role"));
+      expect(el.hasAttribute("aria-live")).toBe(false);
+    }
     // Copy keeps it on screen.
     await user.click(screen.getByRole("button", { name: "Copy" }));
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(SECRET));
@@ -324,6 +335,14 @@ describe("a controller who isn't an admin, on Your agents", () => {
 });
 
 describe("wording", () => {
+  it("shows an admin only the host, with /… for a path or query", () => {
+    const wake = { debounce: 900, last_sent_at: null, enabled: true, consecutive_failures: 0 };
+    expect(wakeAddressText({ ...wake, url: "https://hooks.example.dev/" })).toBe("hooks.example.dev");
+    expect(wakeAddressText({ ...wake, url: "https://hooks.example.dev/x/tok_123" })).toBe("hooks.example.dev/…");
+    expect(wakeAddressText({ ...wake, url: "https://hooks.example.dev/?k=tok_123" })).toBe("hooks.example.dev/…");
+    expect(wakeAddressText({ ...wake, url: "not a url" })).toBe("Can't show it");
+  });
+
   it("says a wait off the list plainly, and each state", () => {
     expect(waitText(900)).toBe("15 minutes");
     expect(waitText(86400)).toBe("1 day");

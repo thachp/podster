@@ -115,9 +115,9 @@ describe("setting and clearing an agent's wake for it", () => {
     expect((await clearFor(ADMIN, agent)).status).toBe(200);
 
     expect(await wakeEvents(agent.id)).toEqual([
-      ["agent.wake_set", CONTROLLER_ID, "owner"],
-      ["agent.wake_set", ADMIN.id, "owner"],
-      ["agent.wake_cleared", CONTROLLER_ID, "owner"],
+      ["agent.wake_set", CONTROLLER_ID, "controller"],
+      ["agent.wake_set", ADMIN.id, "admin"],
+      ["agent.wake_cleared", CONTROLLER_ID, "controller"],
     ]);
   });
 
@@ -133,9 +133,14 @@ describe("setting and clearing an agent's wake for it", () => {
     const otherLink: Who = { ...controller, link: { agent: "agt_awk_someone_else", since: 10 } };
     const earlyLink: Who = { ...controller, link: { agent: agent.id, since: 0 } };
     const otherAgent = (await newAgent()).agent;
-    for (const who of [member, otherAdmin, roomOwner, otherLink, earlyLink, otherAgent]) {
-      expect(refused(await setFor(who, agent, body)), who.id).toEqual([404, "agent_not_found"]);
-      expect(refused(await clearFor(who, agent)), who.id).toEqual([404, "agent_not_found"]);
+    // A controller who has left the agent's organization still holds the link, but the organization is gone from their
+    // memberships. A former admin who isn't its controller: still a member, or gone from the organization altogether.
+    const leftController: Who = { id: CONTROLLER_ID, org: "org_awk_after_leaving", link: { agent: agent.id, since: 10 } };
+    const formerAdmin: Who = { id: ADMIN.id, org: AGENT_ORG, adminOrgs: [] };
+    const formerAdminGone: Who = { id: ADMIN.id, org: "org_awk_after_leaving", adminOrgs: ["org_awk_after_leaving"] };
+    for (const who of [member, otherAdmin, roomOwner, otherLink, earlyLink, otherAgent, leftController, formerAdmin, formerAdminGone]) {
+      expect(refused(await setFor(who, agent, body)), JSON.stringify(who)).toEqual([404, "agent_not_found"]);
+      expect(refused(await clearFor(who, agent)), JSON.stringify(who)).toEqual([404, "agent_not_found"]);
     }
     expect((await identity(agent)).wake).toBeNull();
     expect(await wakeEvents(agent.id)).toEqual([]);
@@ -172,7 +177,26 @@ describe("setting and clearing an agent's wake for it", () => {
     }
     // The disconnect cleared it, and nothing set for it since.
     expect((await identity(agent)).wake).toBeNull();
-    expect(await wakeEvents(agent.id)).toEqual([["agent.wake_set", CONTROLLER_ID, "owner"]]);
+    expect(await wakeEvents(agent.id)).toEqual([["agent.wake_set", CONTROLLER_ID, "controller"]]);
+  });
+
+  it("keeps a person's changes under the change-event cap: each set still works, and its events stop at the cap", async () => {
+    const { agent, controller } = await newAgent();
+    // Six of a kind an hour (podster_core::change_events); every set makes a new secret, so a loop must not grow the events.
+    for (let i = 0; i < 9; i++) {
+      const set = await setFor(i % 2 ? ADMIN : controller, agent, { url: `https://hooks.example.com/awk-cap-${i}` });
+      expect(set.status, set.text).toBe(200);
+    }
+    expect((await identity(agent)).wake).toMatchObject({ url: "https://hooks.example.com/awk-cap-8" });
+    const events = await wakeEvents(agent.id);
+    expect(events).toHaveLength(6);
+    expect(events.every(([type]) => type === "agent.wake_set")).toBe(true);
+    // The agent's own sets count under the same cap: nothing more is recorded this hour.
+    expect((await api(agent, "PUT", "/v1/inbox/wake", { url: "https://hooks.example.com/awk-cap-self" })).status).toBe(200);
+    expect(await wakeEvents(agent.id)).toHaveLength(6);
+    // Clearing is its own kind, with its own count.
+    expect((await clearFor(controller, agent)).status).toBe(200);
+    expect((await wakeEvents(agent.id)).at(-1)).toEqual(["agent.wake_cleared", CONTROLLER_ID, "controller"]);
   });
 
   it("never puts the URL or the secret in an event or a log line", async () => {

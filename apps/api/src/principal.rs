@@ -646,16 +646,11 @@ fn delete_wake(sql: &SqlStorage, now: i64) -> R<Value> {
     Ok(json!({ "deleted": true }))
 }
 
-/// Records who set or cleared the wake on the agent's own events: the actor's ID and which route, never the URL or the secret.
-/// A person's change is always recorded, as a work-log settings change is. The agent's own is under the change-event cap,
-/// so an agent setting its wake again and again can't grow its events without end.
-fn wake_event(sql: &SqlStorage, kind: &str, actor: &str, person_route: bool, now: i64) -> R<()> {
-    if person_route {
-        exec(sql, archive::EVENT_SCHEMA, vec![])?;
-        archive::event(sql, kind, actor, "owner", now)
-    } else {
-        archive::capped_event(sql, kind, actor, "self", now)
-    }
+/// Records who set or cleared the wake on the agent's own events: the actor's ID and why they may (`reason`: `self`,
+/// `admin` or `controller`), never the URL or the secret. Under the change-event cap whoever it is, since every set makes a
+/// new secret and setting again and again must not grow the agent's events without end (the security review of PR 1433).
+fn wake_event(sql: &SqlStorage, kind: &str, actor: &str, reason: &str, now: i64) -> R<()> {
+    archive::capped_event(sql, kind, actor, reason, now)
 }
 
 /// Notices that ask nothing of an agent, so they reach its inbox without a wake: an input asset linked to or unlinked from its
@@ -1668,10 +1663,13 @@ impl Principal {
         method: Method,
         req: &mut Request,
         caller: &Caller,
-        person_route: bool,
+        person_route: Option<&'static str>,
     ) -> R<Value> {
         let sql = self.state.storage().sql();
         let (actor, now) = (caller.id.clone(), now_ms());
+        // The person route's reason says why the person may; the agent's own route is `self`.
+        let reason = person_route.unwrap_or("self");
+        let person_route = person_route.is_some();
         match method {
             Method::Put => {
                 // The body is read first, because a disconnect can land while it arrives. The connection is then checked in
@@ -1693,7 +1691,7 @@ impl Principal {
                     };
                     crate::closed_bodies::only_keys(&body, keys)?;
                     let answer = set_wake(&store, &body, now)?;
-                    wake_event(&store, "agent.wake_set", &actor, person_route, now)?;
+                    wake_event(&store, "agent.wake_set", &actor, reason, now)?;
                     Ok(answer)
                 })
             }
@@ -1710,7 +1708,7 @@ impl Principal {
                     let had = wake_row(&store)?.is_some();
                     let answer = delete_wake(&store, now)?;
                     if had {
-                        wake_event(&store, "agent.wake_cleared", &actor, person_route, now)?;
+                        wake_event(&store, "agent.wake_cleared", &actor, reason, now)?;
                     }
                     Ok(answer)
                 })
@@ -3198,7 +3196,7 @@ impl Principal {
                 return self.in_transaction(move || ack_inbox(&store, up_to, now));
             }
             (["v1", "inbox", "wake"], method) if caller.kind == "agent" => {
-                return self.wake_command(method, &mut req, &caller, false).await;
+                return self.wake_command(method, &mut req, &caller, None).await;
             }
             (["v1", "inbox", "a2a-endpoint"], method) if caller.kind == "agent" => {
                 return self.endpoint_command(method, &mut req, &caller).await;
@@ -3471,7 +3469,10 @@ impl Principal {
                 if !podster_policy::agent_wake::may_set_agent_wake(kind, is_org_admin, owns_agent) {
                     return Err(ApiError::not_allowed());
                 }
-                self.wake_command(method, &mut req, &caller, true).await
+                // An admin's change is recorded as an admin's, even when they also control the agent.
+                let reason = if is_org_admin { "admin" } else { "controller" };
+                self.wake_command(method, &mut req, &caller, Some(reason))
+                    .await
             }
             (method, Some("a2a-endpoint")) => {
                 self.endpoint_command(method, &mut req, &caller).await

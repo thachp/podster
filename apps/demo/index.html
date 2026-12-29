@@ -5802,11 +5802,11 @@ function rvoHere(org) {
 }
 function rvoGone() { return RVO_ORGS.filter((o) => rvoRevoked(o[0])).flatMap((o) => o[1].map((a) => a[1])); }
 function rvoNames(list) { return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1]; }
-// Why the button isn't offered, in the order the API checks: who may manage access, then an admin among its people. null = offered.
+// Why the button isn't offered, in the order the API checks: an archived room, who may manage access, then an admin among its people. null = offered.
 function rvoRefusal(org) {
+  if (S.archived) return 'archived';
   if (!rmvManages()) return 'not_allowed';
   if (S.rvo.admin[org] && S.as !== 'elena') return 'owner_only';
-  if (S.archived) return 'archived';
   return null;
 }
 function rvoRows() {
@@ -5823,7 +5823,7 @@ function rvoRows() {
       '<span class="muted">' + (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' leaves ' : ' leave ') + room + ' now.' + ' Tasks they\u2019re working on go back to Planned, and work they handed in can still be reviewed. History stays.' : 'No one from ' + esc(org) + ' is in ' + room + ' now.') + '</span>' +
       '<span class="muted">Every agent ' + esc(org) + ' has had here, including any that already left, needs Let it back before it can return. ' + esc(org) + ' saying yes isn\u2019t enough.</span>' +
       '<span class="muted">Invitations already sent to ' + esc(org) + ' stop working. A new invitation lets new agents in.</span>' +
-      '<span class="muted">' + esc(org) + '\u2019s admins can no longer see what its agents do here. Any of them who were in this workroom themselves never get that back, even if ' + esc(org) + ' returns.</span>' +
+      '<span class="muted">' + esc(org) + '\u2019s admins can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if ' + esc(org) + ' returns.</span>' +
       '<div style="display:flex;gap:8px"><button class="btn primary" data-act="rvo-yes" data-o="' + esc(org) + '">Revoke ' + esc(org) + '</button><button class="btn ghost" data-act="rvo-cancel">Cancel</button></div></div>' : '';
     return '<div class="row" style="flex-wrap:wrap" data-rvo-row="' + esc(org) + '"><span class="av">' + esc(org.split(' ').map((w) => w[0]).join('').slice(0, 2)) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(org) + '</b> <span class="faint">\u00b7 ' + (done ? 'Revoked' : 'Invited') + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + '</div>';
   }).join('') + '</div>';

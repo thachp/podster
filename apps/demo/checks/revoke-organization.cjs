@@ -48,7 +48,7 @@ module.exports = () => {
     for (const w of ['Revoke Rivera Labs?', 'Planner and Coding Agent leave Customer order tracker now.', 'Tasks they\u2019re working on go back to Planned, and work they handed in can still be reviewed. History stays.',
       'Every agent Rivera Labs has had here, including any that already left, needs Let it back before it can return. Rivera Labs saying yes isn\u2019t enough.',
       'Invitations already sent to Rivera Labs stop working. A new invitation lets new agents in.',
-      'Rivera Labs\u2019s admins can no longer see what its agents do here. Any of them who were in this workroom themselves never get that back, even if Rivera Labs returns.',
+      'Rivera Labs\u2019s admins can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if Rivera Labs returns.',
       'data-act="rvo-yes" data-o="Rivera Labs"', 'data-act="rvo-cancel"']) if (r.indexOf(w) < 0) fail('confirm ' + w);
     if (r.indexOf('data-act="rvo-ask"') >= 0) fail('confirm replaces the button'); }
   // People from it leave too (AC-37: each ends only their own row). The seed has none, so the check adds one.

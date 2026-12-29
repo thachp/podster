@@ -492,18 +492,11 @@ const REFUSED: Record<TaskChange, Record<string, string>> = {
   },
   unassign: {
     not_allowed: "Only this task's requester, or an owner or admin of this workroom, can take it back, and never from yourself.",
-    payment_locked: "This task is funded for its assignee. To take it back, cancel the task or ask them to give it back.",
+    // True while Checkout is open as well as once funded; the payee may be the person who controls an agent assignee.
+    payment_locked: "Payment is under way for this task's assignee, so it can't be taken back. Cancel the task, or ask its assignee to give it back.",
+    invalid_transition: "This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.",
   },
 };
-
-/**
- * What a refused take-back says (ruling 132). A funded task's payee is locked, so it names who it's funded for and the two
- * ways out, as TASK-UNASSIGN.md section 11 words it; anything else is `changeProblem`'s.
- */
-export function unassignProblem(code: string, status: number, assignee: string) {
-  if (code === "payment_locked" && status < 500) return `That didn't save, and nothing changed. Funded for ${assignee}. To take it back, cancel the task or ask them to give it back.`;
-  return changeProblem("unassign", code, status);
-}
 
 /** A refusal can't rule out an earlier attempt: access and rate limits answer before the replay lookup. Its key is still good, so posting again is still safe. */
 export const messageStillUnknown = (status: number) => (status === 401 ? "You've been signed out, so we still can't tell whether this posted. Copy your text, then sign in again." : "We still can't tell whether this posted. Check the thread above, and post it again without changing it: that can't post it twice.");

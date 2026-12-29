@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { messageStillUnknown, unassignProblem, asConflict, briefAuthor, createProblem, canCreateTask, changedSince, changeProblem, crossRoomTarget, draftOf, flagged, flagText, isArchivedRoom, isChosenName, nameOf, newRequesterChoices, newReviewerChoices, ownWords, textNameOf, parseCrossRoomTarget, rebaseDraft, reoffers, reviewerChoices, roleOf, TASK_STATUS, TASK_STATUSES, taskPatch, toLocalInput, tooLong, verbFor, viewerActions, type HistoryEvent, type Task } from "./task-model";
+import { messageStillUnknown, asConflict, briefAuthor, createProblem, canCreateTask, changedSince, changeProblem, crossRoomTarget, draftOf, flagged, flagText, isArchivedRoom, isChosenName, nameOf, newRequesterChoices, newReviewerChoices, ownWords, textNameOf, parseCrossRoomTarget, rebaseDraft, reoffers, reviewerChoices, roleOf, TASK_STATUS, TASK_STATUSES, taskPatch, toLocalInput, tooLong, verbFor, viewerActions, type HistoryEvent, type Task } from "./task-model";
 
 const task = (over: Partial<Task> = {}): Task => ({ id: "tsk_1", title: "T", instructions: "I", acceptance_criteria: null, requester: "per_r", assignee: "agt_a", reviewer: "per_v", status: "submitted", version: 3, due_at: null, follow_up_of: null, submission_no: 2, needs_attention: false, ...over });
 
@@ -75,10 +75,11 @@ describe("viewerActions", () => {
       expect(viewerActions(task({ status, assignee: status === "open" ? null : "agt_a" }), "per_r", "owner").unassign).toBe(false);
     }
   });
-  it("words a refused take-back, naming who a funded task is locked to", () => {
-    expect(unassignProblem("payment_locked", 409, "Architect")).toBe("That didn't save, and nothing changed. Funded for Architect. To take it back, cancel the task or ask them to give it back.");
-    expect(unassignProblem("not_allowed", 403, "Architect")).toMatch(/Only this task's requester, or an owner or admin/);
-    expect(unassignProblem("unknown", 0, "Architect")).toMatch(/can't tell whether this task was taken back/);
+  it("words a refused take-back, true while Checkout is open too", () => {
+    expect(changeProblem("unassign", "payment_locked", 409)).toBe("That didn't save, and nothing changed. Payment is under way for this task's assignee, so it can't be taken back. Cancel the task, or ask its assignee to give it back.");
+    expect(changeProblem("unassign", "invalid_transition", 409)).toBe("That didn't save, and nothing changed. This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.");
+    expect(changeProblem("unassign", "not_allowed", 403)).toMatch(/Only this task's requester, or an owner or admin/);
+    expect(changeProblem("unassign", "unknown", 0)).toMatch(/can't tell whether this task was taken back/);
   });
 });
 

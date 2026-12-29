@@ -755,7 +755,7 @@ describe("offering and canceling", () => {
     expect(await screen.findByText("Unassigned.")).toBeInTheDocument();
   });
 
-  it("on an accepted task, offers only Unassigned, and says the agent stops working on it", async () => {
+  it("on an accepted task, offers only Unassigned, and says the agent is told to stop", async () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? json(200, task({ status: "open", assignee: null })) : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
     await open({ room: owner });
@@ -768,18 +768,27 @@ describe("offering and canceling", () => {
     expect(within(menu).getByText("Accepted work can't be offered to someone else until it's taken back.")).toBeInTheDocument();
     await user.click(within(menu).getByRole("menuitemradio", { name: "Unassigned" }));
     expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/unassign", body: { version: 5 } });
-    expect(await screen.findByText("Unassigned. Architect stops working on it.")).toBeInTheDocument();
+    expect(await screen.findByText("Unassigned. Architect is told to stop.")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeInTheDocument();
   });
 
-  it("says who a funded task is locked to when taking it back is refused, and nothing changes", async () => {
+  it("says a paid task's payment holds it when taking it back is refused, and nothing changes", async () => {
     const user = userEvent.setup();
     answer = (_, method) => (method === "POST" ? refused(409, "payment_locked") : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
     await open({ room: owner });
     await choose(user, "Assignee", "Unassigned");
     const properties = screen.getByRole("complementary", { name: "Task properties" });
-    expect(await within(properties).findByRole("alert")).toHaveTextContent("Funded for Architect. To take it back, cancel the task or ask them to give it back.");
+    expect(await within(properties).findByRole("alert")).toHaveTextContent("Payment is under way for this task's assignee, so it can't be taken back. Cancel the task, or ask its assignee to give it back.");
     expect(screen.getByRole("button", { name: "Assignee: Architect" })).toBeInTheDocument();
+  });
+
+  it("says a task that moved on can't be taken back, rather than only reading it again", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? refused(409, "invalid_transition") : json(200, detail({ status: "offered", assignee: "agt_a", requester: "per_me", reviewer: "per_me" })));
+    await open({ room: owner });
+    await choose(user, "Assignee", "Unassigned");
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(await within(properties).findByRole("alert")).toHaveTextContent("This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.");
   });
 
   it("isn't a menu once the work is submitted", async () => {

@@ -10,7 +10,7 @@ import { specialistsPath } from "../team/specialists-panel";
 import { asSpecialists, assignOptions, NONE, runsAs, runsAsWarning, specialistLabel, specialistProblem, type AgentSpecialists } from "../team/specialists-model";
 import { taskPath } from "./task-actions";
 import { PrincipalName } from "./task-bits";
-import { asConflict, changeProblem, flagged, nameOf, newRequesterChoices, newReviewerChoices, textNameOf, unassignProblem, viewerActions, type Names } from "./task-model";
+import { asConflict, changeProblem, flagged, nameOf, newRequesterChoices, newReviewerChoices, textNameOf, viewerActions, type Names } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
 
 /** Where a refusal from one of these rows shows: a `SheetFailureSlot` under the properties, beside the row that sent it. */
@@ -78,8 +78,9 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
     const wasName = textNameOf(was, me, names);
     const running = task.status === "accepted" && (room.members ?? []).some((member) => member.kind === "agent" && member.principal_id === was);
     const key = keyFor(`unassign:${was}`);
-    const result = await run(async (binding) => asConflict(await clientCommand(taskPath(data, "unassign"), { version: binding.version }, { idempotencyKey: key })), (code, status) => unassignProblem(code, status, wasName), PEOPLE_FAILURE_SLOT);
-    if (result?.ok) onNotice(running ? `Unassigned. ${wasName} stops working on it.` : "Unassigned.");
+    // Not `asConflict`: a task that moved on to review or an end says so (`invalid_transition`), rather than "read it again".
+    const result = await run(async (binding) => clientCommand(taskPath(data, "unassign"), { version: binding.version }, { idempotencyKey: key }), (code, status) => changeProblem("unassign", code, status), PEOPLE_FAILURE_SLOT);
+    if (result?.ok) onNotice(running ? `Unassigned. ${wasName} is told to stop.` : "Unassigned.");
   };
 
   // Saving an edit starts these afresh, and a draft shouldn't vanish because of it, as with the forms these replace.

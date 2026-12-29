@@ -389,6 +389,8 @@ try {
       `unassign=${codeOf(r)} B event=${!!toB} keys=${b.keys.join(",")} actor is A=${toB?.actor_id === A.id}; G event=${!!toG}; A's own=${toA}`);
     await browse(B, OA, async (page) => {
       await openTask(page, t);
+      // The task's History is behind its Activity tab (run 2 looked on the Discussion tab and missed it).
+      await page.getByRole("tab", { name: "Activity", exact: true }).click().catch(() => {});
       const shown = await textShows(page, "took this task back from its assignee", 20_000);
       await shot(page, "rq01");
       rec("RQ-01b", "B's task page History names the take-back", shown, `label shown=${shown}`);
@@ -536,7 +538,7 @@ try {
   if (tail) {
     const lines = a2aLines();
     log("tail a2a lines", lines.length, JSON.stringify(lines.filter((l) => [ids.RA, ids.RB].includes(l.agent)).map((l) => `${l.event}:${l.agent === ids.RA ? "RA" : "RB"}:${l.outcome}`)));
-    await closeTails([tail]).catch(() => {});
+    closeTails([tail]);
   }
   mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
   writeFileSync(new URL("./results/unassign-rest.json", import.meta.url), JSON.stringify({ ids, results, signUps, stopped }, null, 2));

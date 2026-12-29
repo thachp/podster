@@ -3433,8 +3433,8 @@ register({
    - Setting replaces the agent's one wake, whoever set it, makes a new signing secret and turns it back on. The answer
      carries the secret once: shown with Copy, cleared by "I've copied it", any other action here or leaving the page, and
      never shown again. Clearing deletes the address and its secret.
-   - Admins read the current wake from getAgent's `wake` (address, wait, on or off, last sent, failures in a row; off after
-     3 failed sends). A controller who isn't an admin has no read, so the page says it can't show an address set before and
+   - Admins read the current wake from getAgent's `wake` (address, wait, on or off, last sent, failures in a row). It goes off
+     after 3 failed sends, or when the re-check before a send refuses the address, with no failure counted. A controller who isn't an admin has no read, so the page says it can't show an address set before and
      shows one only from the answer to a set made here.
    - A disconnected agent can't have it set or cleared (403 agent_disconnected), and the disconnect cleared it. The disconnect
      also ends the controller's link (ruling WK-06b), so a linker who isn't an admin gets 404 and the section is gone for him.
@@ -3487,14 +3487,14 @@ function wakeBody(id, by, runner) {
     return '<span class="stage"><span class="dot" style="background:var(--need)"></span>Disconnected</span>' +
       '<div class="confirm" role="status"><b style="font-weight:600">' + nm + ' is disconnected, so its wake can\'t be set or cleared</b><span class="muted">Disconnecting cleared its wake address and signing secret, so Podster isn\'t waking it. Once an admin of ' + org + ' reconnects it, set an address again.</span><span class="faint mono" style="font-size:12px">403 agent_disconnected</span></div>' + foot;
   }
-  const what = note('When ' + nm + ' has unread items, Podster sends a signed POST to this address, so whatever starts it, such as a routine or a workflow trigger, can run it. The POST carries only its ID, its unread count and the time.' + (runner ? ' Runner checks the inbox itself, so an agent paired through Runner doesn\'t need one.' : ''));
+  const what = note('When ' + nm + ' has unread items, Podster sends a signed POST to this address, so whatever starts it, such as a routine or a workflow trigger, can run it. The POST carries only its ID, its unread count and the time.' + (runner && !(admin ? E.cur : E.set) ? ' Runner checks the inbox itself, so an agent paired through Runner doesn\'t need one.' : ''));
   const kvs = (rows) => '<div class="kvlist" style="margin:0">' + rows.map((r) => '<div><span>' + r[0] + '</span><span' + (r[2] ? ' class="mono" style="font-size:12.5px;word-break:break-all"' : '') + '>' + r[1] + '</span></div>').join('') + '</div>';
   const fails = (n) => n + ' failed send' + (n === 1 ? '' : 's') + ' in a row';
   let state;
   if (admin) { // getAgent's wake, read fresh for an admin.
     const C = E.cur;
-    state = C ? kvs([['Address', esc(C.url), true], ['Wakes', 'At most one every ' + wakeWait(C.wait)], ['State', C.enabled ? 'On · ' + (C.fails ? fails(C.fails) : 'no failed sends') : 'Off after ' + fails(C.fails)], ['Last sent', C.last ? esc(C.last) : 'Not yet']]) +
-        (C.enabled ? '' : note('Podster stopped waking ' + nm + ' after ' + fails(C.fails) + '. Check that the address answers 2xx within 10 seconds without redirecting, then set it again to turn it back on, with a new signing secret.'))
+    state = C ? kvs([['Address', esc(C.url), true], ['Wakes', 'At most one every ' + wakeWait(C.wait)], ['State', C.enabled ? 'On · ' + (C.fails ? fails(C.fails) : 'no failed sends') : C.fails ? 'Off after ' + fails(C.fails) : 'Off'], ['Last sent', C.last ? esc(C.last) : 'Not yet']]) +
+        (C.enabled ? '' : note('Podster stopped waking ' + nm + (C.fails ? ' after ' + fails(C.fails) : '') + '. Check that the address answers 2xx within 10 seconds without redirecting, then set it again to turn it back on, with a new signing secret.'))
       : note('<b style="font-weight:600;color:var(--text)">None set.</b> Podster isn\'t waking ' + nm + '.');
   } else { // A controller who isn't an admin has no read: only the answer to a set made here.
     state = E.set ? kvs([['Address', esc(E.set.url), true], ['Wakes', 'At most one every ' + wakeWait(E.set.wait)], ['State', 'On · set just now']])
@@ -3534,7 +3534,9 @@ const wakeAdmin = (id) => id === 'menu' ? S.as !== 'marco' : !S.trouble.ownerOnl
 // A set: the agent's one wake as admins read it back, and the answer only a controller who isn't an admin keeps. Someone
 // else's change leaves that controller with no read again.
 function wakeSet(E, id, url, wait) {
-  E.cur = { url, wait, enabled: true, last: E.cur ? E.cur.last : null, fails: 0 }; // A set keeps when it last sent.
+  // As set_wake does: a set keeps when it last sent, unless sends were failing or one was under way, when it counts from now,
+  // so setting again never skips the wait.
+  E.cur = { url, wait, enabled: true, last: E.cur ? (E.cur.fails > 0 ? 'Just now' : E.cur.last) : null, fails: 0 };
   E.set = wakeAdmin(id) ? null : { url, wait }; E.cleared = false;
 }
 function wakeAct(a, el) {

@@ -46,6 +46,7 @@ module.exports = () => {
   S.as = 'elena'; page('org-agent'); t = part();
   has(t, ['data-act="wake-open" data-a="menu">Set a new address', MENU, 'At most one every 5 minutes', 'Off after 3 failed sends in a row', 'Dec 16, 9:12 AM', 'answers 2xx within 10 seconds without redirecting', 'set it again to turn it back on',
     'Only admins of Bakery on Elm and Marco Diaz, who linked it, see and change this.', 'As an admin, yours is recorded as an admin\'s.'], 'Menu Agent for Elena');
+  lacks(t, ['Runner checks the inbox itself'], 'Menu Agent with a wake set');
   // Marco Diaz linked Menu Agent: he controls it, so he sees the control there, with no read, recorded as its controller.
   S.as = 'marco'; page('org-agent'); t = part();
   has(t, ['data-act="wake-open" data-a="menu">Set an address', NO_READ, 'so can admins of Bakery on Elm', 'Only you, as the person who linked it, and admins of Bakery on Elm see and change this.'], 'Menu Agent for Marco');
@@ -111,9 +112,22 @@ module.exports = () => {
   if (toastHtml.indexOf('Cleared.') < 0) fail('clear toast');
   // A set keeps when it last sent and turns an off wake back on with no failures (Elena on Menu Agent).
   S.as = 'elena'; page('org-agent'); click({ act: 'wake-open', a: 'menu' }); type('menu', MENU); submit('menu'); t = part();
-  has(t, ['Copy it now', MENU, 'At most one every 15 minutes', 'On · no failed sends', 'Dec 16, 9:12 AM'], 'Menu Agent set'); lacks(t, ['Off after', 'answers 2xx'], 'Menu Agent set');
+  // Its sends were failing, so the set counts its last send from now (set_wake), never the Dec 16 time.
+  has(t, ['Copy it now', MENU, 'At most one every 15 minutes', 'On · no failed sends', 'Just now'], 'Menu Agent set'); lacks(t, ['Off after', 'answers 2xx', 'Dec 16'], 'Menu Agent set');
   if (!S.wakeReveal || S.wakeReveal.id !== 'menu') fail('Menu Agent secret');
   page('team'); if (S.wakeReveal) fail('Menu Agent secret survives leaving');
+  // A clean wake keeps when it last sent (Sam on Notes Agent). Off with no failures (the re-check before a send refused it)
+  // says plain Off, and a set then keeps its last send too.
+  S.agentSel = 'notes'; page('k-agent'); click({ act: 'wake-open', a: 'notes' }); type('notes', NOTES); submit('notes'); t = part();
+  has(t, ['Copy it now', NOTES, 'On · no failed sends', 'Today 2:41 PM'], 'Notes Agent clean set'); lacks(t, ['Just now'], 'Notes Agent clean set');
+  S.wake.notes.cur.enabled = false; S.wake.notes.cur.fails = 0; __t.render(); t = part();
+  has(t, ['<span>State</span><span>Off</span>', 'Podster stopped waking Notes Agent. Check that the address answers 2xx'], 'off with no failures'); lacks(t, ['Off after', 'after 0', '0 failed'], 'off with no failures');
+  click({ act: 'wake-open', a: 'notes' }); type('notes', NOTES); submit('notes'); t = part();
+  has(t, ['On · no failed sends', 'Today 2:41 PM'], 'set after off with no failures'); lacks(t, ['Just now', 'Podster stopped'], 'set after off with no failures');
+  // The Runner line shows only while no wake is set.
+  S.agentSel = 'coder'; page('k-agent'); has(part(), ['Runner checks the inbox itself'], 'Runner line with none set');
+  click({ act: 'wake-open', a: 'coder' }); type('coder', GOOD); submit('coder'); lacks(part(), ['Runner checks the inbox itself'], 'Runner line with a wake set');
+  click({ act: 'wake-clear', a: 'coder' }); click({ act: 'wake-clear-yes', a: 'coder' }); has(part(), ['Runner checks the inbox itself'], 'Runner line after clear');
   // A controller who isn't an admin sees only the answer to his own set, then "Cleared." (Marco on Menu Agent).
   S.as = 'marco'; page('org-agent'); t = part(); lacks(t, [MENU], 'Marco after Elena\'s set');
   click({ act: 'wake-open', a: 'menu' }); type('menu', 'https://menu.bakeryonelm.co/marco'); submit('menu'); t = part();

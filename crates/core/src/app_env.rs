@@ -414,6 +414,10 @@ pub fn fingerprint_digest(
     let text = format!("{FINGERPRINT_FORMAT}\0{name}\0{value}\0");
     let bytes: Vec<u8> = match kind {
         Some(EnvKind::Plain) => Sha256::digest(text.as_bytes()).to_vec(),
+        // **A hard rule for the secret slice.** With no key this arm gives `None` for every value, so two sets of
+        // different secrets under one name share a fingerprint, and a retry with another secret would replay the first
+        // answer. That is safe only because no secret can be set without the key: the secret slice MUST refuse a secret
+        // set before `command_checked` runs whenever the subkey is missing, and must never store one without it.
         None => {
             let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key?).ok()?;
             mac.update(text.as_bytes());

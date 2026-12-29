@@ -340,7 +340,8 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
                       {room.status === "archived" ? "Archived · " : "Active · "}
                       Listed role: {room.role}
                     </p>
-                    {agent.ownRooms === null ? null : (
+                    {/* Oversight is for another organization's workroom: one of the agent's own that the viewer isn't in has no link. */}
+                    {agent.ownRooms === null || (!mine && room.own_org) ? null : (
                       <Link href={mine ? `/w/${encodeURIComponent(room.workspace_id)}/overview` : oversightPath(room.workspace_id, agent.id)} prefetch={false} className="text-xs text-primary underline" aria-label={mine ? `Open workroom: ${roomLabel(room)}` : `View its tasks, read-only: ${roomLabel(room)}`}>
                         {mine ? "Open workroom" : "View its tasks, read-only"}
                       </Link>
@@ -372,8 +373,6 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
             </Button>
           </p>
         ) : null}
-        {/* The rows don't say whose room it is, so the link can't be hidden for the viewer's own organization's. */}
-        {active && current.some((room) => agent.ownRooms !== null && !agent.ownRooms.includes(room.workspace_id)) ? <p className="text-xs text-muted-foreground">You can read an agent's tasks in another organization's workroom. A workroom of your own organization that you're not in shows as not found.</p> : null}
         {agent.roomsTruncated ? <p className="text-sm text-muted-foreground">This list was cut, so this agent is in or has left more workrooms than show here.</p> : null}
         {past.length > 0 ? (
           <div className="space-y-1">

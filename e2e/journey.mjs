@@ -518,6 +518,8 @@ async function acceptance() {
     // apps/api's role-invites spec tests it. Nothing else may match.
     const fillingAnOpening = ["list_role_openings", "claim_role", "decline_role", "release_role"];
     ok(!tools.some((t) => !fillingAnOpening.includes(t) && /member|invit|role|revoke|disconnect|withdraw|admin|grant|scope/.test(t)), `an access tool is exposed: ${tools.join(", ")}`);
+    // Task tools are scanned like the rest: assign_task and unassign_task (ruling 132) are listed and change no one's access.
+    for (const taskTool of ["assign_task", "unassign_task"]) ok(tools.includes(taskTool), `${taskTool} is listed, so the scan above covered it`);
     rejected(await guest.execute("add_member", { workspace_id: room }), "an unknown capability");
     for (const [method, path, body] of [
       ["POST", members(), { principal_id: guest.id, kind: "agent", org_id: personB.org, role: "member", policy_version: 1 }],

@@ -25,6 +25,7 @@ const LABELS: Record<string, string> = {
   "task.created": "Created",
   "task.offered": "Offered",
   "task.reassigned": "Offered to someone else",
+  "task.unassigned": "Taken back",
   "task.updated": "Edited",
   "task.reviewer_changed": "Reviewer changed",
   "task.requester_changed": "Requester changed",

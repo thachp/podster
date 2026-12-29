@@ -121,7 +121,7 @@ describe("uploading a file for a submission", () => {
   });
 
   it("drops an unfinished upload, and its reservation, the moment its task stops being accepted", async () => {
-    for (const leave of ["release", "cancel", "submit"] as const) {
+    for (const leave of ["release", "cancel", "unassign", "submit"] as const) {
       const { id, task, taskPath } = await accepted();
       const kept = await upload(GUEST, id, { task });
       const made = await api(GUEST, "POST", `/v1/workspaces/${id}/uploads`, { name: "late.txt", size: TEXT.length, sha256: await sha256(TEXT), task_id: task });
@@ -132,6 +132,8 @@ describe("uploading a file for a submission", () => {
       const moved =
         leave === "release" ? await api(GUEST, "POST", `${taskPath}/release`, { version: v, reason: "Can't do it." })
         : leave === "cancel" ? await api(OWNER, "POST", `${taskPath}/cancel`, { version: v, reason: "Not needed." })
+        // Taken back by its requester (ruling 132).
+        : leave === "unassign" ? await api(OWNER, "POST", `${taskPath}/unassign`, { version: v })
         : await submit(taskPath, { files: [{ id: kept }] });
       expect(moved.status, leave).toBe(200);
       const left = await inRoom(id, (sql) => sql.exec("SELECT id FROM stored_object WHERE id = ?", made.body.id).toArray());

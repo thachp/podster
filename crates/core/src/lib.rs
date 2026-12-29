@@ -288,6 +288,11 @@ pub enum Command {
         version: u64,
         reason: String,
     },
+    /// Taking an offered or accepted task back from its assignee, to open with nobody (ruling 132). No reason, as with
+    /// `Assign`.
+    Unassign {
+        version: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,6 +330,7 @@ pub enum EventKind {
     TaskCanceled,
     TaskAssigneeDeparted,
     TaskNeedsAttention,
+    TaskUnassigned,
 }
 
 impl EventKind {
@@ -346,6 +352,7 @@ impl EventKind {
             EventKind::TaskCanceled => "task.canceled",
             EventKind::TaskAssigneeDeparted => "task.assignee_departed",
             EventKind::TaskNeedsAttention => "task.needs_attention",
+            EventKind::TaskUnassigned => "task.unassigned",
         }
     }
 }
@@ -1082,6 +1089,22 @@ fn decide_with(
                 task.assignee
                     .iter()
                     .chain([&task.requester, &task.reviewer]),
+            )]
+        }
+        // The same result as a decline or release, by the requester or an admin; the assignee itself uses those (ruling 132).
+        // The former assignee and the requester are told; the reviewer has nothing new until work is submitted.
+        Command::Unassign { version } => {
+            require_version(task, version)?;
+            require_status(task, &[TaskStatus::Offered, TaskStatus::Accepted])?;
+            if task.assignee.as_deref() == Some(actor) {
+                return Err(CoreError::NotAllowed);
+            }
+            next.status = TaskStatus::Open;
+            next.assignee = None;
+            vec![event(
+                EventKind::TaskUnassigned,
+                actor,
+                task.assignee.iter().chain([&task.requester]),
             )]
         }
     };

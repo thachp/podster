@@ -113,6 +113,7 @@ fn commands() -> Vec<(&'static str, Command)> {
                 reason: "no".into(),
             },
         ),
+        ("unassign", Command::Unassign { version: 5 }),
     ]
 }
 
@@ -129,6 +130,7 @@ fn expected(command: &str, from: TaskStatus) -> Option<TaskStatus> {
         ("request_changes", Submitted) => Some(Accepted),
         ("verify", Submitted) => Some(Completed),
         ("cancel", Open | Offered | Accepted | Submitted) => Some(Canceled),
+        ("unassign", Offered | Accepted) => Some(Open),
         _ => None,
     }
 }
@@ -155,7 +157,7 @@ fn every_status_and_command_matches_the_lifecycle_table() {
             checked += 1;
         }
     }
-    assert_eq!(checked, 66);
+    assert_eq!(checked, 72);
 }
 
 #[test]
@@ -191,6 +193,7 @@ fn stale_versions_never_apply() {
                     commit_sha,
                 },
                 Command::Cancel { reason, .. } => Command::Cancel { version: 4, reason },
+                Command::Unassign { .. } => Command::Unassign { version: 4 },
                 Command::RequestChanges { .. } | Command::Verify { .. } => continue,
             };
             assert_eq!(

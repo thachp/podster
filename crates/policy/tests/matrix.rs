@@ -64,6 +64,8 @@ fn expected(kind: PrincipalKind, role: Role, party: &str, action: A) -> Verdict 
         A::SetPlan => (party == "req" || human_admin) && (human_admin || role == Role::Member),
         A::Accept | A::Decline | A::Release | A::Submit => party == "asg",
         A::RequestChanges | A::Verify => party == "rev",
+        // Who may assign it, never its assignee (ruling 132). Status and `person_only` are `task_unassign`'s and core's.
+        A::Unassign => (party == "req" || human_admin) && party != "asg",
     };
     if allowed {
         Verdict::Allow
@@ -93,7 +95,7 @@ fn every_kind_role_party_and_action_matches_the_matrix() {
             }
         }
     }
-    assert_eq!(checked, 2 * 5 * 4 * 14 * 6);
+    assert_eq!(checked, 2 * 5 * 4 * 15 * 6);
 }
 
 #[test]

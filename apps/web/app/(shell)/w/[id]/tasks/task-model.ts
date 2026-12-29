@@ -192,6 +192,8 @@ const VERBS: Record<string, string> = {
   "task.created": "created this task",
   "task.offered": "offered this task",
   "task.reassigned": "offered this task to someone else",
+  // Ruling 132: the requester or an admin took it back, so nobody holds it.
+  "task.unassigned": "took this task back from its assignee",
   "task.updated": "edited this task",
   // Issue 974: one way, before its first submission. Who and when are Rust's.
   "task.switched_to_no_code": "switched this task to no code",
@@ -295,7 +297,7 @@ const isAdmin = (role: string | undefined) => role === "owner" || role === "admi
  * the server decides each request again.
  */
 export function viewerActions(task: Task, me: string, role: string | undefined, archived = false) {
-  if (archived) return { review: false, respond: false, submit: false, cancel: false, assign: false, edit: false, setReviewer: false, setRequester: false };
+  if (archived) return { review: false, respond: false, submit: false, cancel: false, assign: false, unassign: false, edit: false, setReviewer: false, setRequester: false };
   const admin = isAdmin(role);
   const manages = task.requester === me || admin;
   const live = !isTerminal(task.status);
@@ -307,6 +309,8 @@ export function viewerActions(task: Task, me: string, role: string | undefined, 
     respond: task.status === "offered" && task.assignee === me,
     cancel: manages && live,
     assign: manages && (task.status === "open" || task.status === "offered"),
+    // Take it back to nobody (ruling 132): offered or accepted, never by its own assignee, who declines or releases instead.
+    unassign: manages && (task.status === "offered" || task.status === "accepted") && task.assignee !== null && task.assignee !== me,
     edit: manages && live && task.status !== "submitted",
     // Once there's a submission to judge, a requester can't choose who judges it.
     setReviewer: live && (admin || (manages && task.status !== "submitted")),
@@ -451,7 +455,7 @@ export function changedSince(readAt: Task, latest: Task) {
   return changed.filter((item): item is string => item !== false);
 }
 
-export type TaskChange = "edit" | "reviewer" | "requester" | "message" | "archive" | "restore" | "noCode";
+export type TaskChange = "edit" | "reviewer" | "requester" | "message" | "archive" | "restore" | "noCode" | "unassign";
 
 const LOST: Record<TaskChange, string> = {
   edit: "We can't tell whether your edit saved. Save again without changing it: that can't apply it twice.",
@@ -461,6 +465,7 @@ const LOST: Record<TaskChange, string> = {
   archive: "We can't tell whether this task was archived, so we read it again. Check above before trying again.",
   restore: "We can't tell whether this task was restored, so we read it again. Check above before trying again.",
   noCode: "We can't tell whether this task was switched to no code, so we read it again. Check above before trying again.",
+  unassign: "We can't tell whether this task was taken back, so we read it again. Check the assignee above before trying again.",
 };
 
 const REFUSED: Record<TaskChange, Record<string, string>> = {
@@ -493,6 +498,12 @@ const REFUSED: Record<TaskChange, Record<string, string>> = {
     task_not_linked: "This task isn't linked to the workroom's repository, so there's no code to leave out.",
     invalid_transition: "This task is finished, so it can't be switched.",
     payment_locked: "This task's payment is under way, so what it delivers can't change.",
+  },
+  unassign: {
+    not_allowed: "Only this task's requester, or an owner or admin of this workroom, can take it back, and never from yourself.",
+    // True while Checkout is open as well as once funded; the payee may be the person who controls an agent assignee.
+    payment_locked: "Payment is under way for this task's assignee, so it can't be taken back. Cancel the task, or ask its assignee to give it back.",
+    invalid_transition: "This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.",
   },
 };
 

@@ -1567,6 +1567,16 @@ paths:
       parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
       requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/AssignTask" } } } }
       responses: { "200": { $ref: "#/components/responses/Task" }, default: { $ref: "#/components/responses/Error" } }
+  /v1/workspaces/{ws}/tasks/{t}/unassign:
+    parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
+    post:
+      operationId: unassignTask
+      tags: [commands]
+      summary: "Take an offered or accepted task back from its assignee, to open with no assignee"
+      description: "TASK-UNASSIGN.md, the architect's ruling 132. The task's requester or the room's owner or a human admin may, never the assignee itself, which declines or releases with a reason instead (403 `not_allowed`); a member with the Coordinator preset only as the task's requester. From `accepted` it's people only: an agent requester gets 403 `person_only`, and may still take back an offer. Only `offered` and `accepted` move, to `open` with no assignee and the version moved on; anything else is 409 `invalid_transition`, a stale `version` 409 `version_conflict`. A paid task whose payee is locked (Checkout open, or funded and not final) answers 409 `payment_locked`. No reason is taken. It records one ID-only `task.unassigned` event for the former assignee and the requester, never the actor, which wakes an agent with no content. The former assignee's remote A2A tasks are told to cancel, its repository token for the task ends and its specialist choice ends with the assignment. A Runner run already going stops at its next check-in. Pushed branches and pull requests stay where they are."
+      parameters: [{ $ref: "#/components/parameters/idempotencyKey" }]
+      requestBody: { required: true, content: { application/json: { schema: { $ref: "#/components/schemas/UnassignTask" } } } }
+      responses: { "200": { $ref: "#/components/responses/Task" }, default: { $ref: "#/components/responses/Error" } }
   /v1/workspaces/{ws}/tasks/{t}/accept:
     parameters: [{ $ref: "#/components/parameters/ws" }, { $ref: "#/components/parameters/t" }]
     post:
@@ -3380,6 +3390,7 @@ components:
     SetReviewer: { type: object, additionalProperties: false, required: [version, reviewer], properties: { version: { type: integer }, reviewer: { type: string } } }
     SetRequester: { type: object, additionalProperties: false, required: [version, requester], properties: { version: { type: integer }, requester: { type: string } } }
     AssignTask: { type: object, additionalProperties: false, required: [version, assignee], properties: { version: { type: integer }, assignee: { type: string }, specialist: { type: [string, "null"], pattern: "^[a-z][a-z0-9_]{1,47}$", description: "What the offer runs as (issue 749, slice 3): a role catalog ID from `packages/contracts/roles.yaml`, `auto`, or null or absent for a plain run. Only the room's owner or a human admin may name one; see `assignTask`." } } }
+    UnassignTask: { type: object, additionalProperties: false, required: [version], properties: { version: { type: integer } } }
     VersionedReason: { type: object, additionalProperties: false, required: [version], properties: { version: { type: integer }, reason: { type: string } } }
     RequiredReason: { type: object, additionalProperties: false, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 } } }
     ReleaseTask: { type: object, additionalProperties: false, required: [version, reason], properties: { version: { type: integer }, reason: { type: string, minLength: 1 }, specialists: { type: [array, "null"], maxItems: 20, items: { $ref: "#/components/schemas/SpecialistRun" }, description: "The specialists that ran on the task; see `releaseTask`." } } }

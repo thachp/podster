@@ -41,6 +41,7 @@ pub mod ship;
 pub mod site_requests;
 pub mod specialists;
 pub mod task_archive;
+pub mod task_unassign;
 pub mod testing;
 pub mod work_log;
 pub mod work_log_settings;
@@ -429,10 +430,13 @@ pub enum TaskAction {
     Cancel,
     /// A task's duration and predecessors.
     SetPlan,
+    /// Taking an offered or accepted task back from its assignee, to open with nobody (TASK-UNASSIGN.md, ruling 132). Who
+    /// may assign it, never its assignee; an agent only from `offered` ([`task_unassign`]).
+    Unassign,
 }
 
 impl TaskAction {
-    pub const ALL: [TaskAction; 14] = [
+    pub const ALL: [TaskAction; 15] = [
         TaskAction::Read,
         TaskAction::PostMessage,
         TaskAction::Update,
@@ -447,6 +451,7 @@ impl TaskAction {
         TaskAction::Verify,
         TaskAction::Cancel,
         TaskAction::SetPlan,
+        TaskAction::Unassign,
     ];
 }
 
@@ -475,6 +480,7 @@ pub fn denied_change_name(method: &str, route: &[&str]) -> Option<&'static str> 
         ("POST", ["tasks", _, "verify"]) => "task.verify",
         ("POST", ["tasks", _, "cancel"]) => "task.cancel",
         ("POST", ["tasks", _, "assign"]) => "task.assign",
+        ("POST", ["tasks", _, "unassign"]) => "task.unassign",
         ("POST", ["tasks", _, "update"]) => "task.update",
         ("POST", ["tasks", _, "set-reviewer"]) => "task.set_reviewer",
         ("POST", ["tasks", _, "set-requester"]) => "task.set_requester",
@@ -765,6 +771,8 @@ pub fn authorize_task(caller: &Caller, task: &Task, action: TaskAction) -> Verdi
         TaskAction::Accept | TaskAction::Decline | TaskAction::Release | TaskAction::Submit => {
             is_assignee
         }
+        // The assignee declines or releases with a reason instead, whoever else it is (ruling 132).
+        TaskAction::Unassign => (is_requester || admin) && !is_assignee,
         TaskAction::RequestChanges | TaskAction::Verify => {
             is_reviewer && !is_assignee && caller.effective_scopes().reviews()
         }

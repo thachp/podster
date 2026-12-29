@@ -16,6 +16,9 @@ import type { LoadedTask } from "./task-sheet";
 /** Where a refusal from one of these rows shows: a `SheetFailureSlot` under the properties, beside the row that sent it. */
 export const PEOPLE_FAILURE_SLOT = "people";
 
+/** The radio value of the Assignee menu's "Unassigned", never a principal ID. */
+const NOBODY = "nobody:";
+
 type Props = {
   api: SheetApi<LoadedTask>;
   me: string;
@@ -66,10 +69,24 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
     if (result?.ok) onNotice(`Offered to ${offeredTo}${as}. It will see this at its next session or wake.`);
   };
 
+  // "Unassigned" (ruling 132, the demo's Assigned to menu): back to open with nobody, from an offer or accepted work. The
+  // server decides who may again, and refuses a funded task's locked payee.
+  const unassign = async () => {
+    const was = task.assignee;
+    if (!was) return;
+    onNotice(null);
+    const wasName = textNameOf(was, me, names);
+    const running = task.status === "accepted" && (room.members ?? []).some((member) => member.kind === "agent" && member.principal_id === was);
+    const key = keyFor(`unassign:${was}`);
+    // Not `asConflict`: a task that moved on to review or an end says so (`invalid_transition`), rather than "read it again".
+    const result = await run(async (binding) => clientCommand(taskPath(data, "unassign"), { version: binding.version }, { idempotencyKey: key }), (code, status) => changeProblem("unassign", code, status), PEOPLE_FAILURE_SLOT);
+    if (result?.ok) onNotice(running ? `Unassigned. ${wasName} is told to stop.` : "Unassigned.");
+  };
+
   // Saving an edit starts these afresh, and a draft shouldn't vanish because of it, as with the forms these replace.
   const requesterMenu = live && can.setRequester && !api.dirty;
   const reviewerMenu = live && can.setReviewer && !api.dirty;
-  const assigneeMenu = live && can.assign;
+  const assigneeMenu = live && (can.assign || can.unassign);
   const manager = role === "owner" || role === "admin";
   // Never the reviewer, which the server refuses, and not the one it's already offered to.
   const held = useHeldAgents(data.workspace, assigneeMenu && manager);
@@ -95,10 +112,11 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
             me={me}
             names={names}
             saving={saving}
-            heading={task.assignee ? "Offer to someone else" : "Offer to"}
-            choices={agents}
-            none={task.assignee ? "No other agent in this workroom can take this." : `No agent in this workroom can take this yet.${manager ? " Add one on the Team tab." : ""}`}
+            heading={!can.assign ? "Assigned to" : task.assignee ? "Offer to someone else" : "Offer to"}
+            choices={can.assign ? agents : []}
+            none={!can.assign ? "Accepted work can't be offered to someone else until it's taken back." : task.assignee ? "No other agent in this workroom can take this." : `No agent in this workroom can take this yet.${manager ? " Add one on the Team tab." : ""}`}
             onPick={offer}
+            nobody={can.unassign ? unassign : null}
             notes={held}
             // Only the owner and human admins get the second step, for an agent that offers specialists (issue 749).
             secondStep={manager ? { roomId: data.workspace } : undefined}
@@ -137,7 +155,7 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
  * can become, with the current one ticked. The current one is listed but can't be chosen unless choosing it again is what
  * fixes a flag, as the forms these replace allowed.
  */
-function PersonMenu({ row, current, me, names, saving, heading, choices, none, onPick, secondStep, notes = {} }: { row: string; current: string | null; me: string; names: Names; saving: boolean; heading: string; choices: string[]; none: string; onPick: (id: string, specialist?: string | null) => void; secondStep?: { roomId: string }; notes?: Record<string, string> }) {
+function PersonMenu({ row, current, me, names, saving, heading, choices, none, onPick, secondStep, notes = {}, nobody }: { row: string; current: string | null; me: string; names: Names; saving: boolean; heading: string; choices: string[]; none: string; onPick: (id: string, specialist?: string | null) => void; secondStep?: { roomId: string }; notes?: Record<string, string>; nobody?: (() => void) | null }) {
   const shown = current ? textNameOf(current, me, names) : "Nobody yet";
   const [open, setOpen] = useState(false);
   // The assign menu's second step (issue 749, apps/demo's `specStep`): "Run … as", for an agent that offers specialists.
@@ -159,8 +177,12 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
     onPick(id);
   };
   const listed = current && !choices.includes(current) ? [current, ...choices] : choices;
-  // Nothing to list at all, so no menu: a menu holding no items is a dead end for focus. The row says why instead.
-  if (listed.length === 0) {
+  // The Assignee row lists "Unassigned" too, as the demo does (`nobody` is given, null when it can't be chosen now): ticked
+  // while nobody holds the task, and chosen to take it back.
+  const listsNobody = nobody !== undefined;
+  const mayTakeBack = !!nobody && current !== null;
+  // Nothing to choose at all, so no menu: a menu holding no choice is a dead end for focus. The row says why instead.
+  if (listed.length === 0 && !mayTakeBack) {
     return (
       <span className="block space-y-1">
         <span className="block">{shown}</span>
@@ -200,7 +222,7 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
         ) : (
           <>
         <DropdownMenuLabel className="text-muted-foreground">{heading}</DropdownMenuLabel>
-        <DropdownMenuRadioGroup value={current ?? ""}>
+        <DropdownMenuRadioGroup value={current ?? NOBODY}>
           {listed.map((id) => (
             <DropdownMenuRadioItem key={id} value={id} disabled={!choices.includes(id) || asking} className="min-h-11 break-words sm:min-h-8" onSelect={(event) => void pick(event, id)}>
               {notes[id] ? (
@@ -213,6 +235,11 @@ function PersonMenu({ row, current, me, names, saving, heading, choices, none, o
               )}
             </DropdownMenuRadioItem>
           ))}
+          {listsNobody ? (
+            <DropdownMenuRadioItem value={NOBODY} disabled={!mayTakeBack || asking} className="min-h-11 break-words sm:min-h-8" onSelect={() => nobody?.()}>
+              Unassigned
+            </DropdownMenuRadioItem>
+          ) : null}
         </DropdownMenuRadioGroup>
         {choices.length === 0 ? <p className="px-2 py-1.5 text-sm text-muted-foreground">{none}</p> : null}
           </>

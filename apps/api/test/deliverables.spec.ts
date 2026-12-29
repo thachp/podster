@@ -353,6 +353,21 @@ describe("which fields an update changed", () => {
     expect("changed_fields" in (await history(r, t.id)).at(-1)).toBe(false);
     expect("changed_fields" in (await activity(r, last.id))).toBe(false);
   });
+
+  it("names them on every entry of a history longer than one read's 50 event IDs", async () => {
+    // getTask's history reads its fields 50 event IDs at a time, so 52 updates put entries in a second read.
+    const r = await room();
+    const t = await made_(r);
+    let version = t.version;
+    for (let i = 1; i <= 52; i++) {
+      const done = await update(r, t.id, { version, title: `Plan the order search, take ${i}` });
+      expect(done.status, done.text).toBe(200);
+      version = done.body.version;
+    }
+    const updates = (await history(r, t.id)).filter((e) => e.type === "task.updated");
+    expect(updates.length).toBe(52);
+    expect(updates.map((e) => e.changed_fields)).toEqual(Array(52).fill(["title"]));
+  });
 });
 
 describe("a corrupt deliverable row", () => {

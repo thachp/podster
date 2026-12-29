@@ -534,6 +534,13 @@ export function parseCrossRoomTarget(target: string) {
  */
 export const asConflict = <T extends { ok: boolean; code?: string }>(result: T): T => (!result.ok && (result.code === "submission_mismatch" || result.code === "invalid_transition" || result.code === "commit_changed") ? { ...result, code: "version_conflict" } : result);
 
+/**
+ * Unassign checks the version before the status, so a stale page taking back a task that has since been submitted or
+ * finished gets `version_conflict`, not `invalid_transition`. Given the status read once after that conflict (null when the
+ * read failed), this says "moved on" when that's why; anything else stays the conflict it was. Never a retry.
+ */
+export const movedOnConflict = <T extends { ok: boolean; code?: string }>(result: T, now: TaskStatus | null): T => (!result.ok && result.code === "version_conflict" && (now === "submitted" || (now !== null && isTerminal(now))) ? { ...result, code: "invalid_transition" } : result);
+
 /** A lost response or a server error may have come after the task was committed. The form's key is unchanged, so sending it again returns that task. */
 export const UNKNOWN_CREATE = "We can't tell whether this task was created. Send it again without changing it: that can't make a second task.";
 

@@ -3009,7 +3009,11 @@ describe("a person leaving the room's organization", () => {
 
   it("asks a room again only if it failed, backs off, and finds a room the index was late about", async () => {
     // Two bare rooms: nobody but the owner and this person is needed in either.
-    const bare = async () => (await api(OWNER, "POST", "/v1/workspaces", { name: "Departure" })).body.id as string;
+    const bare = async () => {
+      const created = await api(OWNER, "POST", "/v1/workspaces", { name: "Departure" });
+      expect(created.status).toBe(200);
+      return created.body.id as string;
+    };
     const [id, applied] = [await bare(), await bare()];
     const who = person();
     await addAdmin(applied, who);

@@ -15,9 +15,9 @@ import { rewindTo, schemaVersionOf } from "./schema-steps.ts";
 //
 // Running every K's whole run through a request cost one step more per step added, about 10 s in CI by step 133. So
 // each step K runs alone first, its SQL straight on the fully migrated room in a transaction that is then rolled back.
-// If it succeeds and leaves the room exactly as whole (every schema object and every row the same), the run from K is
-// the run from K + 1 on that same room, which its own turn shows; only a step that changes the room has its whole run
-// from K made through a request, as before. The run from FIRST_RERUN_STEP always goes through a request, so the real
+// If it succeeds and leaves the room exactly as whole (every schema object, and every row with its rowid and bytes, the
+// same), the run from K is the run from K + 1 on that same room, which its own turn shows; only a step that changes the
+// room has its whole run from K made through a request, as before, and the room it leaves is the whole one from then on. The run from FIRST_RERUN_STEP always goes through a request, so the real
 // migration (in its transaction, references checked, the version set) brings the room back to the newest step. Steps
 // run here are the source's own: the legacy list as vitest.config.ts reads it and the files, and from them an empty
 // object must build the same schema the room's migration did.
@@ -81,16 +81,22 @@ const OUTSIDE_STEPS = "substr(name, 1, 4) <> '_cf_' AND name NOT IN ('schema_ver
 const schemaOf = (sql: any): string =>
   JSON.stringify(sql.exec(`SELECT type, name, tbl_name, sql FROM sqlite_master WHERE ${OUTSIDE_STEPS} ORDER BY type, name`).toArray());
 
-/** The room's schema objects and every row of every table, as text. */
+/** A cell as text: a BLOB (an ArrayBuffer, which JSON would write as `{}`) as its bytes in hex. */
+const cell = (_: string, value: unknown) => (value instanceof ArrayBuffer ? { blob: [...new Uint8Array(value)].map((b) => b.toString(16).padStart(2, "0")).join("") } : value);
+
+/** The room's schema objects and every row of every table, its rowid first where it has one, as text. */
 function wholeOf(sql: any): string {
-  const tables = sql.exec(`SELECT name FROM sqlite_master WHERE type = 'table' AND ${OUTSIDE_STEPS} ORDER BY name`).toArray().map((row: any) => row.name as string);
-  const rows = tables.map((name: string) => [name, sql.exec(`SELECT * FROM "${name}"`).toArray().map((row: unknown) => JSON.stringify(row)).sort()]);
+  const tables = sql.exec(`SELECT name, upper(sql) LIKE '%WITHOUT ROWID%' AS no_rowid FROM sqlite_master WHERE type = 'table' AND ${OUTSIDE_STEPS} ORDER BY name`).toArray();
+  const rows = tables.map(({ name, no_rowid }: any) => [name, [...sql.exec(`SELECT ${no_rowid ? "" : "rowid, "}* FROM "${name}"`).raw()].map((row: unknown) => JSON.stringify(row, cell)).sort()]);
   return JSON.stringify([schemaOf(sql), rows]);
 }
 
 class RolledBack extends Error {}
 
-/** Runs one step's SQL on the room and rolls it back: whether it failed, or left the room as `whole` or changed. */
+/**
+ * Runs one step's SQL on the room and rolls it back: whether it failed, or left the room as `whole` or changed, and
+ * whether the room is `whole` again after the rollback.
+ */
 const stepAlone = (id: string, stepSql: string, whole: string) =>
   runInDurableObject(stub(id), (_: any, state: any) => {
     const sql = state.storage.sql;
@@ -111,8 +117,8 @@ const stepAlone = (id: string, stepSql: string, whole: string) =>
     } catch (e) {
       if (!(e instanceof RolledBack)) throw e;
     }
-    return outcome;
-  }) as Promise<string>;
+    return { alone: outcome, restored: wholeOf(sql) === whole };
+  }) as Promise<{ alone: string; restored: boolean }>;
 
 describe("room migration steps", () => {
   it("each run again safely on a room that already holds them, and bring it back to the newest step", async () => {
@@ -129,7 +135,22 @@ describe("room migration steps", () => {
     });
     expect(built).toBe(await inRoom(id, schemaOf));
 
-    const whole = await inRoom(id, wholeOf);
+    // What "whole" compares tells a room apart from one that differs only in a BLOB's bytes or a row's rowid.
+    const kept = await runInDurableObject(stub(`mr-whole-${crypto.randomUUID()}`), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      sql.exec("CREATE TABLE b (k INTEGER PRIMARY KEY, x BLOB) WITHOUT ROWID; CREATE TABLE r (x TEXT); INSERT INTO b VALUES (1, x'00'); INSERT INTO r (rowid, x) VALUES (1, 'a')");
+      const seen = [wholeOf(sql)];
+      sql.exec("UPDATE b SET x = x'01'");
+      seen.push(wholeOf(sql));
+      sql.exec("UPDATE b SET x = x'00'; UPDATE r SET rowid = 2");
+      seen.push(wholeOf(sql));
+      return seen;
+    });
+    expect(new Set(kept).size).toBe(3);
+
+    let whole = await inRoom(id, wholeOf);
+    /** Where `whole` was last taken, for a check that finds the room no longer matches it. */
+    let wholeSince = "the room's own migration";
     const failed: { step: number; status: number; version: number; alone?: string }[] = [];
     /** The run from `step` through a request, as a test's `rewindTo` makes it. */
     const runFrom = async (step: number) => {
@@ -144,11 +165,17 @@ describe("room migration steps", () => {
       }
     };
     for (let step = FIRST_RERUN_STEP; step <= newest; step++) {
-      const alone = await stepAlone(id, all[step - 1], whole);
+      const { alone, restored } = await stepAlone(id, all[step - 1], whole);
+      if (!restored) failed.push({ step, status: 0, version: newest, alone: `rolling step ${step} back didn't leave the room as ${wholeSince} did` });
       if (alone.startsWith("failed")) failed.push({ step, status: 0, version: newest, alone });
-      else if (alone === "changed") await runFrom(step);
+      else if (alone === "changed") {
+        await runFrom(step);
+        // A rerun that changes the room (a rebuild) leaves it as the next steps meet it in a test's rewind.
+        whole = await inRoom(id, wholeOf);
+        wholeSince = `the run from step ${step}`;
+      }
     }
-    expect(await inRoom(id, wholeOf)).toBe(whole);
+    expect(await inRoom(id, wholeOf), `the room differs from what ${wholeSince} left`).toBe(whole);
     await runFrom(FIRST_RERUN_STEP);
     // A step listed here can't run twice: write it so it can (IF NOT EXISTS, a guarded rebuild, a new table instead of
     // ADD COLUMN), as the comment above LEGACY_MIGRATIONS says.

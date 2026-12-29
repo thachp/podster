@@ -988,8 +988,12 @@ describe("GitHub's word on the Release branch, read again for an approval (issue
       expect(answer.body).toMatchObject({ state: "failed", failure_code: "release_branch_unexpected" });
       expect(await unexpectedFinding(r)).toEqual([{ code: "release_branch_unexpected", subject: r.room }]);
       expect(await recipients(r, "release.failed")).toEqual([r.admin.id, r.requester.id].sort());
-      // No branch name or commit in what the room told anyone.
-      expect(JSON.stringify(await all(r.room, "SELECT * FROM event WHERE type = 'release.failed'"))).not.toMatch(/main|c3c3/);
+      // No branch name or commit in what the room told anyone. Each is matched as a whole word, never inside an ID:
+      // a random hex ID such as rel_f7c9ac3c3… once matched an unanchored /main|c3c3/.
+      const leak = /(?<!\w)(?:main|c3c3[0-9a-f]*)(?!\w)/;
+      expect(["rel_f7c9ac3c3c3c3", "evt_c3c3c3c3", "per_xmainx"].filter((text) => leak.test(text))).toEqual([]);
+      expect(["heads/main", `moved to ${ELSEWHERE}`, '"c3c3c3c"'].every((text) => leak.test(text))).toBe(true);
+      expect(JSON.stringify(await all(r.room, "SELECT * FROM event WHERE type = 'release.failed'"))).not.toMatch(leak);
     } finally {
       await syncBranch(r.room);
     }

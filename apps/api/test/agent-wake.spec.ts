@@ -216,6 +216,34 @@ describe("setting and clearing an agent's wake for it", () => {
     expect((await wakeEvents(agent.id)).at(-1)).toEqual(["agent.wake_cleared", CONTROLLER_ID, "controller"]);
   });
 
+  it("getAgent shows wake, never its secret, to the agent and its organization's admins, and not to a controller who isn't an admin", async () => {
+    const { agent, controller } = await newAgent();
+    // No wake yet: the field is there, as null.
+    const before = await api(ADMIN, "GET", `/v1/agents/${agent.id}`);
+    expect(before.status, before.text).toBe(200);
+    expect(before.body).toHaveProperty("wake", null);
+    const url = `https://hooks.example.com/awk-read-${crypto.randomUUID()}`;
+    const set = await setFor(controller, agent, { url, debounce: 120 });
+    expect(set.status, set.text).toBe(200);
+    expect(set.body.secret).toMatch(/^whsec_/);
+    for (const reader of [ADMIN, agent]) {
+      const read = await api(reader, "GET", `/v1/agents/${agent.id}`);
+      expect(read.status, read.text).toBe(200);
+      expect(Object.keys(read.body.wake).sort(), reader.id).toEqual(["consecutive_failures", "debounce", "enabled", "last_sent_at", "url"]);
+      expect(read.body.wake, reader.id).toEqual({ url, debounce: 120, enabled: true, last_sent_at: null, consecutive_failures: 0 });
+      expect(read.text, reader.id).not.toContain(set.body.secret);
+      expect(JSON.stringify(read.body.wake), reader.id).not.toContain("secret");
+    }
+    // Its controller may set and clear it, but reads none of getAgent unless it administers the organization.
+    const byController = await api(controller, "GET", `/v1/agents/${agent.id}`);
+    expect(refused(byController)).toEqual([404, "agent_not_found"]);
+    expect(byController.text).not.toContain(url);
+    expect(byController.text).not.toContain(set.body.secret);
+    // Cleared: null again, for both readers.
+    expect((await clearFor(controller, agent)).status).toBe(200);
+    for (const reader of [ADMIN, agent]) expect((await api(reader, "GET", `/v1/agents/${agent.id}`)).body, reader.id).toHaveProperty("wake", null);
+  });
+
   it("never puts the URL or the secret in an event or a log line", async () => {
     const lines: string[] = [];
     for (const level of ["log", "info", "warn", "error", "debug"] as const) vi.spyOn(console, level).mockImplementation((...args: unknown[]) => void lines.push(args.map(String).join(" ")));

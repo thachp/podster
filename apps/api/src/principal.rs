@@ -651,11 +651,34 @@ fn delete_wake(sql: &SqlStorage, now: i64) -> R<Value> {
 /// grow the agent's events without end: the agent's own changes are under the change-event cap, and a person's under the
 /// same cap counted for that person alone, so neither the agent nor anyone else can leave a person's change unrecorded
 /// (the security review and delta check of PR 1433).
-fn wake_event(sql: &SqlStorage, kind: &str, actor: &str, reason: &str, now: i64) -> R<()> {
-    if reason == "self" {
-        archive::capped_event(sql, kind, actor, reason, now)
-    } else {
-        archive::capped_event_by_actor(sql, kind, actor, reason, now)
+fn wake_event(sql: &SqlStorage, kind: &str, actor: &str, by: WakeBy, now: i64) -> R<()> {
+    match by {
+        WakeBy::Agent => archive::capped_event(sql, kind, actor, by.reason(), now),
+        WakeBy::Admin | WakeBy::Controller => {
+            archive::capped_event_by_actor(sql, kind, actor, by.reason(), now)
+        }
+    }
+}
+
+/// Who set or cleared a wake, chosen by the server from the route that was called, never from the request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum WakeBy {
+    /// The agent itself, on its own route (`/v1/inbox/wake`).
+    Agent,
+    /// An admin of the agent's organization, on the person route.
+    Admin,
+    /// The agent's controller, on the person route.
+    Controller,
+}
+
+impl WakeBy {
+    /// The `reason` stored on the event.
+    fn reason(self) -> &'static str {
+        match self {
+            WakeBy::Agent => "self",
+            WakeBy::Admin => "admin",
+            WakeBy::Controller => "controller",
+        }
     }
 }
 
@@ -1669,13 +1692,12 @@ impl Principal {
         method: Method,
         req: &mut Request,
         caller: &Caller,
-        person_route: Option<&'static str>,
+        by: WakeBy,
     ) -> R<Value> {
         let sql = self.state.storage().sql();
         let (actor, now) = (caller.id.clone(), now_ms());
-        // The person route's reason says why the person may; the agent's own route is `self`.
-        let reason = person_route.unwrap_or("self");
-        let person_route = person_route.is_some();
+        // The person route says why the person may; the agent's own route is the agent itself.
+        let person_route = by != WakeBy::Agent;
         match method {
             Method::Put => {
                 // The body is read first, because a disconnect can land while it arrives. The connection is then checked in
@@ -1697,7 +1719,7 @@ impl Principal {
                     };
                     crate::closed_bodies::only_keys(&body, keys)?;
                     let answer = set_wake(&store, &body, now)?;
-                    wake_event(&store, "agent.wake_set", &actor, reason, now)?;
+                    wake_event(&store, "agent.wake_set", &actor, by, now)?;
                     Ok(answer)
                 })
             }
@@ -1714,7 +1736,7 @@ impl Principal {
                     let had = wake_row(&store)?.is_some();
                     let answer = delete_wake(&store, now)?;
                     if had {
-                        wake_event(&store, "agent.wake_cleared", &actor, reason, now)?;
+                        wake_event(&store, "agent.wake_cleared", &actor, by, now)?;
                     }
                     Ok(answer)
                 })
@@ -3202,7 +3224,9 @@ impl Principal {
                 return self.in_transaction(move || ack_inbox(&store, up_to, now));
             }
             (["v1", "inbox", "wake"], method) if caller.kind == "agent" => {
-                return self.wake_command(method, &mut req, &caller, None).await;
+                return self
+                    .wake_command(method, &mut req, &caller, WakeBy::Agent)
+                    .await;
             }
             (["v1", "inbox", "a2a-endpoint"], method) if caller.kind == "agent" => {
                 return self.endpoint_command(method, &mut req, &caller).await;
@@ -3476,9 +3500,12 @@ impl Principal {
                     return Err(ApiError::not_allowed());
                 }
                 // An admin's change is recorded as an admin's, even when they also control the agent.
-                let reason = if is_org_admin { "admin" } else { "controller" };
-                self.wake_command(method, &mut req, &caller, Some(reason))
-                    .await
+                let by = if is_org_admin {
+                    WakeBy::Admin
+                } else {
+                    WakeBy::Controller
+                };
+                self.wake_command(method, &mut req, &caller, by).await
             }
             (method, Some("a2a-endpoint")) => {
                 self.endpoint_command(method, &mut req, &caller).await

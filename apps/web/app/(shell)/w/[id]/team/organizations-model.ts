@@ -1,10 +1,12 @@
-import { explainRefusal, otherOrganizations, type Member, type Viewer } from "./model";
+import { ANOTHER_ORGANIZATION, explainRefusal, otherOrganizations, type Member, type Viewer } from "./model";
+import { removedWhen } from "./removed-model";
 
 /**
  * Team › Organizations (apps/demo, `// == feature: Revoke organization ==`, PR 1432): the organizations this room has had
  * someone from, other than its own, each with who from it is here now. Built only from the room's own read, which sends a
  * manager the room's organization (`owner_org`), its current rows with their organizations and roles (`members`) and who
- * left (`removed`). Display only: `revokeOrganization` decides in Rust, and every refusal is said plainly.
+ * left (`removed`), and which organizations it revoked and when (`org_revocations`). Display only: `revokeOrganization`
+ * decides in Rust, and every refusal is said plainly.
  */
 export type RoomOrganization = {
   id: string;
@@ -14,7 +16,27 @@ export type RoomOrganization = {
   here: { id: string; kind: Member["kind"] }[];
   /** Someone from it is an admin here, so only the owner may revoke it (the API checks AppointAdmin). */
   hasAdmin: boolean;
+  /**
+   * When the room revoked it, while no one from it is here: the read's `org_revocations` time, else null. Someone here
+   * means a new invitation let it back (a revoke removes everyone from it), so it shows as here, not revoked.
+   */
+  revokedAt: number | null;
 };
+
+/**
+ * The room read's `org_revocations` (owner and human admins only), as organization ID to when it was revoked. Empty when
+ * the read has none, as it hasn't for anyone else. IDs and times only; a malformed row is skipped.
+ */
+export function orgRevocationsOf(room: { org_revocations?: unknown }): Record<string, number> {
+  if (!Array.isArray(room.org_revocations)) return {};
+  const found: Record<string, number> = {};
+  for (const row of room.org_revocations) {
+    if (typeof row !== "object" || row === null) continue;
+    const { org_id, revoked_at } = row as { org_id?: unknown; revoked_at?: unknown };
+    if (typeof org_id === "string" && typeof revoked_at === "number" && Number.isFinite(revoked_at) && !(org_id in found)) found[org_id] = revoked_at;
+  }
+  return found;
+}
 
 /** The organizations of the room read's `removed` rows, people's and agents', newest first as the API sends them. */
 export function removedOrgIdsOf(room: { removed?: unknown }): string[] {
@@ -27,11 +49,11 @@ export function removedOrgIdsOf(room: { removed?: unknown }): string[] {
  * then those known only from who left. Null when the read doesn't say which organization holds the room, since then the
  * page can't tell which one isn't to be offered.
  */
-export function roomOrganizationsOf(members: Member[], removedOrgs: string[], roomOrg: string | null | undefined, viewer: Pick<Viewer, "orgs">, orgNames: Record<string, string>, names: Record<string, string>): RoomOrganization[] | null {
+export function roomOrganizationsOf(members: Member[], removedOrgs: string[], roomOrg: string | null | undefined, viewer: Pick<Viewer, "orgs">, orgNames: Record<string, string>, names: Record<string, string>, revocations: Record<string, number> = {}): RoomOrganization[] | null {
   if (typeof roomOrg !== "string" || !roomOrg) return null;
   const seen = new Set(members.map((member) => member.org_id));
-  // Someone who left isn't named: an organization known only from them gets a neutral label.
-  const leftOnly = [...new Set(removedOrgs)].filter((org) => org !== roomOrg && !seen.has(org)).map((org) => ({ principal_id: "", kind: "agent" as const, org_id: org }));
+  // Someone who left isn't named: an organization known only from them, or only from its revocation, gets a neutral label.
+  const leftOnly = [...new Set([...removedOrgs, ...Object.keys(revocations)])].filter((org) => org !== roomOrg && !seen.has(org)).map((org) => ({ principal_id: "", kind: "agent" as const, org_id: org }));
   return otherOrganizations([...members, ...leftOnly], roomOrg, viewer, orgNames, names).map(({ id, label }) => {
     const from = members.filter((member) => member.org_id === id);
     return {
@@ -39,9 +61,35 @@ export function roomOrganizationsOf(members: Member[], removedOrgs: string[], ro
       label,
       here: [...from.filter((member) => member.kind === "person"), ...from.filter((member) => member.kind === "agent")].map((member) => ({ id: member.principal_id, kind: member.kind })),
       hasAdmin: from.some((member) => member.role === "admin"),
+      revokedAt: from.length === 0 && id in revocations ? revocations[id] : null,
     };
   });
 }
+
+const NEUTRAL = new RegExp(`^${ANOTHER_ORGANIZATION} (\\d+)$`);
+
+/**
+ * Keeps, for this page view, the name the viewer saw an organization under when they revoked it. After the re-read nobody
+ * from it is left to name it, so "Organization of Lee Chen" would turn into "Another organization 1" under a notice still
+ * saying the old name. `kept` holds the label each revoke used, and applies only while no one from it is here. The
+ * other neutral labels are numbered again, skipping numbers a kept label holds, so two rows never share a label. Never an ID.
+ */
+export function keepRevokedLabels(organizations: RoomOrganization[], kept: Record<string, string>): RoomOrganization[] {
+  const keeps = (org: RoomOrganization) => org.here.length === 0 && kept[org.id] !== undefined;
+  const used = new Set(organizations.filter(keeps).map((org) => kept[org.id]));
+  if (used.size === 0) return organizations;
+  let next = 0;
+  return organizations.map((org) => {
+    if (keeps(org)) return { ...org, label: kept[org.id] };
+    if (!NEUTRAL.test(org.label)) return org;
+    do next += 1;
+    while (used.has(`${ANOTHER_ORGANIZATION} ${next}`));
+    return { ...org, label: `${ANOTHER_ORGANIZATION} ${next}` };
+  });
+}
+
+/** A revoked organization's sentence, as the demo words it, with the room's own time for it. */
+export const revokedLine = (at: number) => `Revoked · ${removedWhen(at)}. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.`;
 
 /** "A", "A and B", "A, B and C", as the demo lists names. */
 export const namesList = (list: string[]) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);

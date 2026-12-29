@@ -5,7 +5,7 @@ import { canManageWorkroom, isArchived, loadWorkroom } from "@/lib/workroom";
 import { loadPeopleNames } from "../tasks/load-tasks";
 import { addableAgents, membersOf, roomPeopleNamesOf, toPending, type InvitationRow, type RoleRead } from "./model";
 import { removedAgentsOf } from "./removed-model";
-import { removedOrgIdsOf, roomOrganizationsOf } from "./organizations-model";
+import { orgRevocationsOf, removedOrgIdsOf, roomOrganizationsOf } from "./organizations-model";
 import { TeamScreen, type AgentOption } from "./team-screen";
 
 type AgentRow = AgentOption & { revoked_at: number | null };
@@ -63,8 +63,8 @@ export default async function Team({ params }: { params: Promise<{ id: string }>
       roles={roles.ok ? roles.data : null}
       // Only those who manage access get the room read's `removed`; anyone else's read has none, so nothing shows.
       removed={canManage ? removedAgentsOf(room) : null}
-      // Team › Organizations, from the same read: the room's organization, who is here and who left. Only a manager's read has them.
-      organizations={canManage ? roomOrganizationsOf(members, removedOrgIdsOf(room), roomOrg, { orgs: identity.data.orgs }, Object.fromEntries(orgs.map((org) => [org.id, org.name])), names) : null}
+      // Team › Organizations, from the same read: the room's organization, who is here, who left and which it revoked. Only a manager's read has them.
+      organizations={canManage ? roomOrganizationsOf(members, removedOrgIdsOf(room), roomOrg, { orgs: identity.data.orgs }, Object.fromEntries(orgs.map((org) => [org.id, org.name])), names, orgRevocationsOf(room)) : null}
       invitations={invitations?.ok ? { pending: invitations.data.invitations.map(toPending), complete: !invitations.data.truncated } : null}
     />
   );

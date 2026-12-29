@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 import { TeamScreen, type TeamProps } from "./team-screen";
 import type { Member } from "./model";
-import { explainRevokeOrganizationRefusal, removedOrgIdsOf, roomOrganizationsOf } from "./organizations-model";
+import { explainRevokeOrganizationRefusal, keepRevokedLabels, orgRevocationsOf, removedOrgIdsOf, revokedLine, roomOrganizationsOf } from "./organizations-model";
 
 const AT = Date.UTC(2026, 11, 21, 15, 30);
 
@@ -190,6 +190,67 @@ describe("Team › Organizations", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("This workroom changed while you were working. Your change isn't saved.");
     expect(screen.queryByText(/Park Tools revoked/)).toBeNull();
     expect(routerCalls.refresh).toBe(1);
+  });
+
+  it("reads the room's revocations: IDs and times only, the first row for an organization, nothing for a read without them", () => {
+    expect(orgRevocationsOf({})).toEqual({});
+    expect(orgRevocationsOf({ org_revocations: "no" })).toEqual({});
+    expect(orgRevocationsOf({ org_revocations: [{ org_id: "org_o", revoked_at: AT }, { org_id: "org_o", revoked_at: 1 }, { org_id: 4, revoked_at: AT }, { org_id: "org_x" }, null] })).toEqual({ org_o: AT });
+  });
+
+  it("marks an organization revoked only while no one from it is here, and lists one known only from its revocation", () => {
+    const list = roomOrganizationsOf(members, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, names, { org_o: AT, org_r: AT - 1, org_gone: AT - 2, org_a: AT })!;
+    const at = Object.fromEntries(list.map((org) => [org.id, org.revokedAt]));
+    // Rivera Labs has people here again, so a new invitation let it back; the room's own organization is never listed.
+    expect(at).toEqual({ org_r: null, org_p: null, org_o: AT, org_far: null, org_gone: AT - 2 });
+    expect(list.find((org) => org.id === "org_gone")!.label).toBe("Another organization 2");
+  });
+
+  it("says Revoked with the room's time and offers no button for a revoked organization, as the demo does", () => {
+    render(<TeamScreen {...props} organizations={roomOrganizationsOf(members, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, names, { org_o: AT })} />);
+    expect(row("org_o")).toHaveTextContent("Oak Studio · Revoked");
+    expect(row("org_o")).not.toHaveTextContent("Invited");
+    expect(within(row("org_o")).getByText("Revoked · Dec 21, 3:30 PM UTC. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.")).toBeInTheDocument();
+    expect(revokedLine(AT)).toBe("Revoked · Dec 21, 3:30 PM UTC. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.");
+    expect(revoke("org_o")).toBeNull();
+    // Others keep theirs.
+    expect(row("org_far")).not.toHaveTextContent("Revoked");
+    for (const id of ["org_r", "org_p", "org_far"]) expect(revoke(id)).toBeEnabled();
+  });
+
+  it("keeps the name the viewer revoked an organization under after the re-read leaves no one to name it, in the row and the notice", async () => {
+    // Kim Park's organization has no name the viewer can read, so it's named after her while she's here.
+    const before: Member[] = [...members, { principal_id: "per_kim", kind: "person", org_id: "org_k", role: "member" }];
+    const withKim = { ...names, per_kim: "Kim Park" };
+    const read = (list: Member[], revocations: Record<string, number> = {}) => roomOrganizationsOf(list, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, withKim, revocations);
+    reply = { status: 200, body: { org_id: "org_k", revoked: ["per_kim"] } };
+    const { rerender } = render(<TeamScreen {...props} members={before} names={withKim} organizations={read(before)} />);
+    expect(row("org_k")).toHaveTextContent("Organization of Kim Park · Invited");
+    await confirmRevoke("org_k", "Organization of Kim Park");
+    expect(await screen.findByText("Organization of Kim Park revoked. Kim Park left.")).toBeInTheDocument();
+    // The re-read: she's gone, and without the kept name the row would read "Another organization 2".
+    expect(read(members, { org_k: AT })!.find((org) => org.id === "org_k")!.label).toBe("Another organization 2");
+    rerender(<TeamScreen {...props} names={withKim} organizations={read(members, { org_k: AT })} />);
+    expect(row("org_k")).toHaveTextContent("Organization of Kim Park · Revoked");
+    expect(screen.getByText("Organization of Kim Park revoked. Kim Park left.")).toBeInTheDocument();
+    expect(row("org_k")).not.toHaveTextContent("org_k");
+    expect(row("org_far")).toHaveTextContent("Another organization 1");
+  });
+
+  it("never lets a kept neutral name collide with another row's: the others are numbered around it", () => {
+    const list = roomOrganizationsOf(members, [...removedOrgIdsOf({ removed: removedRead }), "org_y"], "org_a", viewer, orgNames, names, { org_k: AT })!;
+    expect(list.map((org) => org.label)).toEqual(["Rivera Labs", "Park Tools", "Oak Studio", "Another organization 1", "Another organization 2", "Another organization 3"]);
+    // org_k was "Another organization 1" when it was revoked, before org_far and org_y were read.
+    const kept = keepRevokedLabels(list, { org_k: "Another organization 1", org_r: "Not applied: people are here" });
+    expect(kept.map((org) => [org.id, org.label])).toEqual([
+      ["org_r", "Rivera Labs"],
+      ["org_p", "Park Tools"],
+      ["org_o", "Oak Studio"],
+      ["org_far", "Another organization 2"],
+      ["org_y", "Another organization 3"],
+      ["org_k", "Another organization 1"],
+    ]);
+    expect(keepRevokedLabels(list, {})).toBe(list);
   });
 
   it("doesn't claim nothing changed after a server error", () => {

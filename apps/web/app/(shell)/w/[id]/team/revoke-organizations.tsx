@@ -1,13 +1,13 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import type { RefObject } from "react";
+import { useState, type RefObject } from "react";
 import { Avatar } from "@/components/design-system/bits";
 import { Panel } from "@/components/design-system/layout";
 import type { Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
 import { UNNAMED_PERSON } from "./model";
-import { explainRevokeOrganizationRefusal, organizationLine, organizationsHeading, OWN_ORGANIZATION_LINE, revokeConfirmLines, revokedNotice, type RoomOrganization } from "./organizations-model";
+import { explainRevokeOrganizationRefusal, keepRevokedLabels, organizationLine, organizationsHeading, OWN_ORGANIZATION_LINE, revokeConfirmLines, revokedLine, revokedNotice, type RoomOrganization } from "./organizations-model";
 
 /** Up to two initials, for a decorative avatar beside a name already made plain. */
 const initials = (name: string) =>
@@ -26,12 +26,17 @@ const initials = (name: string) =>
  * admin here, as the demo has it. The button stays in an archived room, as the per-person Revoke does: the API lets an
  * archived room lose participants (`stops_when_archived`), so the spec wins over the demo there (architect, 2026-12-29).
  * Rust decides all of it either way.
+ * A revoked organization (the read's `org_revocations`, while no one from it is here) says "Revoked · {time}" and has no
+ * button, as the demo has it: revoking again would only move its time. It keeps, for this page view, the name the viewer
+ * revoked it under, so the row and the notice agree after the re-read leaves nobody to name it (`keepRevokedLabels`).
  * Never optimistic: after a success, a refusal or a version conflict the page reads the room again, so who left, the
  * Removed rows and their times are the server's.
  */
 export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName, base, room, label, send, focusAfter }: { organizations: RoomOrganization[]; ownOrg: string; isOwner: boolean; ownerName: string; base: string; room: string; label: (id: string) => string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const router = useRouter();
   const owner = ownerName === UNNAMED_PERSON ? "the owner" : ownerName;
+  const [kept, setKept] = useState<Record<string, string>>({});
+  const rows = keepRevokedLabels(organizations, kept);
   return (
     <section aria-labelledby="room-organizations" className="space-y-3" data-organizations="list">
       <h2 id="room-organizations" className="text-[15px] font-semibold">
@@ -48,8 +53,9 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
               <p className="break-words text-sm text-muted-foreground">{OWN_ORGANIZATION_LINE}</p>
             </div>
           </li>
-          {organizations.map((org) => {
+          {rows.map((org) => {
             const here = org.here.map((member) => label(member.id));
+            const isRevoked = org.revokedAt !== null;
             const ownerOnly = org.hasAdmin && !isOwner;
             const why = ownerOnly ? "owner_only" : null;
             const nameId = `organization-${org.id}`;
@@ -59,12 +65,12 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
                 <div id={nameId} className="min-w-0 flex-1 basis-56">
                   <p className="break-words">
                     <span className="font-semibold">{org.label}</span>
-                    {/* "Invited" only while someone from it is here: one known only from who left, or already revoked, isn't in the room. */}
-                    {here.length ? <span className="text-muted-foreground"> · Invited</span> : null}
+                    {/* "Revoked" from the read's revocations; otherwise "Invited" only while someone from it is here. */}
+                    {isRevoked ? <span className="text-muted-foreground"> · Revoked</span> : here.length ? <span className="text-muted-foreground"> · Invited</span> : null}
                   </p>
-                  <p className="break-words text-sm text-muted-foreground">{organizationLine(org.label, here, why, owner)}</p>
+                  <p className="break-words text-sm text-muted-foreground">{org.revokedAt !== null ? revokedLine(org.revokedAt) : organizationLine(org.label, here, why, owner)}</p>
                 </div>
-                {ownerOnly ? null : (
+                {ownerOnly || isRevoked ? null : (
                   <ConfirmAction
                     label="Revoke organization"
                     variant="ghost"
@@ -90,6 +96,8 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
                           // Who left is the API's own list, named in the row's order; anyone it names that the read didn't is added after.
                           const revoked = Array.isArray(data.revoked) ? data.revoked.filter((id): id is string => typeof id === "string") : [];
                           const ordered = [...org.here.map((member) => member.id).filter((id) => revoked.includes(id)), ...revoked.filter((id) => !org.here.some((member) => member.id === id))];
+                          // The row keeps the name this notice uses once the re-read leaves no one to name it.
+                          setKept((before) => ({ ...before, [org.id]: org.label }));
                           return revokedNotice(org.label, ordered.map(label));
                         },
                         {

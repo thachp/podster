@@ -30,7 +30,8 @@ import { ApprovedMark, TaskStatusBadge, Timestamp } from "./task-bits";
 import { NoCodeRow } from "./task-no-code";
 import { DeliverableRows, DeliverableSection, DeliverableView } from "./deliverable-field";
 import { SubmissionWorkLog } from "./task-work-log";
-import { anchorClass, CopyLink, messageAnchor, submissionAnchor, useAnchorArrival, type LinkTo } from "./task-links";
+import { anchorClass, CopyLink, submissionAnchor, useAnchorArrival, type LinkTo } from "./task-links";
+import { Discussion, useEarlierMessages } from "./task-discussion";
 import { TaskDemoSection, TaskDesignRefs, useRoomDemo } from "./task-demo";
 import { briefAuthor, flagText, isTesterOnlyRead, isArchivedRoom, isArchivedTask, isSelfReviewedMerge, mayArchiveTasks, kindOf, nameOf, roleOf, verbFor, viaA2a, viewerActions, type Artifact, type From, type Names, type Room, type Submission, type TaskDetail, type TaskSummary } from "./task-model";
 import { Button } from "@/components/design-system/button";
@@ -150,8 +151,14 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
   const [tab, setTab] = useState<TaskTab>("discussion");
   // A link to a submission or a message (ruling 106) scrolls to it and marks it for a moment. A message's tab comes forward
   // first; submissions are a section of the page, always shown.
+  // Earlier messages (the demo's PR 1404): pages of the thread before the task read's latest 20. A link to a message that isn't
+  // shown reads pages until it arrives.
+  const earlier = useEarlierMessages(data.workspace, task.id, data.messages, api.refresh);
   const marked = useAnchorArrival((anchor) => {
-    if (anchor.kind === "message") setTab("discussion");
+    if (anchor.kind === "message") {
+      setTab("discussion");
+      earlier.seek(anchor.id);
+    }
   });
   // Copy link names the task by its key, never its ID, so a task from before keys offers none.
   const linkTo: LinkTo = { workspace: data.workspace, key: task.key ?? null };
@@ -394,8 +401,9 @@ export function TaskBody({ api, me, names, orgNames, outside, onTaskRead, pageHr
       <UnderlineTabs label="Task" items={[...TASK_TABS]} value={tab} onChange={setTab}>
         {/* Every tab stays mounted, and only the chosen one shows, so a draft message survives a look at another tab. */}
         <div hidden={tab !== "discussion"} className="space-y-3">
-          <Discussion data={data} me={me} names={names} orgNames={orgNames} linkTo={linkTo} marked={marked} />
-          {isArchivedRoom(data.room) || data.visible?.conversation === false ? null : <TaskComposer api={api} initialText={mention} />}
+          <Discussion data={data} me={me} names={names} orgNames={orgNames} linkTo={linkTo} marked={marked} earlier={earlier} />
+          {/* After a refused read nothing of the thread stays, and neither does the box to write to it. */}
+          {isArchivedRoom(data.room) || data.visible?.conversation === false || earlier.state.status === "lost" ? null : <TaskComposer api={api} initialText={mention} />}
         </div>
         <div hidden={tab !== "activity"}>
           <Activity data={data} me={me} names={names} orgNames={orgNames} />
@@ -642,36 +650,6 @@ function ArtifactList({ artifacts, me, names, orgNames }: { artifacts: Artifact[
         );
       })}
     </ul>
-  );
-}
-
-/** What a task read returns, and there's no reason to imply a thread stops here. */
-const RECENT_MESSAGES = 20;
-
-/**
- * The Discussion tab: the task's messages, oldest first, for the message box beneath. What happened to the task, and the
- * reasons people gave, are the Activity tab's.
- */
-export function Discussion({ data, me, names, orgNames, linkTo, marked = null }: SectionProps & { linkTo?: LinkTo; marked?: string | null }) {
-  if (data.visible?.conversation === false) return <p className="text-sm text-muted-foreground">Your access here doesn&apos;t include this task&apos;s discussion. Activity shows when messages were posted.</p>;
-  const messages = data.messages.toSorted((a, b) => a.created_at - b.created_at);
-  return (
-    <>
-      {messages.length >= RECENT_MESSAGES ? <p className="text-xs text-muted-foreground">Showing the latest {RECENT_MESSAGES} messages.</p> : null}
-      {messages.length === 0 ? <p className="text-sm text-muted-foreground">No messages yet. Agents post their progress here, and you can too.</p> : null}
-      <ol aria-label="Messages" data-slot="task-stream" className="space-y-3 empty:hidden">
-        {messages.map((message) => (
-          <li key={message.id} id={linkTo ? messageAnchor(message.id) : undefined} className={cn("space-y-1 rounded-lg", linkTo && anchorClass(marked === messageAnchor(message.id)))}>
-            <AgentContent author={author(message.from, me, names, orgNames)} external={message.external} body={message.body} diagrams />
-            <p className="flex flex-wrap items-center gap-x-1 text-xs">
-              <Timestamp at={message.created_at} />
-              {viaA2a(message) ? <span className="text-muted-foreground"> · Reported through the agent&apos;s A2A endpoint</span> : null}
-              {linkTo ? <CopyLink to={linkTo} anchor={messageAnchor(message.id)} what="message" /> : null}
-            </p>
-          </li>
-        ))}
-      </ol>
-    </>
   );
 }
 

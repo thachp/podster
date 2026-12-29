@@ -200,6 +200,8 @@ describe("its wake address (the architect's ruling of 2026-12-29, apps/demo's wa
     await userEvent.click(within(section).getByRole("button", { name: "Set address" }));
     expect(await within(section).findByText(secret)).toBeInTheDocument();
     expect(section).toHaveTextContent("On · set just now");
+    expect(section).toHaveTextContent("menu.bakery.co/…");
+    expect(document.body.textContent).not.toContain("/marco");
     // No read follows: getAgent answers this person 404.
     expect(sent).toEqual([`PUT /api/agents/${AGENT}/wake`]);
     await userEvent.click(within(section).getByRole("button", { name: "I've copied it" }));

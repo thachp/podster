@@ -39,12 +39,12 @@ export function wakeStateText(wake: NonNullable<Wake>) {
 }
 
 /**
- * The address as admins see it: only its host, with "/…" where it has a path or query (the architect's ruling of 2026-12-29 on
- * PR 1444, after `wakeHost`): those can carry the agent's own secrets, and nobody here needs them. The full URL getAgent
- * returns is never shown.
+ * The address as anyone sees it once it's set: only its host, with "/…" where it has a path or query (the architect's rulings of
+ * 2026-12-29 on PR 1444, after `wakeHost`): those can carry the agent's own secrets, and nobody here needs them. The full URL,
+ * from getAgent or from a set's answer, is never shown; only the Address field keeps what's typed while editing.
  */
-export function wakeAddressText(wake: NonNullable<Wake>) {
-  const host = wakeHost(wake);
+export function wakeAddressText(wake: { url: string }) {
+  const host = wakeHost({ url: wake.url, debounce: 0, enabled: false, last_sent_at: null, consecutive_failures: 0 });
   if (!host) return "Can't show it";
   try {
     const url = new URL(wake.url);
@@ -270,7 +270,7 @@ export function AgentWakeSection({ name, organization, viewer, wake = null, acti
   } else {
     state = own ? (
       kv([
-        ["Address", own.url, true],
+        ["Address", wakeAddressText(own), true],
         ["Wakes", `At most one every ${waitText(own.debounce)}`],
         ["State", "On · set just now"],
       ])

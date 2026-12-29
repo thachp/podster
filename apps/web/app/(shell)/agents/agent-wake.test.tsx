@@ -304,7 +304,10 @@ describe("a controller who isn't an admin, on Your agents", () => {
     expect(here.queryByText(/As an admin/)).toBeNull();
     await setAddress(user, here);
     expect(await screen.findByText(SECRET)).toBeInTheDocument();
-    expect(here.getByText(GOOD)).toBeInTheDocument();
+    // Only the host form once it's set (the architect's ruling of 2026-12-29 on PR 1444), never the path they typed.
+    expect(here.getByText("hooks.example-co.dev/…")).toBeInTheDocument();
+    expect(document.body.textContent).not.toContain(GOOD);
+    expect(document.body.textContent).not.toContain("/podster/wake");
     expect(here.getByText("At most one every 1 hour")).toBeInTheDocument();
     expect(here.getByText("On · set just now")).toBeInTheDocument();
     // It never reads the agent: getAgent answers them 404.
@@ -314,7 +317,7 @@ describe("a controller who isn't an admin, on Your agents", () => {
     expect(screen.queryByText(SECRET)).toBeNull();
     await user.click(here.getByRole("button", { name: "Clear" }));
     expect(await here.findByText(/^Cleared\.$/)).toBeInTheDocument();
-    expect(here.queryByText(GOOD)).toBeNull();
+    expect(here.queryByText("hooks.example-co.dev/…")).toBeNull();
     expect(calls.filter((c) => c.method === "GET")).toEqual([]);
   });
 

@@ -6,8 +6,8 @@ import { Avatar } from "@/components/design-system/bits";
 import { Panel } from "@/components/design-system/layout";
 import type { Send } from "./commands";
 import { ConfirmAction } from "./confirm-action";
-import { UNNAMED_PERSON } from "./model";
-import { explainRevokeOrganizationRefusal, keepRevokedLabels, organizationLine, organizationsHeading, OWN_ORGANIZATION_LINE, revokeConfirmLines, revokedLine, revokedNotice, type RoomOrganization } from "./organizations-model";
+import { UNNAMED_PERSON, type PendingInvitation } from "./model";
+import { explainRevokeOrganizationRefusal, keepRevokedLabels, organizationLine, organizationsHeading, OWN_ORGANIZATION_LINE, revokeConfirmLines, revokedInvitationState, revokedLine, revokedNotice, revokeLabel, type RoomOrganization } from "./organizations-model";
 
 /** Up to two initials, for a decorative avatar beside a name already made plain. */
 const initials = (name: string) =>
@@ -27,12 +27,15 @@ const initials = (name: string) =>
  * archived room lose participants (`stops_when_archived`), so the spec wins over the demo there (architect, 2026-12-29).
  * Rust decides all of it either way.
  * A revoked organization (the read's `org_revocations`, while no one from it is here) says "Revoked · {time}" and has no
- * button, as the demo has it: revoking again would only move its time. It keeps, for this page view, the name the viewer
- * revoked it under, so the row and the notice agree after the re-read leaves nobody to name it (`keepRevokedLabels`).
+ * button, as the demo has it. Where a new invitation names it, it says "· Invited again" and keeps the button, since
+ * revoking again withdraws that invitation; and where the invitation list wasn't read whole, it keeps the button too, as a
+ * second revoke is harmless (architect, PR 1442 review). It keeps, for this page view, the name its revoke's notice used, so
+ * the row and the notice agree after the re-read; a name made from people who have just left becomes a neutral one first
+ * (`revokeLabel`, `keepRevokedLabels`).
  * Never optimistic: after a success, a refusal or a version conflict the page reads the room again, so who left, the
  * Removed rows and their times are the server's.
  */
-export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName, base, room, label, send, focusAfter }: { organizations: RoomOrganization[]; ownOrg: string; isOwner: boolean; ownerName: string; base: string; room: string; label: (id: string) => string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
+export function RevokeOrganizations({ organizations, invitations, ownOrg, isOwner, ownerName, base, room, label, send, focusAfter }: { organizations: RoomOrganization[]; invitations: { pending: PendingInvitation[]; complete: boolean } | null; ownOrg: string; isOwner: boolean; ownerName: string; base: string; room: string; label: (id: string) => string; send: Send; focusAfter: RefObject<HTMLDivElement | null> }) {
   const router = useRouter();
   const owner = ownerName === UNNAMED_PERSON ? "the owner" : ownerName;
   const [kept, setKept] = useState<Record<string, string>>({});
@@ -56,6 +59,9 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
           {rows.map((org) => {
             const here = org.here.map((member) => label(member.id));
             const isRevoked = org.revokedAt !== null;
+            const invitedAgain = isRevoked && revokedInvitationState(org, invitations) === "invited_again";
+            // Only a revoked organization nothing can bring back, by the whole invitation list, loses the button.
+            const settled = isRevoked && revokedInvitationState(org, invitations) === "revoked";
             const ownerOnly = org.hasAdmin && !isOwner;
             const why = ownerOnly ? "owner_only" : null;
             const nameId = `organization-${org.id}`;
@@ -68,9 +74,9 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
                     {/* "Revoked" from the read's revocations; otherwise "Invited" only while someone from it is here. */}
                     {isRevoked ? <span className="text-muted-foreground"> · Revoked</span> : here.length ? <span className="text-muted-foreground"> · Invited</span> : null}
                   </p>
-                  <p className="break-words text-sm text-muted-foreground">{org.revokedAt !== null ? revokedLine(org.revokedAt) : organizationLine(org.label, here, why, owner)}</p>
+                  <p className="break-words text-sm text-muted-foreground">{org.revokedAt !== null ? revokedLine(org.revokedAt, invitedAgain) : organizationLine(org.label, here, why, owner)}</p>
                 </div>
-                {ownerOnly || isRevoked ? null : (
+                {ownerOnly || settled ? null : (
                   <ConfirmAction
                     label="Revoke organization"
                     variant="ghost"
@@ -96,9 +102,10 @@ export function RevokeOrganizations({ organizations, ownOrg, isOwner, ownerName,
                           // Who left is the API's own list, named in the row's order; anyone it names that the read didn't is added after.
                           const revoked = Array.isArray(data.revoked) ? data.revoked.filter((id): id is string => typeof id === "string") : [];
                           const ordered = [...org.here.map((member) => member.id).filter((id) => revoked.includes(id)), ...revoked.filter((id) => !org.here.some((member) => member.id === id))];
-                          // The row keeps the name this notice uses once the re-read leaves no one to name it.
-                          setKept((before) => ({ ...before, [org.id]: org.label }));
-                          return revokedNotice(org.label, ordered.map(label));
+                          // The row keeps the name this notice uses once the re-read leaves no one to name it, never a leaver's.
+                          const named = revokeLabel(org, rows);
+                          setKept((before) => ({ ...before, [org.id]: named }));
+                          return revokedNotice(named, ordered.map(label));
                         },
                         {
                           authority: true,

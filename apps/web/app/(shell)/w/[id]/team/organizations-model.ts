@@ -1,4 +1,4 @@
-import { ANOTHER_ORGANIZATION, explainRefusal, otherOrganizations, type Member, type Viewer } from "./model";
+import { ANOTHER_ORGANIZATION, explainRefusal, otherOrganizations, type Member, type PendingInvitation, type Viewer } from "./model";
 import { removedWhen } from "./removed-model";
 
 /**
@@ -88,8 +88,38 @@ export function keepRevokedLabels(organizations: RoomOrganization[], kept: Recor
   });
 }
 
-/** A revoked organization's sentence, as the demo words it, with the room's own time for it. */
-export const revokedLine = (at: number) => `Revoked · ${removedWhen(at)}. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.`;
+/** A label made from the names of who is here from it ("Organization of …"), as `otherOrganizations` words it. */
+const NAMED_AFTER_PEOPLE = "Organization of ";
+
+/**
+ * The name a revoke's notice uses, and the row then keeps (`keepRevokedLabels`). A revoke removes everyone from the
+ * organization, so a label made from their names would name people who have just left: it becomes the next neutral
+ * "Another organization n" no row on the page holds, which the row keeps after the re-read. Any other label stays.
+ */
+export function revokeLabel(org: Pick<RoomOrganization, "label">, rows: Pick<RoomOrganization, "label">[]) {
+  if (!org.label.startsWith(NAMED_AFTER_PEOPLE)) return org.label;
+  const used = new Set(rows.map((row) => row.label));
+  let next = 1;
+  while (used.has(`${ANOTHER_ORGANIZATION} ${next}`)) next += 1;
+  return `${ANOTHER_ORGANIZATION} ${next}`;
+}
+
+/**
+ * Where a revoked organization stands with invitations, from the room's invitation list (owner and human admins read it):
+ * `invited_again` when a pending invitation names it, made after the revoke (older ones were withdrawn, and can't bring
+ * it back); `revoked` when the complete list has none; `unknown` when the list wasn't read or was cut short. Display only.
+ */
+export function revokedInvitationState(org: Pick<RoomOrganization, "id" | "revokedAt">, invitations: { pending: PendingInvitation[]; complete: boolean } | null): "invited_again" | "revoked" | "unknown" {
+  const at = org.revokedAt;
+  if (at !== null && invitations?.pending.some((invitation) => invitation.invitedOrg === org.id && !invitation.declined && invitation.createdAt > at)) return "invited_again";
+  return invitations?.complete ? "revoked" : "unknown";
+}
+
+/**
+ * A revoked organization's sentence, as the demo words it, with the room's own time for it, and "Invited again" while a new
+ * invitation names it (architect, PR 1442 review).
+ */
+export const revokedLine = (at: number, invitedAgain = false) => `Revoked · ${removedWhen(at)}${invitedAgain ? " · Invited again" : ""}. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.`;
 
 /** "A", "A and B", "A, B and C", as the demo lists names. */
 export const namesList = (list: string[]) => (list.length < 2 ? list.join("") : `${list.slice(0, -1).join(", ")} and ${list[list.length - 1]}`);

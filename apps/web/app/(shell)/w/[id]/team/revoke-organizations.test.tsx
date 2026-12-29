@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 import { TeamScreen, type TeamProps } from "./team-screen";
 import type { Member } from "./model";
-import { explainRevokeOrganizationRefusal, keepRevokedLabels, orgRevocationsOf, removedOrgIdsOf, revokedLine, roomOrganizationsOf } from "./organizations-model";
+import { explainRevokeOrganizationRefusal, keepRevokedLabels, orgRevocationsOf, removedOrgIdsOf, revokedLine, revokeLabel, roomOrganizationsOf } from "./organizations-model";
 
 const AT = Date.UTC(2026, 11, 21, 15, 30);
 
@@ -218,23 +218,69 @@ describe("Team › Organizations", () => {
     for (const id of ["org_r", "org_p", "org_far"]) expect(revoke(id)).toBeEnabled();
   });
 
-  it("keeps the name the viewer revoked an organization under after the re-read leaves no one to name it, in the row and the notice", async () => {
+  it("names a revoked organization neutrally, never after the people who just left, and keeps that name in the row and the notice", async () => {
     // Kim Park's organization has no name the viewer can read, so it's named after her while she's here.
     const before: Member[] = [...members, { principal_id: "per_kim", kind: "person", org_id: "org_k", role: "member" }];
     const withKim = { ...names, per_kim: "Kim Park" };
-    const read = (list: Member[], revocations: Record<string, number> = {}) => roomOrganizationsOf(list, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, withKim, revocations);
     reply = { status: 200, body: { org_id: "org_k", revoked: ["per_kim"] } };
-    const { rerender } = render(<TeamScreen {...props} members={before} names={withKim} organizations={read(before)} />);
+    const { rerender } = render(<TeamScreen {...props} members={before} names={withKim} organizations={roomOrganizationsOf(before, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, withKim)} />);
     expect(row("org_k")).toHaveTextContent("Organization of Kim Park · Invited");
-    await confirmRevoke("org_k", "Organization of Kim Park");
-    expect(await screen.findByText("Organization of Kim Park revoked. Kim Park left.")).toBeInTheDocument();
-    // The re-read: she's gone, and without the kept name the row would read "Another organization 2".
-    expect(read(members, { org_k: AT })!.find((org) => org.id === "org_k")!.label).toBe("Another organization 2");
-    rerender(<TeamScreen {...props} names={withKim} organizations={read(members, { org_k: AT })} />);
-    expect(row("org_k")).toHaveTextContent("Organization of Kim Park · Revoked");
-    expect(screen.getByText("Organization of Kim Park revoked. Kim Park left.")).toBeInTheDocument();
-    expect(row("org_k")).not.toHaveTextContent("org_k");
     expect(row("org_far")).toHaveTextContent("Another organization 1");
+    await confirmRevoke("org_k", "Organization of Kim Park");
+    // The next neutral name no row holds, not "Organization of Kim Park": she has left.
+    expect(await screen.findByText("Another organization 2 revoked. Kim Park left.")).toBeInTheDocument();
+    expect(screen.queryByText(/Organization of Kim Park revoked/)).toBeNull();
+    // The re-read: her row is the newest in `removed`, so the read alone would number her organization 1 and org_far 2.
+    const after = roomOrganizationsOf(members, removedOrgIdsOf({ removed: [{ principal_id: "per_kim", kind: "person", org_id: "org_k", revoked_at: AT, revocation_reason: "room_removed" }, ...removedRead] }), "org_a", viewer, orgNames, names, { org_k: AT })!;
+    expect(after.filter((org) => ["org_k", "org_far"].includes(org.id)).map((org) => [org.id, org.label])).toEqual([
+      ["org_k", "Another organization 1"],
+      ["org_far", "Another organization 2"],
+    ]);
+    rerender(<TeamScreen {...props} organizations={after} />);
+    expect(row("org_k")).toHaveTextContent("Another organization 2 · Revoked");
+    expect(row("org_far")).toHaveTextContent("Another organization 1");
+    expect(screen.getByText("Another organization 2 revoked. Kim Park left.")).toBeInTheDocument();
+    expect(document.body).not.toHaveTextContent("Organization of Kim Park");
+    expect(row("org_k")).not.toHaveTextContent("org_k");
+  });
+
+  it("keeps a name the viewer's own organizations give through a revoke", () => {
+    const list = organizations()!;
+    expect(revokeLabel(list.find((org) => org.id === "org_r")!, list)).toBe("Rivera Labs");
+    expect(revokeLabel({ label: "Organization of Kim Park" }, list)).toBe("Another organization 2");
+    expect(revokeLabel({ label: "Organization of Kim Park" }, [])).toBe("Another organization 1");
+  });
+
+  it("says Invited again and keeps the button while a new invitation names a revoked organization", async () => {
+    const pending = (createdAt: number, extra: object = {}) => ({ id: `inv_${createdAt}`, role: "guest", invitedOrg: "org_o", createdBy: "per_owner", createdAt, expiresAt: AT + 1e9, workRole: null, ...extra });
+    const revokedRows = roomOrganizationsOf(members, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, names, { org_o: AT });
+    reply = { status: 200, body: { org_id: "org_o", revoked: [] } };
+    const { rerender } = render(<TeamScreen {...props} organizations={revokedRows} invitations={{ pending: [pending(AT + 1)], complete: true }} />);
+    expect(row("org_o")).toHaveTextContent("Oak Studio · Revoked");
+    expect(within(row("org_o")).getByText("Revoked · Dec 21, 3:30 PM UTC · Invited again. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.")).toBeInTheDocument();
+    expect(revoke("org_o")).toBeEnabled();
+    // Revoking again withdraws that invitation, as the confirm says.
+    await userEvent.click(revoke("org_o")!);
+    expect(within(await screen.findByRole("alertdialog")).getByText("Invitations already sent to Oak Studio stop working. Only a new invitation lets new agents in.")).toBeInTheDocument();
+    await userEvent.click(within(screen.getByRole("alertdialog")).getByRole("button", { name: "Revoke Oak Studio" }));
+    expect(await screen.findByText("Oak Studio revoked.")).toBeInTheDocument();
+    expect(sent).toEqual([{ method: "DELETE", url: "/api/v1/workspaces/ws_1/organizations/org_o", body: { policy_version: 4 } }]);
+    // One from before the revoke, a declined one or one for another organization doesn't count.
+    for (const list of [[pending(AT)], [pending(AT + 1, { declined: true })], [pending(AT + 1, { invitedOrg: "org_p" })], []]) {
+      rerender(<TeamScreen {...props} organizations={revokedRows} invitations={{ pending: list, complete: true }} />);
+      expect(row("org_o")).not.toHaveTextContent("Invited again");
+      expect(revoke("org_o")).toBeNull();
+    }
+  });
+
+  it("keeps the button on a revoked organization when the invitation list wasn't read whole, since a second revoke is harmless", () => {
+    const revokedRows = roomOrganizationsOf(members, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, names, { org_o: AT });
+    const { rerender } = render(<TeamScreen {...props} organizations={revokedRows} invitations={{ pending: [], complete: false }} />);
+    expect(row("org_o")).toHaveTextContent("Oak Studio · Revoked");
+    expect(row("org_o")).not.toHaveTextContent("Invited again");
+    expect(revoke("org_o")).toBeEnabled();
+    rerender(<TeamScreen {...props} organizations={revokedRows} invitations={null} />);
+    expect(revoke("org_o")).toBeEnabled();
   });
 
   it("never lets a kept neutral name collide with another row's: the others are numbered around it", () => {

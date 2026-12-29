@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { messageStillUnknown, asConflict, briefAuthor, createProblem, canCreateTask, changedSince, changeProblem, crossRoomTarget, draftOf, flagged, flagText, isArchivedRoom, isChosenName, nameOf, newRequesterChoices, newReviewerChoices, ownWords, textNameOf, parseCrossRoomTarget, rebaseDraft, reoffers, reviewerChoices, roleOf, TASK_STATUS, TASK_STATUSES, taskPatch, toLocalInput, tooLong, verbFor, viewerActions, type HistoryEvent, type Task } from "./task-model";
+import { messageStillUnknown, asConflict, briefAuthor, createProblem, canCreateTask, changedSince, changeProblem, crossRoomTarget, draftOf, flagged, flagText, isArchivedRoom, isChosenName, movedOnConflict, nameOf, newRequesterChoices, newReviewerChoices, ownWords, textNameOf, parseCrossRoomTarget, rebaseDraft, reoffers, reviewerChoices, roleOf, TASK_STATUS, TASK_STATUSES, taskPatch, toLocalInput, tooLong, verbFor, viewerActions, type HistoryEvent, type Task } from "./task-model";
 
 const task = (over: Partial<Task> = {}): Task => ({ id: "tsk_1", title: "T", instructions: "I", acceptance_criteria: null, requester: "per_r", assignee: "agt_a", reviewer: "per_v", status: "submitted", version: 3, due_at: null, follow_up_of: null, submission_no: 2, needs_attention: false, ...over });
 
@@ -80,6 +80,15 @@ describe("viewerActions", () => {
     expect(changeProblem("unassign", "invalid_transition", 409)).toBe("That didn't save, and nothing changed. This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.");
     expect(changeProblem("unassign", "not_allowed", 403)).toMatch(/Only this task's requester, or an owner or admin/);
     expect(changeProblem("unassign", "unknown", 0)).toMatch(/can't tell whether this task was taken back/);
+  });
+  it("turns an unassign's version conflict into moved on only when the task read after it is submitted or finished", () => {
+    const conflict = { ok: false, status: 409, code: "version_conflict" };
+    for (const status of ["submitted", "completed", "canceled"] as const) expect(movedOnConflict(conflict, status).code).toBe("invalid_transition");
+    for (const status of ["open", "offered", "accepted", null] as const) expect(movedOnConflict(conflict, status)).toBe(conflict);
+    const other = { ok: false, status: 409, code: "payment_locked" };
+    expect(movedOnConflict(other, "submitted")).toBe(other);
+    const ok = { ok: true };
+    expect(movedOnConflict(ok, "submitted")).toBe(ok);
   });
 });
 

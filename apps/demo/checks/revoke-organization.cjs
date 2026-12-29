@@ -1,7 +1,7 @@
 // Run by ../check.cjs, in sorted file order, against the one page load all the checks share. See check.cjs.
 module.exports = () => {
 { // Revoking an organization (revokeOrganization; AC-37, departure rules, decision 247): managers only, never the room's own
-  // organization, owner-only where it has an admin here, not while archived, a confirm that says exactly what happens.
+  // organization, owner-only where it has an admin here, allowed while archived, a confirm that says exactly what happens.
   const S = __t.S; const fail = (m) => { throw new Error('revoke-organization: ' + m); };
   const click = (ds) => { const el = { dataset: ds, tagName: 'BUTTON', getAttribute: () => null, closest: (q) => q === '[data-act]' ? el : null }; for (const fn of global.__on.click) fn({ target: el, preventDefault() {} }); };
   const team = () => { location.hash = '#team'; __t.fromHash(); };
@@ -35,12 +35,17 @@ module.exports = () => {
   if (S.rvo.revoked['Park Tools'] || S.rvo.ask || S.toast.indexOf('Only the owner can revoke an organization that has an admin here. Nothing changed.') < 0) fail('a human admin is refused where it has an admin');
   S.as = 'elena'; team(); if (row('Park Tools').indexOf('data-act="rvo-ask" data-o="Park Tools"') < 0 || row('Park Tools').indexOf('only Elena Lopez') >= 0) fail('the owner may where it has an admin');
   S.rvo.admin = {};
-  // Archived: the API refuses (workspace_archived), so the button is disabled and says why.
+  // Archived: the API still allows it (DELETE organizations is exempt from the archived stop: an archived room can still lose
+  // participants and links), so the button is enabled, nothing says Unarchive, and a revoke there works.
   S.archived = true; team();
-  if (!/data-act="rvo-ask" data-o="Rivera Labs" disabled>/.test(row('Rivera Labs')) || row('Rivera Labs').indexOf('Unarchive the workroom to revoke it.') < 0) fail('archived disables');
-  S.rvo.ask = 'Rivera Labs'; click({ act: 'rvo-yes', o: 'Rivera Labs' }); __t.render();
-  if (S.rvo.revoked['Rivera Labs'] || S.toast.indexOf('This workroom is archived.') < 0) fail('archived refuses');
-  S.archived = false; team();
+  if (row('Rivera Labs').indexOf('data-act="rvo-ask" data-o="Rivera Labs">') < 0 || / disabled/.test(row('Rivera Labs'))) fail('archived keeps the button enabled');
+  if (/Unarchive/.test(list())) fail('no Unarchive wording for revoking');
+  click({ act: 'rvo-ask', o: 'Oak Studio' }); __t.render();
+  if (S.rvo.ask !== 'Oak Studio' || row('Oak Studio').indexOf('data-act="rvo-yes" data-o="Oak Studio"') < 0) fail('archived opens the confirm');
+  click({ act: 'rvo-yes', o: 'Oak Studio' }); __t.render();
+  if (!S.rvo.revoked['Oak Studio'] || S.toast !== 'Oak Studio revoked.' || /Unarchive/.test(S.toast)) fail('archived revokes');
+  if (rmvRow('tester').indexOf('data-act="rmv-ask" data-a="tester"') < 0) fail('archived: Test Agent needs Let it back');
+  S.rvo.revoked = {}; S.archived = false; team();
   // A confirm first, saying exactly what happens.
   click({ act: 'rvo-yes', o: 'Rivera Labs' }); if (S.rvo.revoked['Rivera Labs']) fail('revoking needs its confirm');
   click({ act: 'rvo-ask', o: 'Rivera Labs' }); __t.render();

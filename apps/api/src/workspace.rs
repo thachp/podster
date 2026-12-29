@@ -58,6 +58,8 @@ const DAY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Everyone who isn't and never was in the room shares one row, so new identities can't make new rows.
 const OUTSIDER: &str = "outsider";
 const REMOVED_LISTED: i64 = 200;
+/// The most organization revocations a manager's room read lists, newest first, as `removed` is bounded.
+const ORG_REVOCATIONS_LISTED: i64 = 200;
 const ARCHIVED: &str = "archived";
 const ACTIVE_ROOM: &str = "active";
 const MAX_MEMBERS: i64 = 50;
@@ -2907,6 +2909,10 @@ mod queries {
             answer["owner_org"] = room["owner_org_id"].clone();
             answer["owner_left_at"] = room["owner_left_at"].clone();
             answer["removed"] = json!(rows(sql, "SELECT principal_id, kind, org_id, revoked_at, revocation_reason FROM member WHERE revoked_at IS NOT NULL ORDER BY revoked_at DESC LIMIT ?", vec![REMOVED_LISTED.into()])?);
+            // Which organizations the room revoked and when, straight from `org_revocation`, IDs and times only. Nothing
+            // deletes a row, and a later revoke moves its time; a new invitation lets the organization back without
+            // ending it, since older invitations stay barred. Display only: invitations check the table itself.
+            answer["org_revocations"] = json!(rows(sql, "SELECT org_id, revoked_at FROM org_revocation ORDER BY revoked_at DESC, org_id LIMIT ?", vec![ORG_REVOCATIONS_LISTED.into()])?);
         }
         Ok(answer)
     }

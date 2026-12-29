@@ -100,7 +100,7 @@ export type Submission = { submission_no: number; task_version?: number; note?: 
  * and counts. Never anything the model wrote.
  */
 export type SpecialistRunRecord = { catalog_id: string; mode: string; seq: number; outcome: string; tool_calls: number; refusals: number };
-export type HistoryEvent = { id: string; type: string; from: From; external: boolean; reason: string | null; prior_status: string | null; new_status: string | null; task_version: number | null; created_at: number; origin?: string | null; specialist_run?: SpecialistRunRecord | null };
+export type HistoryEvent = { id: string; type: string; from: From; external: boolean; reason: string | null; prior_status: string | null; new_status: string | null; task_version: number | null; created_at: number; origin?: string | null; specialist_run?: SpecialistRunRecord | null; changed_fields?: string[] };
 /** What the viewer's access leaves out of this read. Without it, empty lists can't be told from a task with nothing in them. */
 export type TaskVisibility = { submissions: "all" | "own"; conversation: boolean };
 /**
@@ -265,15 +265,24 @@ export const verbFor = (event: Pick<HistoryEvent, "type" | "prior_status"> & { r
  */
 export const isTesterOnlyRead = (detail: Pick<TaskDetail, "history" | "change" | "visible">) => detail.history.length === 0 && detail.change === undefined && detail.visible?.conversation === false;
 
-/** Who wrote the brief: the last person to create or edit it. The history is the only place that carries an organization and `external` for it. */
 /**
- * Who the task's brief is attributed to: the last editor, for the author line only. It never makes links clickable, since an
- * edit of any field counts. Null for a named tester's narrow read, whose empty history says nothing about who wrote it.
+ * Whether an edit rewrote the brief's text. An edit that names its changed fields counts only if they include the instructions
+ * or the criteria, so a title-only or due-date-only edit doesn't. One recorded before edits named their fields counts, as before.
+ */
+const editedBrief = (entry: HistoryEvent) =>
+  (entry.type === "task.updated" || isReofferingEdit(entry)) &&
+  (entry.changed_fields === undefined || entry.changed_fields.includes("instructions") || entry.changed_fields.includes("acceptance_criteria"));
+
+/**
+ * Who the task's brief is attributed to: whoever created it or last changed its instructions or criteria, for the author line
+ * only. It never makes links clickable, since an older edit of any field still counts. The history is the only place that
+ * carries an organization and `external` for it. Null for a named tester's narrow read, whose empty history says nothing
+ * about who wrote it.
  */
 export function briefAuthor(detail: Pick<TaskDetail, "task" | "history" | "change" | "visible">) {
   if (isTesterOnlyRead(detail)) return null;
   // The first event creates the task, and it's `task.offered` when the task starts with an assignee. Later offers change nothing in the brief.
-  const event = detail.history.findLast((entry) => entry.type === "task.updated" || isReofferingEdit(entry)) ?? detail.history[0];
+  const event = detail.history.findLast(editedBrief) ?? detail.history[0];
   return event ? { id: event.from.id, org: event.from.org, external: event.external } : { id: detail.task.requester, org: undefined, external: false };
 }
 

@@ -5954,8 +5954,9 @@ register({
 /* Revoking an organization from a workroom (revokeOrganization, DELETE /v1/workspaces/{ws}/organizations/{org};
    ARCHITECTURE.md routes, ACCESS-CONTROL.md AC-37, PRODUCT.md departure rules and decision 247). The owner or a human admin
    (ManageAccess); an agent stored as admin counts as a guest, so never an agent. Only the owner may revoke an organization that
-   has an admin in the room (an older room could hold one). The room's own organization can't be revoked (invalid_argument), and
-   an archived room refuses (workspace_archived). Each person and agent from it in the room leaves by the departure rules, one row
+   has an admin in the room (an older room could hold one). The room's own organization can't be revoked (invalid_argument). An
+   archived room still allows it: the route is exempt from the archived stop, as an archived room can still lose participants
+   and links (apps/api workspace.rs; same as the per-person Revoke, decision 93). Each person and agent from it in the room leaves by the departure rules, one row
    at a time (AC-37). Every agent it had here, those already gone included, is then on the room's removal, so each needs Let it
    back (clearRemoval) first; a new invitation lets new agents in, and invitations from before now can't bring it back (pending
    ones are withdrawn). Admins of it who held a person row here never get oversight back (decision 247); others oversee only
@@ -5976,9 +5977,9 @@ function rvoHere(org) {
 }
 function rvoGone() { return RVO_ORGS.filter((o) => rvoRevoked(o[0])).flatMap((o) => o[1].map((a) => a[1])); }
 function rvoNames(list) { return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1]; }
-// Why the button isn't offered, in the order the API checks: an archived room, who may manage access, then an admin among its people. null = offered.
+// Why the button isn't offered, in the order the API checks: who may manage access, then (the own organization has no button) an admin among its people. null = offered.
+// An archived room doesn't refuse: the API lets an archived room lose participants and links.
 function rvoRefusal(org) {
-  if (S.archived) return 'archived';
   if (!rmvManages()) return 'not_allowed';
   if (S.rvo.admin[org] && S.as !== 'elena') return 'owner_only';
   return null;
@@ -5991,7 +5992,7 @@ function rvoRows() {
     const org = o[0]; const here = rvoHere(org); const done = rvoRevoked(org); const why = rvoRefusal(org);
     const line = done ? 'Revoked \u00b7 just now. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.'
       : (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' is' : ' are') + ' here.' : 'No one from ' + esc(org) + ' is here now.') +
-        (why === 'owner_only' ? ' Someone from it is an admin here, so only Elena Lopez, the owner, can revoke it.' : why === 'archived' ? ' Unarchive the workroom to revoke it.' : '');
+        (why === 'owner_only' ? ' Someone from it is an admin here, so only Elena Lopez, the owner, can revoke it.' : '');
     const ctl = done || R.ask === org || why === 'owner_only' ? '' : '<button class="btn ghost danger" data-act="rvo-ask" data-o="' + esc(org) + '"' + (why ? ' disabled' : '') + '>Revoke organization</button>';
     const confirm = R.ask === org && !done ? '<div class="confirm" style="flex-basis:100%"><b>Revoke ' + esc(org) + '?</b>' +
       '<span class="muted">' + (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' leaves ' : ' leave ') + room + ' now.' + ' Tasks they\u2019re working on go back to Planned, and work they handed in can still be reviewed. History stays.' : 'No one from ' + esc(org) + ' is in ' + room + ' now.') + '</span>' +
@@ -6013,7 +6014,6 @@ register({
       if (why) {
         R.ask = null;
         if (why === 'owner_only') toast('Only the owner can revoke an organization that has an admin here. Nothing changed.');
-        else if (why === 'archived') toast('This workroom is archived. Unarchive it to revoke an organization. Nothing changed.');
         return false;
       }
       if (a === 'rvo-ask') R.ask = org;

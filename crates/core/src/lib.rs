@@ -288,6 +288,11 @@ pub enum Command {
         version: u64,
         reason: String,
     },
+    /// Taking an offered or accepted task back from its assignee, to open with nobody (ruling 132). No reason, as with
+    /// `Assign`.
+    Unassign {
+        version: u64,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -325,6 +330,7 @@ pub enum EventKind {
     TaskCanceled,
     TaskAssigneeDeparted,
     TaskNeedsAttention,
+    TaskUnassigned,
 }
 
 impl EventKind {
@@ -346,6 +352,31 @@ impl EventKind {
             EventKind::TaskCanceled => "task.canceled",
             EventKind::TaskAssigneeDeparted => "task.assignee_departed",
             EventKind::TaskNeedsAttention => "task.needs_attention",
+            EventKind::TaskUnassigned => "task.unassigned",
+        }
+    }
+}
+
+/// A field of a task that an update can change, as `task.updated` names it: a name only, never its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TaskField {
+    Title,
+    Instructions,
+    AcceptanceCriteria,
+    DueAt,
+    /// The task's deliverable (issue 977), which lives beside the task.
+    Deliverable,
+}
+
+impl TaskField {
+    /// The field's name in the API, as `updateTask` takes it and `changed_fields` lists it.
+    pub fn name(self) -> &'static str {
+        match self {
+            TaskField::Title => "title",
+            TaskField::Instructions => "instructions",
+            TaskField::AcceptanceCriteria => "acceptance_criteria",
+            TaskField::DueAt => "due_at",
+            TaskField::Deliverable => "deliverable",
         }
     }
 }
@@ -357,6 +388,10 @@ pub struct EventDraft {
     pub recipients: BTreeSet<PrincipalId>,
     /// The stated reason, for transitions that require one.
     pub reason: Option<String>,
+    /// For an update's event (`task.updated`, or the `task.offered` of a material change to an accepted task): the fields
+    /// it changed, in [`TaskField`] order. A field sent with the value it already had isn't one, so an update that changed
+    /// nothing has none. `None` for every other event.
+    pub changed_fields: Option<Vec<TaskField>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -449,6 +484,7 @@ fn event<'a>(
         kind,
         recipients,
         reason: None,
+        changed_fields: None,
     }
 }
 
@@ -780,14 +816,42 @@ fn decide_with(
             if let Some(instructions) = &patch.instructions {
                 require_text(instructions, "instructions", MAX_INSTRUCTIONS_BYTES)?;
             }
+            // Each field sent with a value other than the one it had, by name only, for the update's event.
+            let changed_fields: Vec<TaskField> = [
+                (
+                    TaskField::Title,
+                    patch.title.as_ref().is_some_and(|v| *v != task.title),
+                ),
+                (
+                    TaskField::Instructions,
+                    patch
+                        .instructions
+                        .as_ref()
+                        .is_some_and(|v| *v != task.instructions),
+                ),
+                (
+                    TaskField::AcceptanceCriteria,
+                    patch.acceptance_criteria.is_some()
+                        && patch.acceptance_criteria != task.acceptance_criteria,
+                ),
+                (
+                    TaskField::DueAt,
+                    patch.due_at.is_some() && patch.due_at != task.due_at,
+                ),
+                (TaskField::Deliverable, deliverable == Some(true)),
+            ]
+            .into_iter()
+            .filter_map(|(field, changed)| changed.then_some(field))
+            .collect();
             // A changed deliverable is material too: it's what the work will be judged on.
-            let material = deliverable == Some(true)
-                || patch
-                    .instructions
-                    .as_ref()
-                    .is_some_and(|v| *v != task.instructions)
-                || patch.acceptance_criteria.is_some()
-                    && patch.acceptance_criteria != task.acceptance_criteria;
+            let material = changed_fields.iter().any(|f| {
+                matches!(
+                    f,
+                    TaskField::Instructions
+                        | TaskField::AcceptanceCriteria
+                        | TaskField::Deliverable
+                )
+            });
             if let Some(title) = patch.title {
                 next.title = title;
             }
@@ -800,16 +864,18 @@ fn decide_with(
             if patch.due_at.is_some() {
                 next.due_at = patch.due_at;
             }
-            if material && task.status == TaskStatus::Accepted {
+            let mut draft = if material && task.status == TaskStatus::Accepted {
                 next.status = TaskStatus::Offered;
-                vec![event(EventKind::TaskOffered, actor, &task.assignee)]
+                event(EventKind::TaskOffered, actor, &task.assignee)
             } else {
-                vec![event(
+                event(
                     EventKind::TaskUpdated,
                     actor,
                     task.assignee.iter().chain([&task.reviewer]),
-                )]
-            }
+                )
+            };
+            draft.changed_fields = Some(changed_fields);
+            vec![draft]
         }
         Command::SetReviewer { version, reviewer } => {
             require_version(task, version)?;
@@ -1023,6 +1089,22 @@ fn decide_with(
                 task.assignee
                     .iter()
                     .chain([&task.requester, &task.reviewer]),
+            )]
+        }
+        // The same result as a decline or release, by the requester or an admin; the assignee itself uses those (ruling 132).
+        // The former assignee and the requester are told; the reviewer has nothing new until work is submitted.
+        Command::Unassign { version } => {
+            require_version(task, version)?;
+            require_status(task, &[TaskStatus::Offered, TaskStatus::Accepted])?;
+            if task.assignee.as_deref() == Some(actor) {
+                return Err(CoreError::NotAllowed);
+            }
+            next.status = TaskStatus::Open;
+            next.assignee = None;
+            vec![event(
+                EventKind::TaskUnassigned,
+                actor,
+                task.assignee.iter().chain([&task.requester]),
             )]
         }
     };

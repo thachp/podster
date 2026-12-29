@@ -120,6 +120,7 @@ export const EVENT_LABELS = {
   "task.created": "created a task",
   "task.offered": "offered a task",
   "task.reassigned": "reassigned a task",
+  "task.unassigned": "took a task back from its assignee",
   "task.updated": "updated a task",
   "task.switched_to_no_code": "switched a task to no code",
   "task.plan_changed": "changed a task's plan",

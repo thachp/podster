@@ -1,6 +1,6 @@
 //! SQLite access for a workspace: schema, row mapping and writes shared by commands.
 use crate::error::ApiError;
-use podster_core::{handoff_of, Decision, EventKind, HandoffKind, Task, TaskStatus};
+use podster_core::{handoff_of, Decision, EventKind, HandoffKind, Task, TaskField, TaskStatus};
 use podster_policy::{ArtifactScope, ConversationScope, ReviewScope, Scopes, TaskScope};
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
@@ -2583,6 +2583,50 @@ pub fn record_event_with_id(
     Ok(event_id)
 }
 
+/// Which fields an update's event changed (step 133), by name only, in the caller's transaction.
+fn record_changed_fields(sql: &SqlStorage, event_id: &str, fields: &[TaskField]) -> R<()> {
+    let names: Vec<&str> = fields.iter().map(|f| f.name()).collect();
+    exec(
+        sql,
+        "INSERT INTO event_changed_fields (event_id, fields) VALUES (?, ?)",
+        vec![event_id.into(), names.join(",").into()],
+    )
+}
+
+/// Event IDs read at once by [`describe_changed_fields`], kept under the storage's limit on bound parameters.
+const CHANGED_FIELDS_AT_ONCE: usize = 50;
+
+/// Adds `changed_fields` to each update's entry, for a read that already decided the viewer may see them: the names of the
+/// fields it changed, possibly none. One query per 50 entries, so a page costs one. An event recorded before step 133, or
+/// that isn't an update, is left as it was.
+pub fn describe_changed_fields(sql: &SqlStorage, entries: &mut [Value]) -> R<()> {
+    let ids: Vec<String> = entries
+        .iter()
+        .filter_map(|e| e["id"].as_str().map(str::to_string))
+        .collect();
+    let mut found = std::collections::HashMap::new();
+    for chunk in ids.chunks(CHANGED_FIELDS_AT_ONCE) {
+        let marks = vec!["?"; chunk.len()].join(", ");
+        let query = format!(
+            "SELECT event_id, fields FROM event_changed_fields WHERE event_id IN ({marks})"
+        );
+        let bindings = chunk.iter().map(|id| V::from(id.as_str())).collect();
+        for row in rows(sql, &query, bindings)? {
+            if let (Some(id), Some(fields)) = (text(&row["event_id"]), text(&row["fields"])) {
+                found.insert(id, fields);
+            }
+        }
+    }
+    for entry in entries.iter_mut() {
+        let Some(fields) = entry["id"].as_str().and_then(|id| found.get(id)) else {
+            continue;
+        };
+        let names: Vec<&str> = fields.split(',').filter(|f| !f.is_empty()).collect();
+        entry["changed_fields"] = serde_json::json!(names);
+    }
+    Ok(())
+}
+
 /// Human owners and admins, who handle tasks a departure left needing attention.
 pub fn room_admins(sql: &SqlStorage) -> R<Vec<String>> {
     let mut admins: Vec<String> = rows(
@@ -2661,6 +2705,9 @@ pub fn record_decision(
             current,
             now,
         )?;
+        if let Some(fields) = &draft.changed_fields {
+            record_changed_fields(sql, &event_id, fields)?;
+        }
         if let Some(reviewer) = review_request {
             mark_notice(sql, &event_id, &reviewer, NOTICE_REVIEW_REQUEST)?;
         }

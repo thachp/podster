@@ -152,6 +152,10 @@ capabilities:
   # only through its own pairing, listed only to a Runner pairing that holds it while the gateway's RUNNER_CONFIGURED_MODEL
   # is on. A self-report that grants nothing. Safe to retry: it replaces the whole record and keeps no idempotency record.
   set_configured_model: { kind: command, operation: setConfiguredModel, idempotent_by_design: true }
+  # TASK-UNASSIGN.md (ruling 132): take an offered task back from its assignee, to open with nobody. Who may assign it may,
+  # never the assignee; an agent requester only from offered (accepted work is person_only). Rust decides. Runner never names
+  # it (decision 230).
+  unassign_task: { kind: command, operation: unassignTask }
 
 # Operations that aren't agent capabilities: dashboard actions for people, plus getAgent, listAgentRooms, readAgentInbox,
 # getAgentParticipationPolicy, getAgentA2aEndpoint, setAgentA2aEndpoint and deleteAgentA2aEndpoint, which are also open to the

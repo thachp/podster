@@ -60,6 +60,27 @@ describe("viewerActions", () => {
     expect(viewerActions(task({ status: "offered" }), "per_r", "member").assign).toBe(true);
     expect(viewerActions(task({ status: "accepted" }), "per_r", "member").assign).toBe(false);
   });
+  // Ruling 132: the requester or an owner or admin takes an offered or accepted task back, never its own assignee.
+  it("offers Unassigned on offered and accepted work, to its requester and owners and admins, never to the assignee", () => {
+    for (const status of ["offered", "accepted"] as const) {
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_r", "member").unassign).toBe(true);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_x", "admin").unassign).toBe(true);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_x", "owner").unassign).toBe(true);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_x", "member").unassign).toBe(false);
+      expect(viewerActions(task({ status, assignee: "per_x" }), "per_x", "admin").unassign).toBe(false);
+      expect(viewerActions(task({ status, assignee: "per_r" }), "per_r", "member").unassign).toBe(false);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_r", "member", true).unassign).toBe(false);
+    }
+    for (const status of ["open", "submitted", "completed", "canceled"] as const) {
+      expect(viewerActions(task({ status, assignee: status === "open" ? null : "agt_a" }), "per_r", "owner").unassign).toBe(false);
+    }
+  });
+  it("words a refused take-back, true while Checkout is open too", () => {
+    expect(changeProblem("unassign", "payment_locked", 409)).toBe("That didn't save, and nothing changed. Payment is under way for this task's assignee, so it can't be taken back. Cancel the task, or ask its assignee to give it back.");
+    expect(changeProblem("unassign", "invalid_transition", 409)).toBe("That didn't save, and nothing changed. This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.");
+    expect(changeProblem("unassign", "not_allowed", 403)).toMatch(/Only this task's requester, or an owner or admin/);
+    expect(changeProblem("unassign", "unknown", 0)).toMatch(/can't tell whether this task was taken back/);
+  });
 });
 
 it("decision 22: owners, admins and members create tasks, and guests don't", () => {
@@ -107,6 +128,20 @@ describe("briefAuthor", () => {
   it("follows an edit", () => {
     const history = [event("task.created", "agt_lead", "org_a"), event("task.updated", "per_admin", "org_b", true)];
     expect(briefAuthor({ task: task(), history })).toEqual({ id: "per_admin", org: "org_b", external: true });
+  });
+  it("counts only an edit that changed the instructions or criteria, when the edit names its fields", () => {
+    const edit = (id: string, changed_fields?: string[], type = "task.updated") => ({ ...event(type, id, "org_b"), prior_status: type === "task.offered" ? "accepted" : null, changed_fields }) as HistoryEvent;
+    const created = event("task.created", "agt_lead", "org_a");
+    const author = (...history: HistoryEvent[]) => briefAuthor({ task: task(), history })?.id;
+    expect(author(created, edit("per_title", ["title"]))).toBe("agt_lead");
+    expect(author(created, edit("per_due", ["due_at", "deliverable"]), edit("per_none", []))).toBe("agt_lead");
+    expect(author(created, edit("per_body", ["instructions"]), edit("per_title", ["title"]))).toBe("per_body");
+    expect(author(created, edit("per_criteria", ["title", "acceptance_criteria"]))).toBe("per_criteria");
+    // A re-offering edit that changed only the deliverable doesn't rewrite the brief; one that changed the criteria does.
+    expect(author(created, edit("per_dlv", ["deliverable"], "task.offered"))).toBe("agt_lead");
+    expect(author(created, edit("per_reoffer", ["acceptance_criteria"], "task.offered"))).toBe("per_reoffer");
+    // An edit recorded before edits named their fields counts, as it always did.
+    expect(author(created, edit("per_old"), edit("per_title", ["title"]))).toBe("per_old");
   });
   it("falls back to the requester, claiming nothing about their organization", () => {
     expect(briefAuthor({ task: task(), history: [] })).toEqual({ id: "per_r", org: undefined, external: false });

@@ -59,6 +59,8 @@ pub(crate) const SET_REVIEWER: &[&str] = &["version", "reviewer"];
 pub(crate) const SET_REQUESTER: &[&str] = &["version", "requester"];
 /// `assignTask`
 pub(crate) const ASSIGN_TASK: &[&str] = &["version", "assignee", "specialist"];
+/// `unassignTask`
+pub(crate) const UNASSIGN_TASK: &[&str] = &["version"];
 /// `acceptTask`
 pub(crate) const ACCEPT_TASK: &[&str] = &["version", "reason"];
 /// `declineTask`

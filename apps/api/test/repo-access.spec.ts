@@ -850,6 +850,10 @@ describe("revoking a token whose authority ended", () => {
     const t = await must(OWNER, "GET", `/v1/workspaces/${r.id}/tasks/${r.task}`);
     return must(OWNER, "POST", `/v1/workspaces/${r.id}/tasks/${r.task}/cancel`, { version: (t.task ?? t).version, reason: "Not needed" });
   }));
+  it("when the task is taken back from the agent (ruling 132)", () => endsWith("unassigned", async (r) => {
+    const t = await must(OWNER, "GET", `/v1/workspaces/${r.id}/tasks/${r.task}`);
+    return must(OWNER, "POST", `/v1/workspaces/${r.id}/tasks/${r.task}/unassign`, { version: (t.task ?? t).version });
+  }));
   it("when the agent releases the task", () => endsWith("released", async (r) => {
     const t = await must(AGENT, "GET", `/v1/workspaces/${r.id}/tasks/${r.task}`);
     return must(AGENT, "POST", `/v1/workspaces/${r.id}/tasks/${r.task}/release`, { version: (t.task ?? t).version, reason: "Can't do it" });

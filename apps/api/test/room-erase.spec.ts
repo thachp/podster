@@ -46,6 +46,7 @@ const KEPT: Record<string, string> = {
   demo_rewrite: "the Demo's rewrite job (step 114)",
   demo_suspension: "a Demo label's suspension, kept as an app label's is, so a restored room is still held",
   event: "events are IDs only and stay as the room's record",
+  event_changed_fields: "which fields an update changed, by name only, beside its event, which stays",
   hostname_provider: "a hostname's provider record, which the takedown removes",
   hostname_recheck: "a hostname's recheck job",
   hostname_request: "the room's hostnames, which the takedown removes",

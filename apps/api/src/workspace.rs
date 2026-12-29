@@ -178,6 +178,7 @@ mod submission_files;
 mod submit_fields;
 mod takedown;
 mod task_archive;
+mod task_unassign;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
 /// A room's Testing (TESTING.md, issue 976): QA reports against a task's acceptance criteria.
@@ -601,6 +602,7 @@ fn task_verb_keys(verb: &str) -> &'static [&'static str] {
         "set-reviewer" => closed::SET_REVIEWER,
         "set-requester" => closed::SET_REQUESTER,
         "assign" => closed::ASSIGN_TASK,
+        "unassign" => closed::UNASSIGN_TASK,
         "accept" => closed::ACCEPT_TASK,
         "decline" => closed::DECLINE_TASK,
         "cancel" => closed::CANCEL_TASK,
@@ -643,6 +645,7 @@ fn action_for(path_verb: &str) -> Option<TaskAction> {
         "set-reviewer" => TaskAction::SetReviewer,
         "set-requester" => TaskAction::SetRequester,
         "assign" => TaskAction::Assign,
+        "unassign" => TaskAction::Unassign,
         "accept" => TaskAction::Accept,
         "decline" => TaskAction::Decline,
         "release" => TaskAction::Release,
@@ -682,6 +685,9 @@ fn parse_command(verb: &str, b: &Value) -> R<Command> {
             assignee: required(b, "assignee")?,
         },
         "accept" => Command::Accept {
+            version: version(b)?,
+        },
+        "unassign" => Command::Unassign {
             version: version(b)?,
         },
         "decline" => Command::Decline {
@@ -743,6 +749,8 @@ fn handle_task_command_with(
         let requester = body["requester"].as_str().unwrap_or_default();
         let here = participant(sql, &task.requester)?.is_some();
         authorize_requester_change(caller, &task, requester, here)
+    } else if action == TaskAction::Unassign {
+        task_unassign::authorize(caller, &task)?
     } else {
         authorize_task(caller, &task, action)
     };
@@ -786,6 +794,7 @@ fn handle_task_command_with(
         (Command::Assign { assignee, .. }, _) => {
             podster_core::payments::TaskMove::Offer { to: assignee }
         }
+        (Command::Unassign { .. }, _) => podster_core::payments::TaskMove::Unassign,
         (_, TaskAction::Accept) => podster_core::payments::TaskMove::Accept { by: &caller.id },
         (_, TaskAction::Decline | TaskAction::Release) => {
             podster_core::payments::TaskMove::GiveBack { by: &caller.id }
@@ -948,6 +957,9 @@ fn handle_task_command_with(
     // Each specialist that ran, before the submission or release it led to (slice 5).
     specialists::record_runs(sql, &caller.id, task_id, decision.task.version, &ran, now)?;
     record_decision(sql, &decision, task.status, &caller.id, now)?;
+    if action == TaskAction::Unassign {
+        task_unassign::after(sql, &task, now)?;
+    }
     provenance::record(
         sql,
         provenance::Before::Task(&task, deliverable.as_ref().map(|(current, _, _)| current)),
@@ -3078,6 +3090,7 @@ mod queries {
             specialists::describe_event(sql, kind, &mut event)?;
             events.push(event);
         }
+        store::describe_changed_fields(sql, &mut events)?;
         let next = more.then_some(last).flatten();
         Ok(if newest {
             json!({ "events": events, "next_before": next })
@@ -3265,7 +3278,7 @@ mod queries {
         let shown_change = podster_policy::repositories::sees_task_change(&who.caller, &task);
         // Each entry as the room's activity shows it, by `can_see_event`: a change's and a merge's events to fewer than
         // may read the task, and a token's to those who see the holder's grants. The switch is applied by the caller.
-        let history: Vec<Value> = history
+        let mut history: Vec<Value> = history
             .iter()
             .filter(|r| {
                 can_see_event(
@@ -3278,10 +3291,15 @@ mod queries {
             })
             .map(|r| {
                 let mut entry = marked(r, "actor_id", "actor_org");
-                specialists::describe_event(sql, r["type"].as_str().unwrap_or_default(), &mut entry)
-                    .map(|()| entry)
+                specialists::describe_event(
+                    sql,
+                    r["type"].as_str().unwrap_or_default(),
+                    &mut entry,
+                )?;
+                Ok(entry)
             })
             .collect::<R<_>>()?;
+        store::describe_changed_fields(sql, &mut history)?;
         let files = super::submission_files::for_task(sql, who, &task, oversight)?;
         // A task's pull request is for people who see the task and for its assignee and reviewer, not everyone who may read it.
         let change = if shown_change {

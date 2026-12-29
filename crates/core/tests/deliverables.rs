@@ -554,6 +554,10 @@ fn a_changed_deliverable_on_an_accepted_task_sends_it_back_to_offered() {
     assert_eq!(decided.decision.task.version, task.version + 1);
     assert_eq!(decided.decision.events.len(), 1);
     assert_eq!(decided.decision.events[0].kind, EventKind::TaskOffered);
+    assert_eq!(
+        decided.decision.events[0].changed_fields,
+        Some(vec![TaskField::Deliverable])
+    );
     let told: Vec<&str> = decided.decision.events[0]
         .recipients
         .iter()
@@ -598,6 +602,8 @@ fn the_same_deliverable_sent_again_is_no_material_change() {
     .unwrap();
     assert_eq!(decided.decision.task.status, TaskStatus::Accepted);
     assert_eq!(decided.decision.events[0].kind, EventKind::TaskUpdated);
+    // The same deliverable sent again isn't named as changed.
+    assert_eq!(decided.decision.events[0].changed_fields, Some(vec![]));
     assert_eq!(decided.deliverable, None);
     // With a title change alongside, it's an ordinary update.
     let decided = update(

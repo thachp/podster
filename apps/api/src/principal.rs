@@ -101,9 +101,10 @@ CREATE TABLE IF NOT EXISTS org_room_seeded (id INTEGER PRIMARY KEY CHECK (id = 1
 ";
 const MAX_ROOMS_PER_ORG: i64 = 20;
 const AGENT_ROOMS_LISTED: i32 = 200;
-/// Whether a listed room `m` is owned by the listed agent's own organization, as a select column. The owner's row in the
-/// listing always carries the room's `owner_org_id`, which never changes and is what oversight compares the agent's
-/// organization with, so the two can't disagree. It's a yes or no only: another organization stays unnamed (UI-07).
+/// Whether a listed room `m` is owned by the listed agent's own organization, as a select column. It's read from
+/// `membership_index`, a D1 read model that can lag behind the rooms, so it never decides anything: the owning Durable
+/// Object's oversight check does, and `own_org` only hides a link, which may briefly disagree with that check. It's a yes
+/// or no only: another organization stays unnamed (UI-07).
 pub(crate) const OWN_ORG: &str = "EXISTS (SELECT 1 FROM membership_index o WHERE o.workspace_id = m.workspace_id AND o.role = 'owner' AND o.org_id = m.org_id) AS own_org";
 const REMOVAL_NOTICE: &str = "member.revoked";
 /// A room's deletion (decision 276) ends every place in it, so it's a removal notice too: the one event left from that room.

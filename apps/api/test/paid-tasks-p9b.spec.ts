@@ -485,6 +485,31 @@ describe("the payer's Today notifications", () => {
     expect(await notices(r.owner)).toEqual([{ kind: "payment_fund", task_id: made.body.id, actor_id: "podster" }]);
   });
 
+  it("stops asking to fund a budgeted offer once the task is taken back to open (TASK-UNASSIGN.md section 5)", async () => {
+    const r = await room();
+    const task = await offered(r);
+    await budget(r, task.id);
+    await alarmPass(stub(r.id));
+    expect(await notices(r.owner)).toEqual([{ kind: "payment_fund", task_id: task.id, actor_id: "podster" }]);
+    const back = await api(r.owner, "POST", at(r, `/tasks/${task.id}/unassign`), { version: task.version });
+    expect([back.status, back.body?.status, back.body?.assignee], back.text).toEqual([200, "open", null]);
+    // Its budget is untouched, and the notice is rechecked at read: nobody is offered the task, so there is nothing to fund.
+    expect((await row(r, task.id)).status).toBe("budgeted");
+    await alarmPass(stub(r.id));
+    expect(await notices(r.owner)).toEqual([]);
+    const fundDue = () => inRoom(r.id, (sql) => sql.exec("SELECT count(*) AS n FROM event WHERE type = 'payment.fund_due' AND task_id = ?", task.id).one().n as number);
+    expect(await fundDue()).toBe(1);
+    // Offered again, the payer is asked again. The first notice is rechecked too and shows again beside the new one, as after
+    // any re-offer (a decline and a new assign do the same); only that they show, and only as this task's, is checked here.
+    const again = await api(r.owner, "POST", at(r, `/tasks/${task.id}/assign`), { assignee: r.payee.id, version: back.body.version });
+    expect(again.status, again.text).toBe(200);
+    await alarmPass(stub(r.id));
+    expect(await fundDue()).toBe(2);
+    const shown = await notices(r.owner);
+    expect(shown.length).toBeGreaterThan(0);
+    for (const notice of shown) expect(notice).toEqual({ kind: "payment_fund", task_id: task.id, actor_id: "podster" });
+  });
+
   it("asks the payer to release once funded work is approved, and stops once they do", async () => {
     const r = await room();
     const f = await funded(r);

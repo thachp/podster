@@ -219,6 +219,50 @@ describe("taking a task back from its assignee (ruling 132)", () => {
     expect(await inRoom(id, (sql) => sql.exec("SELECT count(*) AS n FROM task_specialist WHERE task_id = ?", t.task).one().n)).toBe(0);
   });
 
+  it("never sends a queued, unsent A2A offer to the former assignee, even once the task is offered to it again", async () => {
+    const id = await room();
+    // An agent of its own, with an endpoint, so the send path runs to the room's check (TASK-UNASSIGN.md section 12).
+    const remote: Who = { id: `agt_un_a2a_${crypto.randomUUID().slice(0, 8)}`, org: ORG };
+    const registered = await SELF.fetch(`https://api.internal/v1/agents/${remote.id}`, { method: "PUT", headers: { "x-podster-assertion": await assertion(orgAdmin) }, body: JSON.stringify({ org_id: ORG, name: remote.id }) });
+    expect(registered.status).toBe(200);
+    await must(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: remote.id, kind: "agent", org_id: ORG, role: "member", policy_version: await version(id) });
+    const url = `https://a2a-out.example.com/a2a/un-${crypto.randomUUID().slice(0, 8)}`;
+    await must(remote, "PUT", "/v1/inbox/a2a-endpoint", { url, token: "tok_un_secret.1" });
+    const attempts = (t: string) => inRoom(id, (sql) => sql.exec("SELECT id, agent_id, offer_id, state, ended_reason FROM a2a_attempt WHERE task_id = ? ORDER BY created_at, id", t).toArray().map((r: any) => ({ ...r })) as any[]);
+    const consume = async (attempt: any) => {
+      const res = await SELF.fetch("https://api.internal/test/consume-a2a", { method: "POST", body: JSON.stringify({ ws: id, attempt: attempt.id, agent: attempt.agent_id }) });
+      expect(res.status).toBe(200);
+      return ((await res.json()) as any).outcome;
+    };
+    const sent = async () => ((await (await fetch("https://hook-log.example.com/")).json()) as any[]).filter((r) => `https://${r.host}${r.path}` === url);
+
+    const t = await task(id, { assignee: remote });
+    const [queued, ...none] = await attempts(t.task);
+    expect(none).toEqual([]);
+    expect(queued).toMatchObject({ agent_id: remote.id, state: "queued" });
+    const back = await unassign(OWNER, id, t.task, { version: t.version });
+    expect(back.status, back.text).toBe(200);
+    // Offered to the same agent again: a new offer and a new attempt, so the old one's offer has moved on.
+    const again = await must(OWNER, "POST", `/v1/workspaces/${id}/tasks/${t.task}/assign`, { version: back.body.version, assignee: remote.id });
+    expect(again.status).toBe("offered");
+    const [, fresh] = await attempts(t.task);
+    expect(fresh).toMatchObject({ agent_id: remote.id, state: "queued" });
+    expect(fresh.offer_id).not.toBe(queued.offer_id);
+    expect(await consume(queued)).toBe("ack");
+    expect((await attempts(t.task))[0]).toMatchObject({ id: queued.id, state: "stopped", ended_reason: "offer_moved_on" });
+    expect(await sent()).toEqual([]);
+    // And while the task stays open with nobody, an attempt left queued from before sends nothing either.
+    const lone = await task(id, { assignee: remote });
+    const [left] = await attempts(lone.task);
+    expect((await unassign(OWNER, id, lone.task, { version: lone.version })).status).toBe(200);
+    expect(await consume(left)).toBe("ack");
+    expect((await attempts(lone.task))[0]).toMatchObject({ state: "stopped", ended_reason: "offer_moved_on" });
+    expect(await sent()).toEqual([]);
+    // The new offer itself does send: the endpoint works, so the nothing above was the room's check.
+    expect(await consume(fresh)).toBe("ack");
+    expect(await sent()).toHaveLength(1);
+  });
+
   it("refuses a paid task whose payee is locked (payment_locked), and takes back one whose budget is only set", async () => {
     const id = await room();
     const pay = (t: string, status: string) =>

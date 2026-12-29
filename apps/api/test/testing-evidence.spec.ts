@@ -498,6 +498,114 @@ describe("the sweep of unfiled evidence files (the security review of PR 1345)",
   });
 });
 
+const DAY = 24 * 60 * 60 * 1000;
+const roomUsed = async (r: Room) => (await api(r.owner, "GET", path(r, "/files"))).body.quota.used as number;
+const downloadRefusal = async (r: Room, who: Who, file: string) => {
+  const res = await download(r, who, file);
+  const text = await res.text();
+  return [res.status, text ? JSON.parse(text)?.error?.code : undefined];
+};
+/** What each reader of the report sees of its files: id, state and whether there's a way to the bytes. */
+const shownFiles = async (r: Room, who: Who, taskId: string, reportId: string) => {
+  const read = await api(who, "GET", path(r, `/tasks/${taskId}/test-reports/${reportId}`));
+  expect(read.status, read.text).toBe(200);
+  return (read.body.files as any[]).map((f) => [f.id, f.state, f.download_path !== null]);
+};
+
+describe("a filed report's evidence file the scanner blocks or fails (TESTING.md, unverified as of 2026-12-25)", () => {
+  it("shows a blocked file as blocked, never serves it, and the sweep removes it 7 days on while the report stays", async () => {
+    const { r, t } = await ready();
+    const clean = await evidenceFile(r, r.member, t.id);
+    const doomed = await evidenceFile(r, r.member, t.id, "scanning");
+    const filed = await report(r, t.id, passing(t.version, { asset_ids: [clean, doomed] }), r.member, "tev-blocked-submit");
+    expect(filed.status, filed.text).toBe(200);
+    // The scanner's verdict arrives after the report holds the file.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = 'blocked', scanned_at = ? WHERE id = ?", Date.now(), doomed));
+    for (const who of [r.owner, r.admin, r.member, agents.member]) {
+      expect(await shownFiles(r, who, t.id, filed.body.id), who.id).toEqual([[clean, "ready", true], [doomed, "blocked", false]]);
+      const read = await fileRead(r, who, doomed);
+      expect([read.status, read.body.state, read.body.download_path], who.id).toEqual([200, "blocked", null]);
+      expect(await downloadRefusal(r, who, doomed), who.id).toEqual([409, "file_not_available"]);
+    }
+    const listed = await api(r.owner, "GET", path(r, `/tasks/${t.id}/test-reports`));
+    expect(listed.body.reports[0].files.map((f: any) => [f.id, f.state])).toEqual([[clean, "ready"], [doomed, "blocked"]]);
+    // Oversight sees its name and status only, as for any file.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE task SET assignee_id = ? WHERE id = ?", agents.member.id, t.id));
+    const overseen = await api(overseer, "GET", path(r, `/agents/${agents.member.id}/tasks/${t.id}/test-reports/${filed.body.id}`));
+    expect(overseen.status, overseen.text).toBe(200);
+    expect(overseen.body.files).toEqual([{ id: clean, name: NAME, state: "ready" }, { id: doomed, name: NAME, state: "blocked" }]);
+    // Its bytes still count toward the room's 5 GB until the sweep removes it.
+    expect(await roomUsed(r)).toBe(2 * BYTES.length);
+    // Not before 7 days from the verdict.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET scanned_at = ? WHERE id = ?", Date.now() - 6 * DAY, doomed));
+    await alarmPass(stub(r.id));
+    expect((await fileState(r, doomed))[0].state).toBe("blocked");
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET scanned_at = ? WHERE id = ?", Date.now() - 8 * DAY, doomed));
+    await alarmPass(stub(r.id));
+    // Removed by the system with its name emptied, as every removed evidence file is (the security review of PR 1345).
+    expect(await fileState(r, doomed)).toEqual(removedBySystem);
+    expect((await fileState(r, clean))[0].state).toBe("ready");
+    expect(await all(r.id, "SELECT asset_id, report_id FROM qa_report_file WHERE asset_id = ?", doomed)).toEqual([{ asset_id: doomed, report_id: filed.body.id }]);
+    // The report stays, holding what's left.
+    for (const who of [r.owner, r.member]) expect(await shownFiles(r, who, t.id, filed.body.id), who.id).toEqual([[clean, "ready", true]]);
+    const after = await api(r.owner, "GET", path(r, `/tasks/${t.id}/test-reports/${filed.body.id}`));
+    expect([after.body.erased, after.body.overall]).toEqual([false, "pass"]);
+    expect(await downloadRefusal(r, r.owner, doomed)).toEqual([410, "file_removed"]);
+    // Kept answers no longer name it: the reporter's replay loses it, and its upload answer's name is emptied.
+    const replay = await report(r, t.id, passing(t.version, { asset_ids: [clean, doomed] }), r.member, "tev-blocked-submit");
+    expect([replay.body.id, replay.body.files.map((f: any) => f.id)]).toEqual([filed.body.id, [clean]]);
+    const uploadAnswer = await all(r.id, "SELECT json_extract(response_json, '$.name') AS name FROM idempotency WHERE json_valid(response_json) AND json_extract(response_json, '$.id') = ?", doomed);
+    expect(uploadAnswer).toEqual([{ name: "" }]);
+    expect(await roomUsed(r)).toBe(BYTES.length);
+    expect(await all(r.id, "SELECT actor_id FROM event WHERE type = 'object.removed'")).toEqual([{ actor_id: "podster" }]);
+  });
+
+  it("fails a filed file whose scan ran out of time, never serves it, and the sweep removes it 7 days on while the report stays", async () => {
+    const { r, t } = await ready();
+    const stuck = await evidenceFile(r, r.member, t.id, "scanning");
+    const filed = await report(r, t.id, passing(t.version, { asset_ids: [stuck] }));
+    expect(filed.status, filed.text).toBe(200);
+    // Its scan began two hours ago and no verdict came: the alarm fails it closed, and that's its verdict.
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET scanning_since = ? WHERE id = ?", Date.now() - 2 * 60 * 60 * 1000, stuck));
+    await alarmPass(stub(r.id));
+    const [row] = await all(r.id, "SELECT state, scanned_at IS NOT NULL AS judged FROM stored_object WHERE id = ?", stuck);
+    expect(row).toEqual({ state: "failed", judged: 1 });
+    for (const who of [r.owner, r.admin, r.member, agents.member]) {
+      expect(await shownFiles(r, who, t.id, filed.body.id), who.id).toEqual([[stuck, "failed", false]]);
+      expect(await downloadRefusal(r, who, stuck), who.id).toEqual([409, "file_not_available"]);
+    }
+    expect(await roomUsed(r)).toBe(BYTES.length);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET scanned_at = ? WHERE id = ?", Date.now() - 6 * DAY, stuck));
+    await alarmPass(stub(r.id));
+    expect((await fileState(r, stuck))[0].state).toBe("failed");
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET scanned_at = ? WHERE id = ?", Date.now() - 8 * DAY, stuck));
+    await alarmPass(stub(r.id));
+    expect(await fileState(r, stuck)).toEqual(removedBySystem);
+    expect(await shownFiles(r, r.owner, t.id, filed.body.id)).toEqual([]);
+    expect((await api(r.owner, "GET", path(r, `/tasks/${t.id}/test-reports`))).body.reports.map((x: any) => x.id)).toEqual([filed.body.id]);
+    expect(await downloadRefusal(r, r.owner, stuck)).toEqual([410, "file_removed"]);
+    expect(await roomUsed(r)).toBe(0);
+  });
+
+  it("frees a slot of the uploader's 5 for a file that failed, as for one blocked, and a filed one never takes a slot", async () => {
+    const { r, t } = await ready();
+    const five: string[] = [];
+    for (let i = 0; i < 5; i++) five.push(await evidenceFile(r, r.member, t.id));
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id }))).toEqual([409, "limit_exceeded"]);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = 'failed', scanned_at = ? WHERE id = ?", Date.now(), five[0]));
+    expect((await startUpload(r, r.member, { report_task_id: t.id })).status).toBe(200);
+    // That new upload holds the freed slot while its grant lasts.
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id }))).toEqual([409, "limit_exceeded"]);
+    // A failed file can't be filed; filing the ready four frees their slots, and their later block doesn't change that.
+    expect(refused(await report(r, t.id, passing(t.version, { asset_ids: [five[0]] })))).toEqual([409, "file_not_available"]);
+    const filed = await report(r, t.id, passing(t.version, { asset_ids: five.slice(1) }));
+    expect(filed.status, filed.text).toBe(200);
+    await inRoom(r.id, (sql) => sql.exec("UPDATE stored_object SET state = 'blocked', scanned_at = ? WHERE id = ?", Date.now(), five[1]));
+    for (let i = 0; i < 4; i++) expect((await startUpload(r, r.member, { report_task_id: t.id })).status, `upload ${i}`).toBe(200);
+    expect(refused(await startUpload(r, r.member, { report_task_id: t.id }))).toEqual([409, "limit_exceeded"]);
+  });
+});
+
 describe("sending an evidence file's bytes", () => {
   it("is refused once the task is canceled or Testing is off mid-upload", async () => {
     const { r, t } = await ready();

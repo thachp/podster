@@ -295,6 +295,16 @@ describe("a release that carries only variable changes (decision 277)", () => {
     expect(document.body).toHaveTextContent(RELEASE_NEEDS_GRANT);
   });
 
+  it("with previews on and the live commit the newest, releases the variables directly without claiming previews are off", async () => {
+    show({ kind: "direct", task: shipTask("tsk_a", SHA_A) as ShipTask & { mergeSha: string }, env: changes, envOnly: true, previewsOn: true });
+    expect(document.body).toHaveTextContent("Customers already have everything approved so far, so there's no new code to try in a preview.");
+    expect(document.body).toHaveTextContent(ENV_ONLY);
+    expect(document.body).not.toHaveTextContent("Previews are switched off");
+    const dialog = await open("Release to customers");
+    expect(dialog).toHaveTextContent("It's the code customers already have.");
+    expect(dialog).not.toHaveTextContent("Nobody tried it in a preview first.");
+  });
+
   it("offers nothing when neither the commit nor the variables changed, and says why for a static site", () => {
     const { unmount } = show({ kind: "nothing-new" });
     expect(document.body).toHaveTextContent("Nothing new to release.");

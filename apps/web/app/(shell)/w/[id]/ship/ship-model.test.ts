@@ -110,9 +110,23 @@ describe("step 3, decision 266", () => {
     expect(result).toMatchObject({ kind: "from-preview", serving: { id: REL("a"), build_id: BUILD }, included: 2 });
   });
 
-  it("replaces it with Update preview while merged work is newer than the preview, live or not", () => {
+  it("replaces it with Update preview while merged work is newer than the preview and not yet live", () => {
     expect(plan({ tasks: [task("a", "a", 100), task("b", "b", 200)] })).toMatchObject({ kind: "update-preview", task: { id: "b" } });
-    expect(plan({ tasks: [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b") }))] })).toMatchObject({ kind: "update-preview", task: { id: "b" } });
+    // Asked for but not served yet: still not what customers have.
+    expect(plan({ tasks: [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b"), state: "failed", served: false, result_url: null }))] })).toMatchObject({ kind: "update-preview", task: { id: "b" } });
+  });
+
+  it("says nothing new when customers already have the newest merged work, whatever the preview shows", () => {
+    const liveB = task("b", "b", 200, released({ commit_sha: sha("b") }));
+    // An older preview: updating it wouldn't give customers anything new.
+    expect(plan({ tasks: [task("a", "a", 100), liveB] })).toEqual({ kind: "nothing-new" });
+    // No preview at all: nothing to make one of.
+    expect(plan({ read: { kind: "read", preview: null }, tasks: [task("a", "a", 100), liveB] })).toEqual({ kind: "nothing-new" });
+    expect(plan({ read: { kind: "read", preview: preview({ serving: null }) }, tasks: [liveB] })).toEqual({ kind: "nothing-new" });
+    // Checked before the preview's building state, as the demo does.
+    expect(plan({ read: { kind: "read", preview: preview({ state: "deleting" }) }, tasks: [task("a", "a", 100), liveB] })).toEqual({ kind: "nothing-new" });
+    // A not-live newest task with no preview still asks for one first.
+    expect(plan({ read: { kind: "read", preview: null }, tasks: [task("a", "a", 100, released()), task("b", "b", 200)] })).toEqual({ kind: "make-preview" });
   });
 
   it("offers no direct release while previews are on, only one from a preview, whatever the API allows", () => {
@@ -120,6 +134,51 @@ describe("step 3, decision 266", () => {
       const result = plan({ read: { kind: "read", preview: p }, tasks: [task("a", "a", 100)] });
       expect(["make-preview", "wait-preview"]).toContain(result.kind);
     }
+  });
+
+  it("judges nothing new as step 1 does: by the live commit or what the live release carries, not only a served task", () => {
+    const tasks = [task("a", "a", 100), task("b", "b", 200)];
+    const byCommit = { commitSha: sha("b"), serving: null, carried: ["a"] };
+    const byCarried = { commitSha: "f".repeat(40), serving: null, carried: ["a", "b"] };
+    for (const live of [byCommit, byCarried]) {
+      expect(plan({ read: { kind: "read", preview: null }, tasks, live })).toEqual({ kind: "nothing-new" });
+      expect(plan({ tasks, live })).toEqual({ kind: "nothing-new" });
+      expect(plan({ read: { kind: "off" }, tasks, live })).toEqual({ kind: "nothing-new" });
+    }
+    // Work the live release doesn't carry is still new.
+    expect(plan({ read: { kind: "read", preview: null }, tasks, live: { commitSha: sha("a"), serving: null } })).toEqual({ kind: "make-preview" });
+  });
+
+  it("shows a pending re-release of the live commit as waiting or going live, never nothing new or a second ask", () => {
+    const live = { commitSha: sha("b"), serving: null };
+    const changes = { added: ["SHOP_TZ"], changed: [], removed: [] };
+    const env = appEnvRead({ ok: true, data: { version: 3, variables: [], live: { env_version: 1, static: false, changes } } });
+    const again = (state: string) => [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b"), state, served: false, result_url: null }))];
+    for (const read of [{ kind: "off" as const }, { kind: "read" as const, preview: null }]) {
+      for (const e of [null, env]) {
+        expect(plan({ read, tasks: again("awaiting_approval"), live, env: e })).toMatchObject({ kind: "waiting", task: { id: "b" } });
+        expect(plan({ read, tasks: again("uploading"), live, env: e })).toMatchObject({ kind: "going-live", task: { id: "b" } });
+      }
+    }
+  });
+
+  it("doesn't trust a served newest merge over a merge with no recorded time that's still to release", () => {
+    const untimed = { ...task("c", "c", 300), mergedAt: null };
+    const tasks = [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b") })), untimed];
+    expect(plan({ read: { kind: "read", preview: null }, tasks }).kind).not.toBe("nothing-new");
+    expect(plan({ read: { kind: "off" }, tasks }).kind).not.toBe("nothing-new");
+  });
+
+  it("never says nothing new where a check failed or the preview's own task is unread: a newer merge could be missing", () => {
+    const liveB = [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b") }))];
+    expect(plan({ read: { kind: "read", preview: null }, tasks: liveB, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ tasks: liveB, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ read: { kind: "off" }, tasks: liveB, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ read: { kind: "off" }, tasks: [task("a", "a", 100, released())], failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ tasks: [task("a", "a", 100, released())], failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    expect(plan({ read: { kind: "off" }, tasks: [task("a", "a", 100), task("b", "b", 200)], live: { commitSha: sha("b"), serving: null, carried: ["a"] }, failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    // The preview serves a task Ship didn't read.
+    expect(plan({ read: { kind: "read", preview: preview({ serving: serving({ task_id: "x", commit_sha: sha("x") }) }) }, tasks: liveB })).toEqual({ kind: "unchecked" });
   });
 
   it("offers a direct release only while previews are off, of the newest merged task", () => {
@@ -179,6 +238,11 @@ describe("a release that carries only variable changes (decision 277)", () => {
     expect(plan({ tasks: liveTasks, env: env({ env_version: 1, static: false, changes }) })).toMatchObject({ kind: "from-preview", serving: { build_id: BUILD }, envOnly: true, env: changes, included: 0 });
     // Previews off: the same commit again, directly.
     expect(plan({ read: { kind: "off" }, tasks: liveTasks, env: env({ env_version: 1, static: false, changes }) })).toMatchObject({ kind: "direct", task: { id: "a" }, envOnly: true, env: changes });
+    // Previews on, but no preview, or an older one than what customers have: the variables alone, of the live commit.
+    const liveB = [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b") }))];
+    expect(plan({ read: { kind: "read", preview: null }, tasks: liveB, env: env({ env_version: 1, static: false, changes }) })).toEqual({ kind: "direct", task: liveB[1], envOnly: true, env: changes, previewsOn: true });
+    expect(plan({ tasks: liveB, env: env({ env_version: 1, static: false, changes }) })).toMatchObject({ kind: "direct", task: { id: "b" }, envOnly: true, previewsOn: true });
+    expect(plan({ tasks: liveB, env: env({ env_version: 1, static: true, changes: { added: [], changed: [], removed: [] } }) })).toEqual({ kind: "nothing-new", staticEnv: true });
     // A record the server couldn't compare still offers it, saying it can't list them.
     expect(plan({ tasks: liveTasks, env: env({ env_version: 1, static: false, changes: null }) })).toMatchObject({ kind: "from-preview", envOnly: true, env: "unlisted" });
   });

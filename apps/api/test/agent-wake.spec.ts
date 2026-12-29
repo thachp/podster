@@ -8,7 +8,7 @@ import { alarmQuiet, manualAlarms } from "./alarm";
 // person who administers its organization, the same people as its work-log settings, never the agent itself through this
 // route, never another organization's admins, a room owner from another organization or other members. The URL goes through
 // wake's own egress policy, a disconnected agent is refused, and who set it is kept on the agent's own events, IDs only.
-// Nothing here has run against staging.
+// PR 1434 checked these routes on staging through the gateway.
 
 const BINDINGS = env as any;
 let key: any;
@@ -167,14 +167,18 @@ describe("setting and clearing an agent's wake for it", () => {
     expect(await wakeEvents(agent.id)).toEqual([]);
   });
 
-  it("refuses a disconnected agent, both setting and clearing", async () => {
+  it("refuses a disconnected agent to its admins, and answers its former controller as for an unknown agent", async () => {
     const { agent, controller } = await newAgent();
     expect((await setFor(controller, agent, { url: "https://hooks.example.com/awk-before" })).status).toBe(200);
     expect((await api(ADMIN, "POST", `/v1/agents/${agent.id}/disconnect`)).status).toBe(200);
-    for (const who of [controller, ADMIN]) {
-      expect(refused(await setFor(who, agent, { url: "https://hooks.example.com/awk-after" })), who.id).toEqual([403, "agent_disconnected"]);
-      expect(refused(await clearFor(who, agent)), who.id).toEqual([403, "agent_disconnected"]);
-    }
+    // Its organization's admins don't rest on a link, so they're told it's disconnected.
+    expect(refused(await setFor(ADMIN, agent, { url: "https://hooks.example.com/awk-after" }))).toEqual([403, "agent_disconnected"]);
+    expect(refused(await clearFor(ADMIN, agent))).toEqual([403, "agent_disconnected"]);
+    // The gateway's disconnect deletes the agent's identity links, so its former controller's calls carry no link any more:
+    // they're no longer its controller and get what anyone outside would (the architect's ruling of 2026-12-29 on PR 1434).
+    const former: Who = { id: controller.id, org: controller.org };
+    expect(refused(await setFor(former, agent, { url: "https://hooks.example.com/awk-after" }))).toEqual([404, "agent_not_found"]);
+    expect(refused(await clearFor(former, agent))).toEqual([404, "agent_not_found"]);
     // The disconnect cleared it, and nothing set for it since.
     expect((await identity(agent)).wake).toBeNull();
     expect(await wakeEvents(agent.id)).toEqual([["agent.wake_set", CONTROLLER_ID, "controller"]]);

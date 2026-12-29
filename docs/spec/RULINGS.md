@@ -770,3 +770,5 @@ Runner test.39 ships trust statement v2, so pilot owners re-accept once for v2 a
 ### Ruling 132
 
 2026-12-29, [TASK-UNASSIGN.md](TASK-UNASSIGN.md), architect, under the owner's delegation. All seven recommendations in its section 10 are accepted as written: a separate `unassignTask` command; requester or human owner/admin, not Coordinators as such; people only from `accepted`; `payment_locked` while the payee is locked; A2A `CancelTask` on unassign; no reason; never from `submitted`. Not built; Runner's poller timing and the payer's funding-notice recheck stay unverified, for the build to settle.
+
+As built (2026-12-29): built in PRs 1417, 1421, 1422 and 1424, as accepted. Both unverified items are verified: the funding-notice recheck and the queued A2A offer by API tests, and Runner's timing by Runner tests (a take-back mid-run stops at the next check-in; `task.unassigned` never counts as an attempt or starts a run). See TASK-UNASSIGN.md sections 6 and 12. Not checked on staging.

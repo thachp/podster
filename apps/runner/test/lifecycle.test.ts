@@ -645,6 +645,38 @@ describe("stopping a run", () => {
     expect(t.commands("release_task")).toHaveLength(0);
   });
 
+  // An agent that sees every task reads it open; one scoped to its own tasks can no longer read it at all.
+  it.each([
+    ["sees all tasks", true, "task_open"],
+    ["sees only its own tasks", false, "not_readable"],
+  ])("TASK-UNASSIGN §6: a take-back mid-run (accepted to open, no assignee), for an agent that %s, stops the run at the next check-in, and runs nothing more", async (_scope, readable, outcome) => {
+    const t = await setup();
+    t.adapter.finishWith = null;
+    t.offer(detail("tsk_one"));
+    t.clock.onIdle = () => {
+      const task = t.gateway.details.tsk_one?.task;
+      if (task?.status !== "accepted") return;
+      // The person takes the task back: it's open again with no assignee, and the agent's inbox gets task.unassigned.
+      task.status = "open";
+      task.assignee = null;
+      task.version += 1;
+      t.gateway.offer(ROOM, "tsk_one", "task.unassigned");
+      if (!readable) delete t.gateway.details.tsk_one;
+    };
+    await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.adapter.stops).toBe(1);
+    expect(t.entry("tsk_one")).toMatchObject({ phase: "done", outcome });
+    // Later passes read the open task afresh and leave it: nothing starts again, nothing is accepted, released or submitted.
+    t.clock.onIdle = null;
+    for (let i = 0; i < 3; i++) await t.pass();
+    expect(t.adapter.starts).toHaveLength(1);
+    expect(t.entry("tsk_one")).toMatchObject({ phase: "done", outcome, attempts: { count: 1 } });
+    expect(t.commands("accept_task")).toHaveLength(1);
+    expect(t.commands("release_task")).toHaveLength(0);
+    expect(t.commands("submit_task")).toHaveLength(0);
+  });
+
   it("stops the run when a check-in finds the inputs changed, then evaluates them afresh", async () => {
     const t = await setup();
     t.adapter.finishWith = null;
@@ -914,6 +946,31 @@ describe("the rulings on #458's review", () => {
     }
     expect(t.entry("tsk_one").attempts.count).toBe(1);
     expect(t.commands("get_task").length).toBeLessThan(10);
+  });
+
+  it("TASK-UNASSIGN §6: task.unassigned never counts as an attempt or starts a run, whether or not the task is recorded", async () => {
+    const t = await setup(policyConfig("ask"));
+    // A task never offered to this agent: the event records nothing, and no task is read.
+    t.gateway.offer(ROOM, "tsk_stranger", "task.unassigned");
+    await t.pass();
+    expect(t.poller.record.offers[`${ROOM}/tsk_stranger`]).toBeUndefined();
+    expect(t.entry("tsk_stranger")).toBeUndefined();
+    expect(t.commands("get_task")).toHaveLength(0);
+    // A recorded task, asked once and answered later: the event only moves the marker, however often it comes.
+    t.offer(detail("tsk_one"));
+    t.prompter.ask = async () => "later";
+    await t.pass();
+    expect(t.entry("tsk_one")).toMatchObject({ phase: "waiting", outcome: "owner_later", attempts: { count: 1 } });
+    const reads = t.commands("get_task").length;
+    for (let i = 0; i < MAX_ATTEMPTS_PER_DAY + 5; i++) {
+      t.gateway.offer(ROOM, "tsk_one", "task.unassigned");
+      await t.pass();
+    }
+    expect(t.poller.record.offers[`${ROOM}/tsk_one`]).toMatchObject({ last: "task.unassigned" });
+    expect(t.entry("tsk_one")).toMatchObject({ phase: "waiting", outcome: "owner_later", attempts: { count: 1 } });
+    expect(t.commands("get_task")).toHaveLength(reads);
+    expect(t.adapter.starts).toHaveLength(0);
+    expect(t.commands("accept_task")).toHaveLength(0);
   });
 
   it("L7: the run policy is read afresh on every evaluation: switching a room to ask takes effect with no restart, mid-run too", async () => {

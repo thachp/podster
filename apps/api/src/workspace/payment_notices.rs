@@ -11,7 +11,10 @@
 //!   and only while the record and the task are as it says.
 //! - **A fund notice is for one offer.** Each offer of a budgeted task makes a new `payment.fund_due`, and only the newest
 //!   of the task's still shows, so a task offered again (after an unassign, a decline or a release) asks its payer once,
-//!   not once per offer it has had.
+//!   not once per offer it has had. Between a re-offer's commit and the outbox delivering its new item to the payer's
+//!   `Principal`, no fund notice shows: the earlier item names an event that is no longer the newest, and the new item
+//!   hasn't arrived. That window is a delivery's length (normally the next outbox pass); the new item shows once it lands.
+//!   Accepted: showing the stale item meanwhile would ask the payer about an offer that has ended.
 use super::*;
 use podster_core::payment_notices::{fund_due, release_due, visible as shows, Facts, Notice};
 use podster_core::payments::{Status, FAILURE_PAYMENT_FAILED};

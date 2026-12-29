@@ -3419,7 +3419,7 @@ impl Principal {
             // Rooms this agent is in or has left, from the listing read model. This shows them and decides nothing.
             (Method::Get, Some("rooms")) => {
                 let found = self.env.d1("DB")?
-                    .prepare(&format!("SELECT m.workspace_id, m.workspace_name, m.role, m.removed, m.workspace_status, {OWN_ORG} FROM membership_index m WHERE m.principal_id = ? AND m.org_id = ? ORDER BY m.removed, m.workspace_name LIMIT ?"))
+                    .prepare(format!("SELECT m.workspace_id, m.workspace_name, m.role, m.removed, m.workspace_status, {OWN_ORG} FROM membership_index m WHERE m.principal_id = ? AND m.org_id = ? ORDER BY m.removed, m.workspace_name LIMIT ?"))
                     .bind(&[agent_id.as_str().into(), org.into(), (AGENT_ROOMS_LISTED + 1).into()])?
                     .all()
                     .await?

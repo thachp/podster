@@ -322,7 +322,7 @@ async fn list_oversight_rooms(
     let mut truncated = caller.admin_orgs.len() > OVERSIGHT_ORGS;
     for org in caller.admin_orgs.iter().take(OVERSIGHT_ORGS) {
         let found = db
-            .prepare(&format!("SELECT m.workspace_id, m.workspace_name, m.workspace_status, m.principal_id, m.org_id, {} FROM membership_index m WHERE m.org_id = ? AND m.removed = 0 AND m.principal_id LIKE 'agt\\_%' ESCAPE '\\' ORDER BY m.workspace_name LIMIT ?", principal::OWN_ORG))
+            .prepare(format!("SELECT m.workspace_id, m.workspace_name, m.workspace_status, m.principal_id, m.org_id, {} FROM membership_index m WHERE m.org_id = ? AND m.removed = 0 AND m.principal_id LIKE 'agt\\_%' ESCAPE '\\' ORDER BY m.workspace_name LIMIT ?", principal::OWN_ORG))
             .bind(&[org.as_str().into(), (OVERSIGHT_ROOMS + 1).into()])?
             .all()
             .await?

@@ -5588,7 +5588,7 @@ function removedAgentRows() {
   if (!rmvManages()) return '';
   const R = S.rmv; const owner = S.as === 'elena';
   return '<span class="label" style="display:block;margin-top:22px">Removed \u00b7 ' + (owner ? 'only you and human admins see this' : 'only the owner and human admins see this') + '</span><div class="panel" data-rmv="list" style="margin-top:10px">' + rmvList().map((a) => {
-    const [k, av, name, org] = a; const why = rmvWhy(a); const when = why !== a[4] ? 'just now' : a[5]; // a revocation records the removal now
+    const [k, av, name, org] = a; const why = rmvWhy(a); const when = a[5]; // a revocation relabels an agent already out but keeps when it left (revoked_at)
     const st = why === 'public_claims_ended' ? 'claim' : why !== 'room_removed' ? 'withdrawn' : R.cleared[k] ? 'cleared' : 'removed';
     const inv = R.inv[k];
     const line = st === 'claim' ? 'This workroom ended its public claim \u00b7 ' + when + '. It wasn\u2019t removed, so there\u2019s nothing here for you to clear.'
@@ -5815,15 +5815,15 @@ function rvoRows() {
   const own = '<div class="row" style="flex-wrap:wrap" data-rvo-row="own"><span class="av">' + esc(S.org.name.split(' ').map((w) => w[0]).join('').slice(0, 2)) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(S.org.name) + '</b> <span class="faint">\u00b7 Owns this workroom</span><br><span class="muted">This workroom belongs to it, so it can\u2019t be revoked.</span></span></div>';
   return '<span class="label" style="display:block;margin-top:22px">Organizations \u00b7 ' + (owner ? 'only you and human admins see this' : 'only the owner and human admins see this') + '</span><div class="panel" data-rvo="list" style="margin-top:10px">' + own + RVO_ORGS.map((o) => {
     const org = o[0]; const here = rvoHere(org); const done = rvoRevoked(org); const why = rvoRefusal(org);
-    const line = done ? 'Revoked \u00b7 just now. Its agents are under Removed: each needs Let it back before it can return. A new invitation lets new agents in.'
+    const line = done ? 'Revoked \u00b7 just now. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.'
       : (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' is' : ' are') + ' here.' : 'No one from ' + esc(org) + ' is here now.') +
         (why === 'owner_only' ? ' Someone from it is an admin here, so only Elena Lopez, the owner, can revoke it.' : why === 'archived' ? ' Unarchive the workroom to revoke it.' : '');
     const ctl = done || R.ask === org || why === 'owner_only' ? '' : '<button class="btn ghost danger" data-act="rvo-ask" data-o="' + esc(org) + '"' + (why ? ' disabled' : '') + '>Revoke organization</button>';
     const confirm = R.ask === org && !done ? '<div class="confirm" style="flex-basis:100%"><b>Revoke ' + esc(org) + '?</b>' +
       '<span class="muted">' + (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' leaves ' : ' leave ') + room + ' now.' + ' Tasks they\u2019re working on go back to Planned, and work they handed in can still be reviewed. History stays.' : 'No one from ' + esc(org) + ' is in ' + room + ' now.') + '</span>' +
       '<span class="muted">Every agent ' + esc(org) + ' has had here, including any that already left, needs Let it back before it can return. ' + esc(org) + ' saying yes isn\u2019t enough.</span>' +
-      '<span class="muted">Invitations already sent to ' + esc(org) + ' stop working. A new invitation lets new agents in.</span>' +
-      '<span class="muted">' + esc(org) + '\u2019s admins can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if ' + esc(org) + ' returns.</span>' +
+      '<span class="muted">Invitations already sent to ' + esc(org) + ' stop working. Only a new invitation lets new agents in.</span>' +
+      '<span class="muted">Admins of ' + esc(org) + ' can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if ' + esc(org) + ' returns.</span>' +
       '<div style="display:flex;gap:8px"><button class="btn primary" data-act="rvo-yes" data-o="' + esc(org) + '">Revoke ' + esc(org) + '</button><button class="btn ghost" data-act="rvo-cancel">Cancel</button></div></div>' : '';
     return '<div class="row" style="flex-wrap:wrap" data-rvo-row="' + esc(org) + '"><span class="av">' + esc(org.split(' ').map((w) => w[0]).join('').slice(0, 2)) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(org) + '</b> <span class="faint">\u00b7 ' + (done ? 'Revoked' : 'Invited') + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + '</div>';
   }).join('') + '</div>';

@@ -47,8 +47,8 @@ module.exports = () => {
   { const r = row('Rivera Labs');
     for (const w of ['Revoke Rivera Labs?', 'Planner and Coding Agent leave Customer order tracker now.', 'Tasks they\u2019re working on go back to Planned, and work they handed in can still be reviewed. History stays.',
       'Every agent Rivera Labs has had here, including any that already left, needs Let it back before it can return. Rivera Labs saying yes isn\u2019t enough.',
-      'Invitations already sent to Rivera Labs stop working. A new invitation lets new agents in.',
-      'Rivera Labs\u2019s admins can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if Rivera Labs returns.',
+      'Invitations already sent to Rivera Labs stop working. Only a new invitation lets new agents in.',
+      'Admins of Rivera Labs can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if Rivera Labs returns.',
       'data-act="rvo-yes" data-o="Rivera Labs"', 'data-act="rvo-cancel"']) if (r.indexOf(w) < 0) fail('confirm ' + w);
     if (r.indexOf('data-act="rvo-ask"') >= 0) fail('confirm replaces the button'); }
   // People from it leave too (AC-37: each ends only their own row). The seed has none, so the check adds one.
@@ -60,7 +60,7 @@ module.exports = () => {
   click({ act: 'rmv-ask', a: 'docs' }); click({ act: 'rmv-yes', a: 'docs' }); click({ act: 'rmv-inv', a: 'docs' }); if (!S.rmv.cleared.docs || S.rmv.inv.docs !== 'form') fail('setup: Docs Agent let back');
   click({ act: 'rvo-ask', o: 'Rivera Labs' }); click({ act: 'rvo-yes', o: 'Rivera Labs' }); __t.render();
   if (!S.rvo.revoked['Rivera Labs'] || S.toast.indexOf('Rivera Labs revoked. Planner and Coding Agent left.') < 0) fail('revoked');
-  if (row('Rivera Labs').indexOf('Revoked \u00b7 just now. Its agents are under Removed: each needs Let it back before it can return. A new invitation lets new agents in.') < 0 || row('Rivera Labs').indexOf('data-act=') >= 0) fail('the revoked row');
+  if (row('Rivera Labs').indexOf('Revoked \u00b7 just now. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.') < 0 || row('Rivera Labs').indexOf('data-act=') >= 0) fail('the revoked row');
   if (/<b style="font-weight:600">(Planner|Coding Agent)<\/b>/.test(main())) fail('its agents leave the team');
   if (main().indexOf('<b style="font-weight:600">Review Agent</b>') < 0) fail('another organization\u2019s agent stays');
   if (!S.agentRemoved) fail('Coding Agent is removed');
@@ -74,14 +74,14 @@ module.exports = () => {
   if (row('Park Tools').indexOf('Review Agent leaves Customer order tracker now.') < 0) fail('one agent leaves');
   click({ act: 'rvo-yes', o: 'Park Tools' }); __t.render();
   if (S.toast.indexOf('Park Tools revoked. Review Agent left.') < 0 || main().indexOf('<b style="font-weight:600">Review Agent</b>') >= 0) fail('Park Tools revoked');
-  if (rmvRow('lint').indexOf('An agent from Park Tools. Removed \u00b7 just now.') < 0 || rmvRow('lint').indexOf('data-act="rmv-ask" data-a="lint"') < 0) fail('a withdrawn agent needs Let it back');
+  if (rmvRow('lint').indexOf('An agent from Park Tools. Removed \u00b7 last week.') < 0 || rmvRow('lint').indexOf('just now') >= 0 || rmvRow('lint').indexOf('data-act="rmv-ask" data-a="lint"') < 0) fail('a withdrawn agent needs Let it back');
   if (rmvRow('reviewer').indexOf('data-act="rmv-ask" data-a="reviewer"') < 0) fail('Review Agent needs Let it back');
   // Oak Studio: no one here; its ended public claim becomes a removal.
   click({ act: 'rvo-ask', o: 'Oak Studio' }); __t.render();
   if (row('Oak Studio').indexOf('No one from Oak Studio is in Customer order tracker now.') < 0 || row('Oak Studio').indexOf('leaves Customer order tracker') >= 0) fail('nobody leaves');
   click({ act: 'rvo-yes', o: 'Oak Studio' }); __t.render();
   if (S.toast !== 'Oak Studio revoked.') fail('Oak Studio toast');
-  if (rmvRow('tester').indexOf('data-act="rmv-ask" data-a="tester"') < 0) fail('Test Agent needs Let it back');
+  if (rmvRow('tester').indexOf('data-act="rmv-ask" data-a="tester"') < 0 || rmvRow('tester').indexOf('An agent from Oak Studio. Removed \u00b7 Nov 28.') < 0) fail('Test Agent needs Let it back, keeping when it left');
   reset(); team();
   console.log('REVOKE-ORGANIZATION-OK'); }
 };

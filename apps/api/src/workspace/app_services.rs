@@ -622,11 +622,13 @@ pub(super) fn recorded(sql: &SqlStorage, release_id: &str) -> R<Option<Vec<(Stri
         .collect())
 }
 
-/// **The rollback rule** (the design's section 4): whether a rollback may switch back to the kept script of
-/// `target`, by the room's rows now: every service database that release was bound to is still connected under the
-/// same name to the same production database (`podster_core::app_services::kept_services_hold`).
-pub(super) fn kept_hold(sql: &SqlStorage, target: &str) -> R<bool> {
-    let kept = recorded(sql, target)?;
+/// **The rollback rule** (the design's section 4): whether a rollback may switch back to the kept script, by the room's
+/// rows now: every service database that script's own release `of` was bound to is still connected under the same name to
+/// the same production database (`podster_core::app_services::kept_services_hold`). `of` is the release the script is
+/// named after, never a rollback that switched back to it: that one uploaded nothing and recorded no bindings, which
+/// would read as bound to nothing and always hold.
+pub(super) fn kept_hold(sql: &SqlStorage, of: &str) -> R<bool> {
+    let kept = recorded(sql, of)?;
     let now: Vec<Bound> = bound_rows(sql, Environment::Production)?
         .into_iter()
         .filter(|row| row.state == ServiceState::Connected && row.made_id.is_some())

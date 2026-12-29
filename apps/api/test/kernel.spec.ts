@@ -825,7 +825,16 @@ describe("review findings", () => {
     }
     expect((await api(OWNER, "POST", members(id), { principal_id: "agt_ok", kind: "agent", org_id: "", role: "guest" })).code).toBe("invitation_required");
     expect((await api(OWNER, "POST", members(id), { principal_id: "per_ok", kind: "person", org_id: "", role: "guest" })).code).toBe("invalid_argument");
-    for (let i = 0; i < 44; i++) expect((await api(OWNER, "POST", members(id), { principal_id: `agt_${i}`, kind: "agent", org_id: "org_a", role: "guest" })).status).toBe(200);
+    // The room starts one short of the limit: copies of an existing member fill it to 48 rows, plus the owner. Adding
+    // 44 members one by one only cost time; one real add then fills the last slot and the next is refused.
+    await runInDurableObject(stub(id), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      const names = sql.exec("PRAGMA table_info(member)").toArray().map((c: any) => c.name);
+      const chosen = names.map((n: string) => (n === "principal_id" ? "'agt_seat' || g.n" : `m.${n}`)).join(",");
+      for (let i = 0; i < 43; i++) sql.exec(`INSERT INTO member (${names.join(",")}) SELECT ${chosen} FROM (SELECT ? AS n) g, (SELECT * FROM member WHERE principal_id = ?) m`, i, BOB.id);
+      expect(sql.exec("SELECT count(*) AS n FROM member WHERE revoked_at IS NULL").one().n).toBe(48);
+    });
+    expect((await api(OWNER, "POST", members(id), { principal_id: "agt_last", kind: "agent", org_id: "org_a", role: "guest" })).status).toBe(200);
     expect((await api(OWNER, "POST", members(id), { principal_id: "agt_over", kind: "agent", org_id: "org_a", role: "guest" })).code).toBe("limit_exceeded");
   });
 
@@ -1033,16 +1042,31 @@ describe("review findings", () => {
     expect(changes).toMatchObject({ reason: "fix", external: true, from: { id: REVIEWER.id, org: REVIEWER.org } });
   });
 
+  /** Tops the audit history up to exactly this many entries, each with its own position, as copies of the newest. */
+  const auditUpTo = (id: string, total: number) => runInDurableObject(stub(id), (_: any, state: any) => {
+    const sql = state.storage.sql;
+    const have = sql.exec("SELECT count(*) AS n FROM audit_event").one().n as number;
+    const names = sql.exec("PRAGMA table_info(audit_event)").toArray().map((c: any) => c.name);
+    const chosen = names.map((n: string) => (n === "id" ? "'aud_fill' || g.n" : n === "policy_version" || n === "seq" ? `t.${n} + 1` : `t.${n}`)).join(",");
+    for (let i = have; i < total; i++) sql.exec(`INSERT INTO audit_event (${names.join(",")}) SELECT ${chosen} FROM (SELECT ? AS n) g, (SELECT * FROM audit_event ORDER BY seq DESC LIMIT 1) t`, i);
+    sql.exec("UPDATE workspace SET audit_seq = (SELECT MAX(seq) FROM audit_event)");
+    expect(sql.exec("SELECT count(*) AS n FROM audit_event").one().n).toBe(total);
+  });
+
   it("uses one key per route, moves the policy version, and pages the whole audit log", async () => {
     const { id, tasks } = await room();
     const t = await offer(tasks);
     const key = nextKey();
     expect((await api(BOB, "POST", `${tasks}/${t.id}/messages`, { body: "x" }, { key })).status).toBe(200);
     expect((await api(BOB, "POST", `${tasks}/${t.id}/accept`, { body: "x" }, { key })).code).toBe("idempotency_mismatch");
-    for (let i = 0; i < 44; i++) {
-      await api(OWNER, "POST", members(id), { principal_id: `agt_a${i}`, kind: "agent", org_id: "org_a", role: "guest" });
-      await api(OWNER, "DELETE", `${members(id)}/agt_a${i}`);
+    // A few real adds and removals move the policy version; copies of the newest entry then take the log past two
+    // pages, since 44 pairs only cost time.
+    for (let i = 0; i < 3; i++) {
+      expect((await api(OWNER, "POST", members(id), { principal_id: `agt_a${i}`, kind: "agent", org_id: "org_a", role: "guest" })).status).toBe(200);
+      expect((await api(OWNER, "DELETE", `${members(id)}/agt_a${i}`)).status).toBe(200);
     }
+    await alarmQuiet(stub(id));
+    await auditUpTo(id, 101);
     const seen: any[] = [];
     let after: number | null = 0;
     while (after !== null) {
@@ -1050,7 +1074,8 @@ describe("review findings", () => {
       seen.push(...page.audit);
       after = page.next_cursor;
     }
-    expect(seen.length).toBeGreaterThan(50);
+    expect(seen.length).toBe(101);
+    expect(seen.filter((a) => !a.id.startsWith("aud_fill") && /^agt_a\d$/.test(a.target_id)).map((a) => a.target_id)).toEqual(["agt_a0", "agt_a0", "agt_a1", "agt_a1", "agt_a2", "agt_a2"]);
     expect(seen[0].action).toBe("workspace.created");
     const versions = seen.map((a) => a.policy_version);
     expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
@@ -1058,16 +1083,6 @@ describe("review findings", () => {
 
   describe("where the audit history ends", () => {
     const PAGE = 50;
-    /** Tops the audit history up to exactly this many entries, each with its own position, as copies of the newest. */
-    const auditUpTo = (id: string, total: number) => runInDurableObject(stub(id), (_: any, state: any) => {
-      const sql = state.storage.sql;
-      const have = sql.exec("SELECT count(*) AS n FROM audit_event").one().n as number;
-      const names = sql.exec("PRAGMA table_info(audit_event)").toArray().map((c: any) => c.name);
-      const chosen = names.map((n: string) => (n === "id" ? "'aud_fill' || g.n" : n === "policy_version" || n === "seq" ? `t.${n} + 1` : `t.${n}`)).join(",");
-      for (let i = have; i < total; i++) sql.exec(`INSERT INTO audit_event (${names.join(",")}) SELECT ${chosen} FROM (SELECT ? AS n) g, (SELECT * FROM audit_event ORDER BY seq DESC LIMIT 1) t`, i);
-      sql.exec("UPDATE workspace SET audit_seq = (SELECT MAX(seq) FROM audit_event)");
-      expect(sql.exec("SELECT count(*) AS n FROM audit_event").one().n).toBe(total);
-    });
     const page = async (id: string, after = 0) => (await api(OWNER, "GET", `/v1/workspaces/${id}/audit?after=${after}`)).body;
     /** An entry's place in the audit list, which the cursor is, though the entry doesn't carry it. */
     const placeOf = (id: string, entry: string) => runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT seq FROM audit_event WHERE id = ?", entry).one().seq as number);

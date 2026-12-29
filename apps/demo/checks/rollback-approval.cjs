@@ -2,7 +2,7 @@
 module.exports = () => {
 { // Rollback approval (issue 835; apps/web attention/release-approvals.tsx, PR 1392): a person, Dana Kim, asks to go back, and the rollback
   // waits for approval. The dialog's words are the web's rollbackApprovalWords, branching on services_switch and on the release names.
-  // Only the release just before the live one has a kept copy (decision 203).
+  // Only the kept release, the one live before the live one, has a kept copy (decision 203).
   const S = __t.S; S.as = 'elena'; S.modal = null; S.palette = false; S.drawer = null; S.trouble.existingRepo = false; S.shipOn = true; S.rbAppr = null; S.rbaAsk = null;
   S.ship = { live: 3, top: 3, liveDay: 'Tue', phase: null, step: 0, confirm: false, back: false, rbAsk: null, rolledFrom: null, refused: null, notPub: [] }; S.prev.pub = null;
   if (JSON.stringify(S.svc.rel) !== JSON.stringify({ 1: [], 2: [], 3: ['SESSIONS'] })) throw new Error('rollback approval: the demo\'s release databases changed: ' + JSON.stringify(S.svc.rel));
@@ -69,6 +69,11 @@ module.exports = () => {
   want('release 1 uploads', 'This is a rollback to release 1, commit ' + c1 + '. Podster uploads commit ' + c1 + ' again from Customer order tracker\'s repository and serves it as Customer order tracker\'s app, once it has checked again that release is allowed. ' + STOPS3 + ' ' + APP);
   none('release 1 uploads', 'kept copy', 'uploads nothing new');
   S.svc.list.forEach((x) => { x.on = true; }); __t.render(); none('release 1, every database connected', 'kept copy'); S.svc.list.forEach((x) => { x.on = x.b === 'ORDERS'; });
+  // After going back from 3 to 2, the kept script is release 3's, not release 1's (decision 203, script_at_start): with release 2
+  // live, going back to release 1 still uploads, though it's now the release numbered just before the live one.
+  S.ship.live = 2; S.ship.rolledFrom = 3; S.ship.kept = 3; __t.render();
+  want('after a rollback, release 1 uploads', 'Podster uploads commit ' + c1 + ' again from Customer order tracker\'s repository', 'Release 2 stops being served'); none('after a rollback, release 1 uploads', 'kept copy', 'uploads nothing new');
+  S.ship.live = 3; S.ship.rolledFrom = null; delete S.ship.kept; __t.render();
   click({ act: 'close' }); S.rbAppr = null;
   // Members are never answered the approvals list: no card, no trigger. A human admin is.
   ship(); click({ act: 'rba-demo' }); S.as = 'marco'; ship(); none('member ship', 'Rollback waiting for your approval', 'data-act="rba-demo"'); today(); none('member today', 'Rollback waiting for your approval');

@@ -86,3 +86,94 @@ PR 1401's third run left one step waiting on PR 1402's deploy: what Ship's relea
 ## Earlier attempt
 
 **Run 1** used 4 sign-ups and ended with 37 passed, 0 failed, 1 not run, then stopped. Both faults were in the harness. First, it tried to add an agent with the admin role, which `addMember` refuses for agents (400 `invalid_argument`), so the names-only view wasn't reached. Run 2 narrows a member agent's grant instead. Second, making the room public needs a person's review first (409 `person_review_required`), and run 2 turns that on. Its clean-up deleted the room, disconnected the agents and signed everyone out.
+
+## 2026-12-28: a static release, and the rest of the web card
+
+This run released a static site, which the first check didn't do. It covered ENV-09, the first half of ENV-05, the web card's Remove and its preview "A different value", and what Ship's release step shows while a static release is live.
+
+- **Date:** 2026-12-28, about 20:44 to 20:57 UTC. It ran twice; run 2, reported below, is the one that got through.
+- **Staging:** `gateway-staging.podster.dev` and `app-staging.podster.dev`, at or after `1cbad2f3` as the brief stated. This run didn't check the deployed commit itself.
+- **People:** two new test people per run. **Owner** made an organization and a room, set the variables, and approved and declined in the web app. **Admin** joined the organization and the room as an admin, held the deploy and merge grants, merged the coding agent's task and asked for each release. Sign-ups: 4 (2 per run), none refused.
+- **Agent:** one MCP coding agent under the owner. It pushed the static site (`site/index.html`, `site/hello.txt`) to the room's new public podsterdev repository with its short-lived token, through `git` with `e2e/child-env.mjs`'s environment.
+- **Uploads:** 2, the room's limit for an hour: release 1 and release 3. Release 2 ended at its approval, and the rollback was declined, so neither uploaded anything.
+- **Script:** [`e2e/app-env-staging-rest.mjs`](../e2e/app-env-staging-rest.mjs), on top of `e2e/m6-release-run.mjs`. Web checks used Playwright Chromium (headless) at 1440×900 light, with `e2e/child-env.mjs`'s environment and the owner's own session cookie. Output carried only IDs, statuses, codes, variable names, counts and booleans. At the end the script checked its own output for the sign-up secret, every session and every test value, and found none.
+- **Clean-up:** release switched off in the room (200), the room made private, every grant taken back, the room deleted (then 404), the agent disconnected and both people signed out. **Left behind:** the repositories `podsterdev/e2e-m6-appenv-202612282044-c374` (run 1) and `podsterdev/e2e-m6-appenv-202612282048-5f8b` (run 2), which only the owner can delete.
+- **Not touched:** no switch, secret, cloud resource or deploy. No secret was set, and `APP_ENV_KEY` wasn't used.
+
+### Result (run 2)
+
+**15 passed, 2 failed, 7 not run.** Every clean-up step succeeded. Neither failure was a product fault. One was the harness expecting the wrong thing. The other was a page state the harness didn't plan for. Both checks were corrected in the script after the run and haven't been run again (see [the two failures](#the-two-failures)).
+
+| Check | Pass | Fail | Not run |
+| --- | --- | --- | --- |
+| setup | 1 | 0 | 0 |
+| ENV-09 | 8 | 0 | 0 |
+| ENV-05 | 1 | 1 | 1 |
+| web | 2 | 0 | 0 |
+| ship | 1 | 1 | 1 |
+| ENV-01, ENV-06 | 0 | 0 | 2 |
+| ENV-02, ENV-07, ENV-14 | 0 | 0 | 3 |
+| cleanup | 2 | 0 | 0 |
+
+### What each check showed
+
+- **Setup.** The owner added `QA_GREETING` (previews: the same value) and `QA_REGION` (previews: a different value) before any release. The set was at version 2, with no `live` part in the read. The room then got person review, became public, had release switched on by the admin, and the admin got a deploy grant.
+- **ENV-09, the first release.** The admin asked for a release of the merged commit. Its approval read had `env_static: null`, since a merged commit's kind isn't known before its files are read. It named both variables as `added`, at `env_version` 2. In Ship, the owner's approval card and its approve dialog both said "App variables: this release adds QA_GREETING, QA_REGION, if it carries code; a static site gets none." Neither showed a value. Approved in that dialog, the release was served. `getRoomApp` then read `live: true`, the release's ID, `kind: "static"` and `store.exists: false`. `getAppEnv`'s `live` part read `static: true` at `env_version` 2, with no change named.
+- **ENV-09, the rollback.** A third release, at the new version, was approved over the API with its `env_version` and served, and release 1 became `replaced`. The admin asked to roll back to release 1. That rollback's approval read had `env_static: true`, no change named and no names in `rollback_env`, because release 1 was given no variables. In Ship, its card and its approve dialog both said "App variables: none. A static site gets no variables." The owner cancelled the approve dialog and declined in the web app. The rollback ended `declined`, and release 3 stayed live and static.
+- **ENV-09, what wasn't shown.** No binding was read from Cloudflare. Whether the script carries no `plain_text` binding rests on the room's own record (`kind: "static"`, nothing recorded as given) and not on the provider's read, which is ENV-15's.
+- **ENV-05, first half, on a static release.** The admin asked for release 2. The owner then changed `QA_GREETING` in the web app, with both a new live value and a different preview value, and the set went to version 3. The waiting release still named version 2. Approving it in the owner's web dialog ended it `failed` with `release_env_changed`, and the card said "Podster checked this release again and it can't go ahead, so it has ended. Nothing was published." Release 1 stayed live, so nothing was uploaded. The half between approval and upload can't be timed from outside and wasn't run.
+- **Web, "A different value".** In Ship › Settings, the owner chose Edit › "Value on the live site" › In previews "A different value" › "Value in previews" › Save, and the card showed "Saved. The live site gets it with the next release." The API read back the new live value, previews `different` with the new preview value, set by the owner.
+- **Web, Remove.** The owner chose Remove on `QA_REGION`. The confirmation was titled "Remove QA_REGION?", and "Remove the variable" showed "Removed. Scripts already released keep it until the next release." The row was gone, and the API read one variable.
+- **Ship while a static release is live.** `getAppEnv`'s `live` part read `static: true` at version 3 against the set's version 4, with no change named. Ship's release step didn't show "The app's variables changed, but a static site gets none, so there's nothing new to release." Why is under [the two failures](#the-two-failures). No "Variable changes" list was shown.
+
+### The two failures
+
+- **ENV-05, the waiting release's changes.** The harness expected `QA_GREETING` as `changed` against the live release. The live release was static, so it was given nothing, and the read rightly named both variables as `added` and none as `changed`. That agrees with ENV-09. The check now expects that. It hasn't run again.
+- **Ship's static notice.** Staging has previews switched on (`PREVIEWS`). In Ship's model (`ship-model.ts`, `fromPreview`), a room with previews on, a merged task and no preview gets "Make a preview of the approved work first." even when that task is already live. The static notice is reached only through a preview of the live task, or with previews off. These releases were asked for over the API without a preview, so the notice wasn't reached. This explanation comes from reading the code. The run didn't record the page's text. The check now records it as not run when Ship asks for a preview first, and names the preview read. It hasn't run again. **A design question:** whether Ship should ask for a preview of work that is already live.
+
+### Not run
+
+| ID | Why not |
+| --- | --- |
+| ENV-01 | Needs a live release with code whose answer is read on the content domain, which this machine's web filter blocks. No code release was tried |
+| ENV-05 (part) | The window between approval and upload can't be timed from outside |
+| ENV-06 | Needs a live release with code, read on the content domain |
+| Ship's `live` diff by name | Shown only while a release with code is live |
+| ENV-02, ENV-07, ENV-14 | Secrets need `APP_ENV_KEY`, which is the owner's |
+| ENV-08, ENV-10, ENV-11, ENV-13 (part), ENV-15 | Not in this run's scope. See [Not run](#not-run) above |
+
+### Run 1
+
+Run 1 used 2 sign-ups and no upload. It stopped at the first web approval. The harness looked for the approval card with a locator rooted at the page inside a list item, so it found nothing and timed out. Its clean-up switched release off, deleted the room, disconnected the agent and signed both people out. It left its repository behind.
+
+## 2026-12-28, run 3: the same check, with the harness fixes
+
+This run repeats run 2 with the two checks corrected after it (see [the two failures](#the-two-failures)). Against the static live release, the waiting release's changes are now expected as `added`. Ship's release step now records which words it shows. A page that still asks for a preview of work already live is marked as waiting on PR 1402's deploy, not as failed. PR 1402 makes Ship say there's nothing new in that case.
+
+- **Date:** 2026-12-28, about 22:43 to 22:46 UTC.
+- **Staging:** at `a1ae0f45` (PR 1395's merge). The merge queue's log shows that commit deployed at 22:42 UTC with every probe passing, just before this run. PR 1402 was still in the merge queue, not merged or deployed.
+- **Same set-up as run 2:** 2 sign-ups (none refused), one coding agent, 2 uploads (release 1 and release 3). Release 2 ended at its approval, and the rollback was declined. The browser was Playwright Chromium with `e2e/child-env.mjs`'s environment. The output check found no secret, session or test value.
+- **Clean-up:** release switched off (200), the room made private, grants taken back, the room deleted (then 404), the agent disconnected and both people signed out. **Left behind:** the repository `podsterdev/e2e-m6-appenv-202612282243-67bd`, for the owner to delete.
+
+### Result (run 3)
+
+**16 passed, 0 failed, 8 not run.** Exit 0.
+
+| Check | Pass | Fail | Not run |
+| --- | --- | --- | --- |
+| setup | 1 | 0 | 0 |
+| ENV-09 | 8 | 0 | 0 |
+| ENV-05 | 2 | 0 | 1 |
+| web | 2 | 0 | 0 |
+| ship | 1 | 0 | 2 |
+| ENV-01, ENV-06 | 0 | 0 | 2 |
+| ENV-02, ENV-07, ENV-14 | 0 | 0 | 3 |
+| cleanup | 2 | 0 | 0 |
+
+### What changed from run 2
+
+- **Every run 2 pass passed again.** That covers ENV-09's approval words for a merged commit's release and for the rollback, in the card and the dialog. It covers the served release's `kind: "static"` with no store, `getAppEnv.live` reading static and given nothing, the decline in the web app, ENV-05's `release_env_changed` at a web approval with nothing uploaded, and the web card's preview "A different value" and Remove.
+- **ENV-05, the waiting release's changes: passed.** After the web change, the waiting release still named version 2. Against the static live release, which was given nothing, both variables were `added` and none `changed`.
+- **Ship's static notice: not run, waiting on PR 1402's deploy.** With staging at `a1ae0f45`, the owner's Ship › Releases showed "Make a preview of the approved work first." The room had no preview (preview read 200, no preview). Ship showed neither "Nothing new to release. Customers have everything approved so far." nor the static notice, and no "Variable changes" list. The API side passed: `getAppEnv.live` read `static: true` at version 3, against the set's version 4, with no change named. This needs one more run once PR 1402 is deployed.
+
+Still not run, as in run 2: ENV-01 and ENV-06 (a code release read on the content domain), ENV-05's half between approval and upload, Ship's `live` diff by name, and the secret cases ENV-02, ENV-07 and ENV-14, which need `APP_ENV_KEY`.

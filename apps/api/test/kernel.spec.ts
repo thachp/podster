@@ -2387,7 +2387,7 @@ describe("wake", () => {
     expect((await api(bob, "GET", "/v1/me")).body.wake).toBeNull();
   });
 
-  it("only the agent and its organization's admins can set it", async () => {
+  it("only its organization's admins set it through the agent's route, and the agent through its own", async () => {
     const [bob, other] = [await fresh(), await fresh("org_x")];
     const path = `/v1/agents/${bob.id}/wake`;
     const body = { url: "https://hooks.example.com/" };
@@ -2395,7 +2395,8 @@ describe("wake", () => {
     expect((await api(orgAdmin("org_x"), "PUT", path, body, { key: null })).status).toBe(404);
     expect((await api({ id: "per_plain", kind: "person", org: bob.org }, "PUT", path, body, { key: null })).status).toBe(404);
     expect((await api(orgAdmin(bob.org), "PUT", path, body, { key: null })).status).toBe(200);
-    expect((await api(bob, "PUT", path, body, { key: null })).status).toBe(200);
+    // The agent has /v1/inbox/wake; the person route is people's (the architect's ruling of 2026-12-29; agent-wake.spec.ts).
+    expect((await api(bob, "PUT", path, body, { key: null })).status).toBe(403);
     expect((await api(other, "DELETE", path, {}, { key: null })).status).toBe(404);
     // A person has an inbox, and no wake.
     const person: Who = { id: `per_${crypto.randomUUID()}`, kind: "person", org: "org_z" };

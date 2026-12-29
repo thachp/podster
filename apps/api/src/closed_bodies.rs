@@ -211,6 +211,8 @@ pub(crate) const RENAME_AGENT: &[&str] = &["name"];
 pub(crate) const ACK_INBOX: &[&str] = &["up_to"];
 /// `setWake`
 pub(crate) const SET_WAKE: &[&str] = &["url", "debounce"];
+/// `setAgentWake`
+pub(crate) const SET_AGENT_WAKE: &[&str] = &["url", "debounce"];
 /// `startPairing`
 pub(crate) const START_PAIRING: &[&str] = &["org_id", "plugin_host_id", "code", "name"];
 /// `redeemPairing`

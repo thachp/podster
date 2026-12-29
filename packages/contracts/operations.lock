@@ -59,6 +59,7 @@ declineTask POST /v1/workspaces/{ws}/tasks/{t}/decline
 defineOutput POST /v1/workspaces/{ws}/outputs
 deleteA2aEndpoint DELETE /v1/inbox/a2a-endpoint
 deleteAgentA2aEndpoint DELETE /v1/agents/{agent}/a2a-endpoint
+deleteAgentWake DELETE /v1/agents/{agent}/wake
 deleteAppData POST /v1/workspaces/{ws}/apps/{label}/delete-data
 deleteAppDataAsOperator POST /v1/moderation/apps/{label}/delete-data
 deleteAppService POST /v1/workspaces/{ws}/app-services/{binding}/delete
@@ -266,6 +267,7 @@ setA2aEndpoint PUT /v1/inbox/a2a-endpoint
 setAgentA2aEndpoint PUT /v1/agents/{agent}/a2a-endpoint
 setAgentA2aNudge PUT /v1/agents/{agent}/a2a-endpoint/nudge
 setAgentParticipationPolicy PUT /v1/agents/{agent}/participation-policy
+setAgentWake PUT /v1/agents/{agent}/wake
 setAgentWorkLogSettings PUT /v1/agents/{agent}/work-log-settings
 setAgentWorkroomCreation PUT /v1/agents/{agent}/workroom-creation
 setAppEnvVar PUT /v1/workspaces/{ws}/app-env/{name}

@@ -646,6 +646,19 @@ fn delete_wake(sql: &SqlStorage, now: i64) -> R<Value> {
     Ok(json!({ "deleted": true }))
 }
 
+/// Records who set or cleared the wake on the agent's own events: the actor's ID and why they may (`reason`: `self`,
+/// `admin` or `controller`), never the URL or the secret. Every set makes a new secret, so setting again and again must not
+/// grow the agent's events without end: the agent's own changes are under the change-event cap, and a person's under the
+/// same cap counted for that person alone, so neither the agent nor anyone else can leave a person's change unrecorded
+/// (the security review and delta check of PR 1433).
+fn wake_event(sql: &SqlStorage, kind: &str, actor: &str, reason: &str, now: i64) -> R<()> {
+    if reason == "self" {
+        archive::capped_event(sql, kind, actor, reason, now)
+    } else {
+        archive::capped_event_by_actor(sql, kind, actor, reason, now)
+    }
+}
+
 /// Notices that ask nothing of an agent, so they reach its inbox without a wake: an input asset linked to or unlinked from its
 /// task (decision 104). They never queue a wake, and no check of whether to send or resend one counts them, though they still
 /// count as unread. The next wake for anything else still finds them there.
@@ -1648,24 +1661,64 @@ impl Principal {
         value.ok_or_else(|| ApiError::internal("no transaction result"))
     }
 
-    async fn wake_command(&self, method: Method, req: &mut Request) -> R<Value> {
+    /// Sets or clears the agent's wake: the agent's own route (`/v1/inbox/wake`), or its person route
+    /// (`/v1/agents/{agent}/wake`), which its route has already checked with `podster_policy::agent_wake`. Who did it is kept
+    /// on the agent's own events, IDs only: never the URL or the secret.
+    async fn wake_command(
+        &self,
+        method: Method,
+        req: &mut Request,
+        caller: &Caller,
+        person_route: Option<&'static str>,
+    ) -> R<Value> {
         let sql = self.state.storage().sql();
+        let (actor, now) = (caller.id.clone(), now_ms());
+        // The person route's reason says why the person may; the agent's own route is `self`.
+        let reason = person_route.unwrap_or("self");
+        let person_route = person_route.is_some();
         match method {
             Method::Put => {
-                // The body is read first, because a disconnect can land while it arrives. Checking and setting then run with no
-                // wait between them, so nothing can be set after a disconnect and survive a reconnect.
+                // The body is read first, because a disconnect can land while it arrives. The connection is then checked in
+                // the transaction that sets, so nothing can be set after a disconnect and survive a reconnect.
                 let body: Value = serde_json::from_str(&req.text().await?)
                     .map_err(|_| ApiError::invalid_argument())?;
-                let active =
-                    connection(&sql)?.is_some_and(|c| c["status"].as_str() == Some(ACTIVE));
-                if !active {
-                    return Err(ApiError::agent_disconnected());
-                }
-                // The agent itself, or a person its route let through, so a refusal tells nobody else anything.
-                crate::closed_bodies::only_keys(&body, crate::closed_bodies::SET_WAKE)?;
-                set_wake(&sql, &body, now_ms())
+                let store = sql.clone();
+                self.in_transaction(move || {
+                    let active =
+                        connection(&store)?.is_some_and(|c| c["status"].as_str() == Some(ACTIVE));
+                    if !active {
+                        return Err(ApiError::agent_disconnected());
+                    }
+                    // The agent itself, or a person its route let through, so a refusal tells nobody else anything.
+                    let keys = if person_route {
+                        crate::closed_bodies::SET_AGENT_WAKE
+                    } else {
+                        crate::closed_bodies::SET_WAKE
+                    };
+                    crate::closed_bodies::only_keys(&body, keys)?;
+                    let answer = set_wake(&store, &body, now)?;
+                    wake_event(&store, "agent.wake_set", &actor, reason, now)?;
+                    Ok(answer)
+                })
             }
-            Method::Delete => delete_wake(&sql, now_ms()),
+            Method::Delete => {
+                let store = sql.clone();
+                self.in_transaction(move || {
+                    // A person clears only an agent that is still connected: a disconnect already cleared it.
+                    if person_route
+                        && !connection(&store)?
+                            .is_some_and(|c| c["status"].as_str() == Some(ACTIVE))
+                    {
+                        return Err(ApiError::agent_disconnected());
+                    }
+                    let had = wake_row(&store)?.is_some();
+                    let answer = delete_wake(&store, now)?;
+                    if had {
+                        wake_event(&store, "agent.wake_cleared", &actor, reason, now)?;
+                    }
+                    Ok(answer)
+                })
+            }
             _ => Err(ApiError::not_found()),
         }
     }
@@ -3149,7 +3202,7 @@ impl Principal {
                 return self.in_transaction(move || ack_inbox(&store, up_to, now));
             }
             (["v1", "inbox", "wake"], method) if caller.kind == "agent" => {
-                return self.wake_command(method, &mut req).await;
+                return self.wake_command(method, &mut req, &caller, None).await;
             }
             (["v1", "inbox", "a2a-endpoint"], method) if caller.kind == "agent" => {
                 return self.endpoint_command(method, &mut req, &caller).await;
@@ -3287,7 +3340,12 @@ impl Principal {
         let disconnecting = method == Method::Post && verb.as_deref() == Some("disconnect");
         // Its work-log settings (issue 980) are its controller's too: the same link as a disconnect's.
         let work_log_settings = verb.as_deref() == Some("work-log-settings");
-        if !is_org_admin && !is_self && !((disconnecting || work_log_settings) && owns_agent) {
+        // Its wake (the architect's ruling of 2026-12-29) is its controller's too, as its work-log settings are.
+        let wake = verb.as_deref() == Some("wake");
+        if !is_org_admin
+            && !is_self
+            && !((disconnecting || work_log_settings || wake) && owns_agent)
+        {
             return Err(ApiError::agent_not_found());
         }
         match (method, verb.as_deref()) {
@@ -3406,8 +3464,21 @@ impl Principal {
                     workroom_creation::set(&store, &actor, &org, &body, now)
                 })
             }
+            // Its wake, set or cleared for it (the architect's ruling of 2026-12-29): by its controller or its organization's
+            // admins, the same people as its work-log settings, never the agent itself, which has its own route.
             (method @ (Method::Put | Method::Delete), Some("wake")) => {
-                self.wake_command(method, &mut req).await
+                let kind = if caller.kind == "person" {
+                    podster_policy::PrincipalKind::Person
+                } else {
+                    podster_policy::PrincipalKind::Agent
+                };
+                if !podster_policy::agent_wake::may_set_agent_wake(kind, is_org_admin, owns_agent) {
+                    return Err(ApiError::not_allowed());
+                }
+                // An admin's change is recorded as an admin's, even when they also control the agent.
+                let reason = if is_org_admin { "admin" } else { "controller" };
+                self.wake_command(method, &mut req, &caller, Some(reason))
+                    .await
             }
             (method, Some("a2a-endpoint")) => {
                 self.endpoint_command(method, &mut req, &caller).await

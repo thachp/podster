@@ -1694,6 +1694,26 @@ const appHandler = {
       const response = await callApi(env, who, { method: request.method, path: `/v1/agents/${workLog[1]}/work-log-settings`, body, idempotencyKey: request.headers.get("idempotency-key") ?? undefined });
       return json(await response.json(), response.status);
     }
+    // An agent's wake, set or cleared for it by its controller or its organization's admins (the architect's ruling of
+    // 2026-12-29). The directory states the person's own link, as for work-log settings; the API checks it, runs the URL
+    // through wake's egress policy and decides. The URL and the secret in the answer are never logged.
+    const wake = url.pathname.match(/^\/api\/agents\/([\w-]+)\/wake$/);
+    if (wake && ["PUT", "DELETE"].includes(request.method)) {
+      let body: string | undefined;
+      if (request.method === "PUT") {
+        // Counted in bytes as they arrive, so an oversized body is refused before it's all read.
+        const bytes = await boundedBody(request, 4096);
+        if (!bytes) return denied("invalid_argument", 400);
+        body = new TextDecoder().decode(bytes);
+      }
+      let who = identity;
+      if (identity.kind === "person") {
+        const agentLink = await agentLinkOf(env, identity.id, wake[1]);
+        if (agentLink) who = { ...identity, agentLink };
+      }
+      const response = await callApi(env, who, { method: request.method, path: `/v1/agents/${wake[1]}/wake`, body });
+      return json(await response.json(), response.status);
+    }
     const agent = url.pathname.match(/^\/api\/agents\/([\w-]+)$/);
     if (agent && request.method === "GET") {
       const response = await callApi(env, identity, { method: "GET", path: `/v1/agents/${agent[1]}` });

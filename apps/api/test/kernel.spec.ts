@@ -4245,20 +4245,27 @@ describe("the limit on an organization's rooms", () => {
     expect(answers.filter((a) => a.status !== 200).map((a) => a.code)).toEqual(Array(6).fill("limit_exceeded"));
   }, 30000);
 
+  const slots = (org: string) => runInDurableObject((env as any).PRINCIPAL.get((env as any).PRINCIPAL.idFromName(org)), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM org_room").one().n as number);
+  const oldRooms = (org: string, who: Who, n: number, tag: string) => (env as any).DB.batch(Array.from({ length: n }, (_, i) => (env as any).DB.prepare("INSERT INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, ?, ?, 'owner', 'Old', 0, 1)").bind(`ws_${tag}_${org}_${i}`, who.id, org)));
+
+  // The organization starts one short of the limit: 18 rooms from the listing and one made through the route. Making
+  // the other rooms one by one only cost time (each starts a room's object), and the refusals below now come where a
+  // slot they kept would be the last one.
   it("doesn't count a refused creation", async () => {
     const org = orgName();
     const admin = orgAdmin(org);
     const member: Who = { id: "per_limit_member", kind: "person", org, orgs: [org], adminOrgs: [] };
+    await oldRooms(org, admin, 18, "old");
+    expect((await create(admin)).status).toBe(200);
+    expect(await slots(org)).toBe(19);
     for (let i = 0; i < 5; i++) {
       expect((await create(admin, "")).code).toBe("invalid_argument");
       expect((await create(member)).code).toBe("not_allowed");
     }
-    for (let i = 0; i < 20; i++) expect((await create(admin)).status).toBe(200);
+    expect(await slots(org)).toBe(19);
+    expect((await create(admin)).status).toBe(200);
     expect((await create(admin)).code).toBe("limit_exceeded");
   }, 30000);
-
-  const slots = (org: string) => runInDurableObject((env as any).PRINCIPAL.get((env as any).PRINCIPAL.idFromName(org)), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM org_room").one().n as number);
-  const oldRooms = (org: string, who: Who, n: number, tag: string) => (env as any).DB.batch(Array.from({ length: n }, (_, i) => (env as any).DB.prepare("INSERT INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, ?, ?, 'owner', 'Old', 0, 1)").bind(`ws_${tag}_${org}_${i}`, who.id, org)));
 
   it("counts rooms from before the limit from the listing once, and after that only its own table decides", async () => {
     const org = orgName();
@@ -4299,12 +4306,16 @@ describe("the limit on an organization's rooms", () => {
     await register(agent);
     const refused = await api(agent, "POST", "/v1/workspaces", { name: "x" });
     expect([refused.status, refused.code]).toEqual([403, "not_allowed"]);
-    const ids: string[] = [];
-    for (let i = 0; i < 20; i++) ids.push((await create(admin)).body.id);
+    // 19 rooms from the listing and one made through the route bring it to the limit without starting 20 rooms' objects.
+    await oldRooms(org, admin, 19, "old");
+    const made = await create(admin);
+    expect(made.status).toBe(200);
+    const id = made.body.id as string;
     expect(await slots(org)).toBe(20);
+    expect((await create(admin)).code).toBe("limit_exceeded");
     expect((await api(agent, "POST", "/v1/workspaces", { name: "x" })).code).toBe("not_allowed");
-    expect((await api(admin, "GET", `/v1/workspaces/${ids[0]}`)).status).toBe(200);
-    expect((await api(admin, "PUT", `/v1/workspaces/${ids[0]}/name`, { name: "Still works", policy_version: (await api(admin, "GET", `/v1/workspaces/${ids[0]}`)).body.policy_version })).status).toBe(200);
+    expect((await api(admin, "GET", `/v1/workspaces/${id}`)).status).toBe(200);
+    expect((await api(admin, "PUT", `/v1/workspaces/${id}/name`, { name: "Still works", policy_version: (await api(admin, "GET", `/v1/workspaces/${id}`)).body.policy_version })).status).toBe(200);
   }, 30000);
 });
 

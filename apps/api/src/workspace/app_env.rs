@@ -569,10 +569,21 @@ fn known_static(sql: &SqlStorage, release_id: &str, target: Option<&str>) -> R<O
 ///   hash, as an upload is given them. Null when the live release's record can't be read.
 /// - For a rollback, `rollback_env_version` and `rollback_env`: a rollback that switches serves the kept script with
 ///   **the values that release was given**, so this names them (`names`) and how the room's variables differ from them
-///   now, each compared by that release's own hash (`changed_since`, `removed_since`, `added_since`). A rollback that
-///   uploads again is given the room's values now, as `env_changes` says.
+///   now, each compared by that release's own hash (`changed_since`, `removed_since`, `added_since`). A rollback that,
+///   by the room's rows now, would upload again binds the room's values now, as `env_changes` says (`upload_bindings`), so
+///   its `rollback_env` is null; its `rollback_env_version` is still the target's, which marks it as a rollback for the
+///   web (`isRollback`).
 pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
-    let target = super::release_rollback::target_of(sql, release_id)?;
+    // For a rollback, the release whose record describes what goes live: while it would switch, the kept script's own
+    // release (`release_rollback::switch_target`), which for a rollback to a rollback that itself switched back is the
+    // release it switched to, since that switch uploaded and recorded nothing; while it would upload again, the target.
+    let (target, switches) = match super::release_rollback::target_of(sql, release_id)? {
+        Some(target) => match super::release_rollback::switch_target(sql, release_id)? {
+            Some(of) => (Some(of), true),
+            None => (Some(target), false),
+        },
+        None => (None, false),
+    };
     let env_static = known_static(sql, release_id, target.as_deref())?;
     let rows_now = stored(sql)?;
     let changes = match (env_static, live_release(sql)?) {
@@ -586,7 +597,13 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
     };
     let (rollback_env_version, rollback_env) = match &target {
         Some(target) => {
-            let kept = recorded(sql, target)?.map(|kept| {
+            // Only a switch serves what a release was given; an upload is given the room's values now (`env_changes`).
+            let kept = if switches {
+                recorded(sql, target)?
+            } else {
+                None
+            };
+            let kept = kept.map(|kept| {
                 let mut names: Vec<String> = kept.iter().map(|(n, _)| n.clone()).collect();
                 names.sort();
                 let mut changed_since = vec![];

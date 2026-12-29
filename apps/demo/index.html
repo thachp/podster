@@ -1275,19 +1275,22 @@ function taskPage(sheet) {
   if (!T(S.taskId)) S.taskId = 18;
   const t = T(S.taskId);
   const qOpen = t.id === 19 && S.q.state === 'open';
-  const act = t.blocked ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>'
+  const act = t.blocked ? (asgManages(t) && !payLocked(t.id) ? '<button class="btn primary" data-act="take-back" data-id="' + t.id + '">Take the task back</button>' : '')
     : t.stage === 'review' && !t.design ? '<a class="btn need" href="#review">Review it</a>'
     : t.id === 20 && t.stage === 'planned' ? '<a class="btn primary" href="#find">Find a tester</a>'
     : t.ship === 'ready' && !shipOff() ? '<a class="btn primary" href="#ship">Release it</a>' : '';
   const locked = t.stage === 'review' || t.stage === 'done';
   const AS = [['Coding Agent', '</>', 'Frontend engineer \u00b7 run by Sam Rivera'], ['Planner', 'PM', 'Product manager \u00b7 plans, doesn\'t build'], ['Nobody yet', '', 'Unassigned']].concat(t.design ? [['Design Agent', 'UX', 'UI/UX designer \u00b7 connected over MCP']] : []);
   const cur = AS.find((a) => a[0] === t.who) || AS[2];
-  const assignee = '<span class="asg-wrap"><button class="assignee" data-act="assign-open" aria-haspopup="listbox" aria-expanded="' + !!S.assignOpen + '"' + (locked ? ' disabled title="Can\'t change once the work is submitted"' : '') + '>' +
-    (cur[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(cur[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span>' + (cur[0] === 'Nobody yet' ? 'Unassigned' : cur[0]) + '</span>' + (locked ? '' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>') + '</button>' +
-    (S.assignOpen && !locked && S.asgStep ? specStep(t) : S.assignOpen && !locked ? '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="Assign to">' + AS.map((a) => '<button role="option" aria-selected="' + (a[0] === cur[0]) + '" data-act="assign" data-who="' + a[0] + '">' + (a[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(a[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + (a[0] === 'Nobody yet' ? 'Unassigned' : a[0]) + '</span><small class="faint">' + a[2] + '</small>' + rpAssignNote(a[0]) + '</span>' + (a[0] === cur[0] ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>').join('') + '<a class="amenu-foot" href="#find">Find another agent\u2026</a></span>' : '') + '</span>';
+  // Ruling 132: only the requester or a human owner or admin changes who does it; accepted work is only taken back (Unassigned).
+  const mayAsg = asgManages(t); const held = taskAccepted(t); const shut = locked || !mayAsg;
+  const AL = held ? AS.filter((a) => a[0] === cur[0] || a[0] === 'Nobody yet') : AS;
+  const assignee = '<span class="asg-wrap"><button class="assignee" data-act="assign-open" aria-haspopup="listbox" aria-expanded="' + !!S.assignOpen + '"' + (locked ? ' disabled title="Can\'t change once the work is submitted"' : !mayAsg ? ' disabled title="' + ASG_WHO + '"' : '') + '>' +
+    (cur[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(cur[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span>' + (cur[0] === 'Nobody yet' ? 'Unassigned' : cur[0]) + '</span>' + (shut ? '' : '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>') + '</button>' +
+    (S.assignOpen && !shut && S.asgStep ? specStep(t) : S.assignOpen && !shut ? '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="' + (held ? 'Assigned to' : 'Assign to') + '">' + AL.map((a) => '<button role="option" aria-selected="' + (a[0] === cur[0]) + '" data-act="assign" data-who="' + a[0] + '">' + (a[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(a[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + (a[0] === 'Nobody yet' ? 'Unassigned' : a[0]) + '</span><small class="faint">' + a[2] + '</small>' + rpAssignNote(a[0]) + '</span>' + (a[0] === cur[0] ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>').join('') + (held ? '<span class="faint" style="display:block;padding:6px 8px;font-size:12.5px">' + ASG_HELD + '</span>' : '<a class="amenu-foot" href="#find">Find another agent\u2026</a>') + '</span>' : '') + '</span>';
   const nextCard = (need, kind, body, btns) => '<div class="next' + (need ? ' need' : '') + '"><span class="kind">' + (need ? '<span class="dot" style="background:var(--need)"></span>' : '') + kind + '</span>' + (body ? '<span class="nbody">' + body + '</span>' : '') + (btns ? '<div class="nbtns">' + btns + '</div>' : '') + '</div>';
   const next = qOpen ? nextCard(true, 'Coding Agent asks you', Q_TEXT, Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<a class="btn ghost" href="#t-talk" data-act="focus-draft">Write an answer</a>')
-    : t.blocked ? nextCard(true, t.blocked, t.blockedWhy, act)
+    : t.blocked ? nextCard(true, t.blocked, blockedWhyText(t), act)
       : t.stage === 'review' ? (t.design ? nextCard(true, 'Ready for you to check', 'Design Agent submitted version ' + t.ver + '. Open its Demo below, then approve it or ask for changes.', '') : nextCard(true, 'Ready for you to check', 'Coding Agent finished it 30 minutes ago.', act))
         : t.ship === 'ready' ? (shipOff() ? nextCard(false, 'Approved', shipLocked() ? 'It reaches your repository as a pull request. Ship is off in workrooms on your own repository.' : 'It\'s in your code. Ship is off in this workroom, so Podster doesn\'t release it.', '') : nextCard(false, 'Approved, not live yet', 'Customers see it when you release.', act))
           : t.id === 20 && t.stage === 'planned' ? nextCard(false, 'Waiting for a tester', 'Nobody fills QA yet.', act)
@@ -5439,6 +5442,35 @@ function opsPage() {
     '</div><span class="faint" style="font-size:12.5px">Every change is recorded with your ID and the reason. Clearing a flag never moves money: a funded task whose payee lost it comes here before any transfer.</span></section>' +
     '</div>' + footer() + '</div>' + overlays();
 }
+/* Taking a task back to nobody (ruling 132, TASK-UNASSIGN.md): unassignTask, from an offer or accepted work. */
+const ASG_AGENTS = ['Coding Agent', 'Planner', 'Design Agent'];
+const ASG_WHO = 'Only Elena, or whoever asked for it, can change who does it';
+const ASG_HELD = 'Accepted work can\'t be offered to someone else until it\'s taken back.';
+const UNASSIGN_NO = {
+  payment_locked: 'Payment is under way for this task\'s assignee, so it can\'t be taken back. Cancel the task, or ask its assignee to give it back.',
+  invalid_transition: 'This task has moved on (submitted or finished), so it can\'t be taken back. Request changes or cancel instead.',
+  not_allowed: 'Only this task\'s requester, or an owner or admin of this workroom, can take it back, and never from yourself.', person_only: 'Only a person can take back work that\'s been accepted.'
+};
+/* A refusal, as the web words it: nothing changed, then why. */
+const unassignNo = (no) => 'That didn\'t save, and nothing changed. ' + UNASSIGN_NO[no];
+const taskAccepted = (t) => t.stage === 'building' || !!t.blocked;
+const taskOffered = (t) => !t.blocked && t.stage === 'planned' && ASG_AGENTS.indexOf(t.who) >= 0;
+/* The payee is locked from Checkout until the record is final (paid out or refunded); a locked task is offered to no one else. */
+function payLocked(tid) { const st = payStatus(tid); return !!st && st !== 'budgeted' && st !== 'paid_out' && st !== 'refunded'; }
+/* The viewer as the one acting: a person; Elena owns the room; Marco, a teammate, only for a task he asked for. */
+function asgViewer(t) { const id = S.as === 'marco' ? 'marco' : 'elena'; return { kind: 'person', name: me().name, admin: !member(), requester: tstRequester(t) === id }; }
+const asgManages = (t) => { const v = asgViewer(t); return v.admin || v.requester; };
+/* Who may take it back, and from what: the requester (an agent only from an offer) or a human owner or admin, never the
+   assignee, who declines or releases instead. Then a locked payee (the API's payment guard runs before core), then the status. Null when it may go through. */
+function unassignRefusal(t, by) {
+  if (!(by.requester || (by.admin && by.kind === 'person')) || by.name === t.who) return 'not_allowed';
+  if (by.kind === 'agent' && taskAccepted(t)) return 'person_only';
+  if (payLocked(t.id)) return 'payment_locked';
+  if (!taskOffered(t) && !taskAccepted(t)) return 'invalid_transition';
+  return null;
+}
+/* A blocked run's text: with the payee locked it can't be taken back, so it says so instead of offering that. */
+function blockedWhyText(t) { return payLocked(t.id) ? t.blockedWhy.replace(/,? or you take it back and offer it again\./, '.') + ' ' + UNASSIGN_NO.payment_locked : t.blockedWhy; }
 /* An unfunded paid task can be offered to an agent, but no one accepts it until it's funded (payment_not_funded). */
 function payHold(tid, who, as) {
   const t = T(tid); const st = payStatus(tid);
@@ -6716,12 +6748,23 @@ document.addEventListener('click', (e) => {
     case 'rev-pick': { S.reviewer = S.reviewer || {}; const prev = S.reviewer[S.taskId] || 'You'; S.reviewer[S.taskId] = el.dataset.who; S.reviewOpen = false; if (prev !== el.dataset.who) toast(el.dataset.who === 'You' ? 'You review this one.' : el.dataset.who + ' reviews this one. They\'re told.'); break; }
     case 'assign': {
       const t = T(S.taskId); const who = el.dataset.who; S.assignOpen = false;
-      if (who === 'Coding Agent' && !member() && S.spec.adv.length) { S.asgStep = who; S.assignOpen = true; break; }
+      if (who === 'Nobody yet') {
+        // Unassigned (ruling 132): nothing to take back from a task nobody holds; otherwise refused as the server would.
+        if (!taskOffered(t) && !taskAccepted(t) && t.stage === 'planned') break;
+        const no = unassignRefusal(t, asgViewer(t)); if (no) { toast(unassignNo(no)); break; }
+        const was = t.who; const told = taskAccepted(t) && ASG_AGENTS.indexOf(was) >= 0;
+        delete t.blocked; if (t.id === 19) S.trouble.paused = false; S.spec.of[t.id] = null;
+        t.who = 'Nobody yet'; t.av = '?'; t.stage = 'planned'; t.when = 'unassigned just now'; toast(told ? 'Unassigned. ' + was + ' is told to stop.' : 'Unassigned.'); break;
+      }
+      if (!asgManages(t)) { toast(ASG_WHO + '.'); break; }
+      if (t.stage === 'review' || t.stage === 'done') { toast('Can\'t change once the work is submitted.'); break; }
+      // Accepted work: the current agent's row only shows how it runs (fixed), and no one else is offered it.
+      if (who === 'Coding Agent' && !member() && S.spec.adv.length && (!taskAccepted(t) || t.who === who)) { S.asgStep = who; S.assignOpen = true; break; }
       if (who === t.who) break;
+      if (taskAccepted(t)) { toast(ASG_HELD); break; }
       if (who === 'Coding Agent') S.spec.of[t.id] = null;
       if (who === 'Coding Agent') { t.who = 'Coding Agent'; t.av = '</>'; t.stage = 'building'; t.when = 'assigned just now'; toast('Assigned to Coding Agent. It starts when Sam allows the run.'); }
       else if (who === 'Planner') { t.who = 'Planner'; t.av = 'PM'; t.stage = 'planned'; t.when = 'with Planner to refine'; toast('Assigned to Planner to refine.'); }
-      else { const was = t.who; t.who = 'Nobody yet'; t.av = '?'; t.stage = 'planned'; t.when = 'unassigned just now'; toast(was === 'Coding Agent' ? 'Unassigned. Coding Agent stops working on it.' : 'Unassigned.'); }
       break;
     }
     case 'expand': { const tid = S.drawer; S.drawer = null; S.taskId = tid; go('task'); return; }
@@ -7013,7 +7056,7 @@ document.addEventListener('click', (e) => {
       if (k2 === 'release' && S.ship.phase === 'failed') S.ship.phase = null;
       break;
     }
-    case 'take-back': { const t = T(id); delete t.blocked; S.trouble.paused = false; t.stage = 'planned'; t.who = 'Nobody yet'; t.av = '?'; t.when = 'taken back from Coding Agent'; S.drawer = null; toast('Taken back. It\'s on the board as Planned.'); break; }
+    case 'take-back': { const t = T(id); const no = unassignRefusal(t, asgViewer(t)); if (no) { toast(unassignNo(no)); break; } delete t.blocked; S.spec.of[t.id] = null; S.trouble.paused = false; t.stage = 'planned'; t.who = 'Nobody yet'; t.av = '?'; t.when = 'taken back from Coding Agent'; S.drawer = null; toast('Taken back. It\'s on the board as Planned.'); break; }
     case 'fail-send': S.rv.failed = false; T(18).stage = 'building'; T(18).when = 'fixing a failed test'; toast('Sent back with the failed test attached.'); break;
     case 'release-retry': S.ship.phase = null; S.ship.refused = null; S.ship.confirm = canRelease(); break;
     case 'run-again': startRun(); break;

@@ -48,7 +48,7 @@ function NeedsGrant({ roomId, manages }: { roomId: string; manages: boolean }) {
 const SAME_BUILD = "Customers get exactly the build the preview shows, so you release what you tried.";
 export const ENV_ONLY = "This release carries only changes to the app's variables. The code customers have stays the same.";
 export const ENV_UNLISTED = "The app's variables changed since the live release. Ship can't list which, so the approval names them.";
-export const RELEASE_STATUS_HIDDEN = "Podster doesn't show you the release status of this workroom's finished tasks, so Ship offers no release here.";
+export const RELEASE_STATUS_HIDDEN = "Podster doesn't show you the release status of this finished task, so Ship offers no release here.";
 export const STATIC_ENV = "The app's variables changed, but a static site gets none, so there's nothing new to release.";
 
 /**

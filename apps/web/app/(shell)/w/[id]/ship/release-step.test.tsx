@@ -151,6 +151,8 @@ describe("decision 266: no release beside the preview's", () => {
 
   it("says a release status hidden from this viewer plainly, never asking them to reload", () => {
     show({ kind: "unchecked", hidden: true });
+    // Per task, as the API hides it (a viewer shown that task's merge alone), never claimed for the whole room.
+    expect(RELEASE_STATUS_HIDDEN).toBe("Podster doesn't show you the release status of this finished task, so Ship offers no release here.");
     expect(document.body).toHaveTextContent(RELEASE_STATUS_HIDDEN);
     expect(document.body).not.toHaveTextContent("Reload");
     expect(screen.queryByRole("button")).toBeNull();

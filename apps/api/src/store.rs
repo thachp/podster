@@ -1,6 +1,6 @@
 //! SQLite access for a workspace: schema, row mapping and writes shared by commands.
 use crate::error::ApiError;
-use podster_core::{handoff_of, Decision, EventKind, HandoffKind, Task, TaskStatus};
+use podster_core::{handoff_of, Decision, EventKind, HandoffKind, Task, TaskField, TaskStatus};
 use podster_policy::{ArtifactScope, ConversationScope, ReviewScope, Scopes, TaskScope};
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
@@ -2583,6 +2583,39 @@ pub fn record_event_with_id(
     Ok(event_id)
 }
 
+/// Which fields an update's event changed (step 133), by name only, in the caller's transaction.
+fn record_changed_fields(sql: &SqlStorage, event_id: &str, fields: &[TaskField]) -> R<()> {
+    let names: Vec<&str> = fields.iter().map(|f| f.name()).collect();
+    exec(
+        sql,
+        "INSERT INTO event_changed_fields (event_id, fields) VALUES (?, ?)",
+        vec![event_id.into(), names.join(",").into()],
+    )
+}
+
+/// Adds `changed_fields` to an update's entry, for a read that already decided the viewer may see it: the names of the
+/// fields it changed, possibly none. An event recorded before step 133, or that isn't an update, is left as it was.
+pub fn describe_changed_fields(sql: &SqlStorage, entry: &mut Value) -> R<()> {
+    let id = entry["id"].as_str().unwrap_or_default().to_string();
+    let Some(row) = rows(
+        sql,
+        "SELECT fields FROM event_changed_fields WHERE event_id = ?",
+        vec![id.into()],
+    )?
+    .into_iter()
+    .next() else {
+        return Ok(());
+    };
+    let fields: Vec<&str> = row["fields"]
+        .as_str()
+        .unwrap_or_default()
+        .split(',')
+        .filter(|f| !f.is_empty())
+        .collect();
+    entry["changed_fields"] = serde_json::json!(fields);
+    Ok(())
+}
+
 /// Human owners and admins, who handle tasks a departure left needing attention.
 pub fn room_admins(sql: &SqlStorage) -> R<Vec<String>> {
     let mut admins: Vec<String> = rows(
@@ -2661,6 +2694,9 @@ pub fn record_decision(
             current,
             now,
         )?;
+        if let Some(fields) = &draft.changed_fields {
+            record_changed_fields(sql, &event_id, fields)?;
+        }
         if let Some(reviewer) = review_request {
             mark_notice(sql, &event_id, &reviewer, NOTICE_REVIEW_REQUEST)?;
         }

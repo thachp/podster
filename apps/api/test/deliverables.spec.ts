@@ -310,6 +310,49 @@ describe("an update's deliverable", () => {
   });
 });
 
+describe("which fields an update changed", () => {
+  // `task.updated`, and the re-offer of a material change, name the fields the update changed (step 133): names only, never
+  // values, so a reader can tell a title-only edit from one that rewrote the brief.
+  const history = async (r: Room, task: string) => (await read(r, task)).history as any[];
+  const activity = async (r: Room, id: string) => ((await api(r.owner, "GET", path(r, "/activity"))).body.events as any[]).find((e) => e.id === id);
+  it("names the changed fields on the event, in getTask's history and listActivity, and no values", async () => {
+    const r = await room();
+    const t = await made_(r, { assignee: agents.member.id, deliverable_types: ["pull_request"] });
+    const accepted = await api(agents.member, "POST", path(r, `/tasks/${t.id}/accept`), { version: t.version });
+    expect(accepted.body.status, accepted.text).toBe("accepted");
+    // A title alone, with the instructions sent unchanged: only the title is named, and the task stays accepted.
+    const titled = await update(r, t.id, { version: accepted.body.version, title: "Plan the order search, phase one", instructions: "Write it up." });
+    expect(titled.body.status, titled.text).toBe("accepted");
+    let last = (await history(r, t.id)).at(-1);
+    expect([last.type, last.changed_fields]).toEqual(["task.updated", ["title"]]);
+    expect((await activity(r, last.id)).changed_fields).toEqual(["title"]);
+    // New criteria and a new deliverable re-offer it, naming both in a fixed order, and not the title sent unchanged.
+    const material = await update(r, t.id, {
+      version: titled.body.version, title: "Plan the order search, phase one", acceptance_criteria: "Covers the slow queries.",
+      deliverable_types: ["document"], deliverable_text: "A short design note.",
+    });
+    expect(material.body.status, material.text).toBe("offered");
+    last = (await history(r, t.id)).at(-1);
+    expect([last.type, last.changed_fields]).toEqual(["task.offered", ["acceptance_criteria", "deliverable"]]);
+    // An update that changed nothing names nothing.
+    const same = await update(r, t.id, { version: material.body.version, title: "Plan the order search, phase one" });
+    expect(same.status, same.text).toBe(200);
+    last = (await history(r, t.id)).at(-1);
+    expect([last.type, last.changed_fields]).toEqual(["task.updated", []]);
+    // Only names are stored and read: none of the values sent appears in the rows or the entries.
+    const stored = await all(r.id, "SELECT fields FROM event_changed_fields ORDER BY fields");
+    expect(stored.map((row) => row.fields)).toEqual(["", "acceptance_criteria,deliverable", "title"]);
+    const shown = JSON.stringify([await history(r, t.id), (await api(r.owner, "GET", path(r, "/activity"))).body.events]);
+    for (const value of ["phase one", "slow queries", "design note"]) expect(shown).not.toContain(value);
+    // Other events name no fields, and an update recorded before step 133, with no row, says nothing about its fields.
+    const created = (await history(r, t.id))[0];
+    expect("changed_fields" in created).toBe(false);
+    await all(r.id, "DELETE FROM event_changed_fields WHERE event_id = ?", last.id);
+    expect("changed_fields" in (await history(r, t.id)).at(-1)).toBe(false);
+    expect("changed_fields" in (await activity(r, last.id))).toBe(false);
+  });
+});
+
 describe("a corrupt deliverable row", () => {
   it("fails closed in every read and command, never reading as Not specified", async () => {
     const r = await room();

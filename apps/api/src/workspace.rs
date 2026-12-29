@@ -3076,6 +3076,7 @@ mod queries {
                 "reason": reason, "prior_status": row["prior_status"], "new_status": row["new_status"], "created_at": row["created_at"],
             });
             specialists::describe_event(sql, kind, &mut event)?;
+            store::describe_changed_fields(sql, &mut event)?;
             events.push(event);
         }
         let next = more.then_some(last).flatten();
@@ -3278,8 +3279,13 @@ mod queries {
             })
             .map(|r| {
                 let mut entry = marked(r, "actor_id", "actor_org");
-                specialists::describe_event(sql, r["type"].as_str().unwrap_or_default(), &mut entry)
-                    .map(|()| entry)
+                specialists::describe_event(
+                    sql,
+                    r["type"].as_str().unwrap_or_default(),
+                    &mut entry,
+                )?;
+                store::describe_changed_fields(sql, &mut entry)?;
+                Ok(entry)
             })
             .collect::<R<_>>()?;
         let files = super::submission_files::for_task(sql, who, &task, oversight)?;

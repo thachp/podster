@@ -345,6 +345,91 @@ fn material_edits_need_acceptance_again() {
 }
 
 #[test]
+fn an_update_names_only_the_fields_it_changed() {
+    let changed = |status: TaskStatus, patch: TaskPatch| {
+        let decision = decide(
+            &task(status),
+            "req",
+            Command::Update { version: 5, patch },
+            &Observed::default(),
+        )
+        .unwrap();
+        assert_eq!(decision.events.len(), 1);
+        let names: Vec<&str> = decision.events[0]
+            .changed_fields
+            .as_ref()
+            .expect("an update's event names its fields")
+            .iter()
+            .map(|f| f.name())
+            .collect();
+        (decision.events[0].kind, names)
+    };
+    // A title-only edit names the title alone.
+    assert_eq!(
+        changed(
+            Offered,
+            TaskPatch {
+                title: Some("new".into()),
+                ..Default::default()
+            }
+        ),
+        (EventKind::TaskUpdated, vec!["title"])
+    );
+    // A field sent with the value it already had isn't named; one that changed is.
+    assert_eq!(
+        changed(
+            Open,
+            TaskPatch {
+                title: Some("title".into()),
+                instructions: Some("instructions".into()),
+                acceptance_criteria: Some("criteria".into()),
+                due_at: Some(10),
+            }
+        ),
+        (
+            EventKind::TaskUpdated,
+            vec!["acceptance_criteria", "due_at"]
+        )
+    );
+    // An update that changed nothing still records its event, naming nothing.
+    assert_eq!(
+        changed(
+            Offered,
+            TaskPatch {
+                title: Some("title".into()),
+                ..Default::default()
+            }
+        ),
+        (EventKind::TaskUpdated, vec![])
+    );
+    // The re-offer of a material change names its fields too, in a fixed order whatever was sent.
+    assert_eq!(
+        changed(
+            Accepted,
+            TaskPatch {
+                title: Some("new".into()),
+                instructions: Some("changed".into()),
+                acceptance_criteria: Some("new".into()),
+                ..Default::default()
+            }
+        ),
+        (
+            EventKind::TaskOffered,
+            vec!["title", "instructions", "acceptance_criteria"]
+        )
+    );
+    // Other events name no fields.
+    let accept = decide(
+        &task(Offered),
+        "asg",
+        Command::Accept { version: 5 },
+        &Observed::default(),
+    )
+    .unwrap();
+    assert_eq!(accept.events[0].changed_fields, None);
+}
+
+#[test]
 fn submit_needs_content_and_respects_limits() {
     let accepted = task(Accepted);
     let submit = |artifacts: Vec<Artifact>, note: Option<&str>| Command::Submit {

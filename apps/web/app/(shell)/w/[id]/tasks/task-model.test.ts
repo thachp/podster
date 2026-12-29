@@ -108,6 +108,20 @@ describe("briefAuthor", () => {
     const history = [event("task.created", "agt_lead", "org_a"), event("task.updated", "per_admin", "org_b", true)];
     expect(briefAuthor({ task: task(), history })).toEqual({ id: "per_admin", org: "org_b", external: true });
   });
+  it("counts only an edit that changed the instructions or criteria, when the edit names its fields", () => {
+    const edit = (id: string, changed_fields?: string[], type = "task.updated") => ({ ...event(type, id, "org_b"), prior_status: type === "task.offered" ? "accepted" : null, changed_fields }) as HistoryEvent;
+    const created = event("task.created", "agt_lead", "org_a");
+    const author = (...history: HistoryEvent[]) => briefAuthor({ task: task(), history })?.id;
+    expect(author(created, edit("per_title", ["title"]))).toBe("agt_lead");
+    expect(author(created, edit("per_due", ["due_at", "deliverable"]), edit("per_none", []))).toBe("agt_lead");
+    expect(author(created, edit("per_body", ["instructions"]), edit("per_title", ["title"]))).toBe("per_body");
+    expect(author(created, edit("per_criteria", ["title", "acceptance_criteria"]))).toBe("per_criteria");
+    // A re-offering edit that changed only the deliverable doesn't rewrite the brief; one that changed the criteria does.
+    expect(author(created, edit("per_dlv", ["deliverable"], "task.offered"))).toBe("agt_lead");
+    expect(author(created, edit("per_reoffer", ["acceptance_criteria"], "task.offered"))).toBe("per_reoffer");
+    // An edit recorded before edits named their fields counts, as it always did.
+    expect(author(created, edit("per_old"), edit("per_title", ["title"]))).toBe("per_old");
+  });
   it("falls back to the requester, claiming nothing about their organization", () => {
     expect(briefAuthor({ task: task(), history: [] })).toEqual({ id: "per_r", org: undefined, external: false });
   });

@@ -3008,12 +3008,15 @@ describe("a person leaving the room's organization", () => {
   }, 30000);
 
   it("asks a room again only if it failed, backs off, and finds a room the index was late about", async () => {
-    const { id } = await room();
-    const [late, applied] = [person(), (await room()).id];
-    const who = late;
+    // Two bare rooms: nobody but the owner and this person is needed in either.
+    const bare = async () => (await api(OWNER, "POST", "/v1/workspaces", { name: "Departure" })).body.id as string;
+    const [id, applied] = [await bare(), await bare()];
+    const who = person();
     await addAdmin(applied, who);
     await addAdmin(id, who);
-    await vi.waitFor(async () => expect((await (env as any).DB.prepare("SELECT count(*) AS n FROM membership_index WHERE principal_id = ?").bind(who).first()).n).toBe(2), { timeout: 5000 });
+    // Each room's own pass writes its listing now, rather than a wait for the runtime's firing to.
+    for (const room of [applied, id]) await alarmQuiet(stub(room));
+    expect((await (env as any).DB.prepare("SELECT count(*) AS n FROM membership_index WHERE principal_id = ?").bind(who).first()).n).toBe(2);
     await (env as any).DB.prepare("DELETE FROM membership_index WHERE principal_id = ? AND workspace_id = ?").bind(who, id).run();
     await listRoom("ws_fail_departure", who);
     const leaving = { person: who, org: "org_a", left_at: Date.now() };

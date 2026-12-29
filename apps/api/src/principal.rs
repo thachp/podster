@@ -101,6 +101,10 @@ CREATE TABLE IF NOT EXISTS org_room_seeded (id INTEGER PRIMARY KEY CHECK (id = 1
 ";
 const MAX_ROOMS_PER_ORG: i64 = 20;
 const AGENT_ROOMS_LISTED: i32 = 200;
+/// Whether a listed room `m` is owned by the listed agent's own organization, as a select column. The owner's row in the
+/// listing always carries the room's `owner_org_id`, which never changes and is what oversight compares the agent's
+/// organization with, so the two can't disagree. It's a yes or no only: another organization stays unnamed (UI-07).
+pub(crate) const OWN_ORG: &str = "EXISTS (SELECT 1 FROM membership_index o WHERE o.workspace_id = m.workspace_id AND o.role = 'owner' AND o.org_id = m.org_id) AS own_org";
 const REMOVAL_NOTICE: &str = "member.revoked";
 /// A room's deletion (decision 276) ends every place in it, so it's a removal notice too: the one event left from that room.
 const DELETION_NOTICE: &str = "workspace.deleted";
@@ -3415,7 +3419,7 @@ impl Principal {
             // Rooms this agent is in or has left, from the listing read model. This shows them and decides nothing.
             (Method::Get, Some("rooms")) => {
                 let found = self.env.d1("DB")?
-                    .prepare("SELECT workspace_id, workspace_name, role, removed, workspace_status FROM membership_index WHERE principal_id = ? AND org_id = ? ORDER BY removed, workspace_name LIMIT ?")
+                    .prepare(format!("SELECT m.workspace_id, m.workspace_name, m.role, m.removed, m.workspace_status, {OWN_ORG} FROM membership_index m WHERE m.principal_id = ? AND m.org_id = ? ORDER BY m.removed, m.workspace_name LIMIT ?"))
                     .bind(&[agent_id.as_str().into(), org.into(), (AGENT_ROOMS_LISTED + 1).into()])?
                     .all()
                     .await?
@@ -3427,6 +3431,7 @@ impl Principal {
                     json!({
                         "workspace_id": row["workspace_id"], "workspace_name": row["workspace_name"], "role": row["role"],
                         "status": if left { Value::Null } else { row["workspace_status"].clone() }, "left": left,
+                        "own_org": row["own_org"].as_i64() == Some(1),
                     })
                 }).collect();
                 Ok(json!({ "rooms": rooms, "truncated": truncated }))

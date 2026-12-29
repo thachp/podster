@@ -311,7 +311,8 @@ async fn workspace_card(env: &Env, caller: &Caller, row: &Value) -> Option<Value
 }
 
 /// Rooms the agents of the organizations this person administers are in. It only shows them, and each read of a task
-/// asks the room, which decides from its own state.
+/// asks the room, which decides from its own state. `own_org` says the agent's own organization owns the room, which
+/// oversight isn't for; it's a yes or no, never the room's organization.
 async fn list_oversight_rooms(
     env: &Env,
     caller: &Caller,
@@ -321,7 +322,7 @@ async fn list_oversight_rooms(
     let mut truncated = caller.admin_orgs.len() > OVERSIGHT_ORGS;
     for org in caller.admin_orgs.iter().take(OVERSIGHT_ORGS) {
         let found = db
-            .prepare("SELECT workspace_id, workspace_name, workspace_status, principal_id, org_id FROM membership_index WHERE org_id = ? AND removed = 0 AND principal_id LIKE 'agt\\_%' ESCAPE '\\' ORDER BY workspace_name LIMIT ?")
+            .prepare(format!("SELECT m.workspace_id, m.workspace_name, m.workspace_status, m.principal_id, m.org_id, {} FROM membership_index m WHERE m.org_id = ? AND m.removed = 0 AND m.principal_id LIKE 'agt\\_%' ESCAPE '\\' ORDER BY m.workspace_name LIMIT ?", principal::OWN_ORG))
             .bind(&[org.as_str().into(), (OVERSIGHT_ROOMS + 1).into()])?
             .all()
             .await?
@@ -329,7 +330,7 @@ async fn list_oversight_rooms(
         truncated |= found.len() > OVERSIGHT_ROOMS as usize;
         rooms.extend(found.into_iter().take(OVERSIGHT_ROOMS as usize).map(|row| json!({
             "workspace_id": row["workspace_id"], "workspace_name": row["workspace_name"], "status": row["workspace_status"],
-            "agent_id": row["principal_id"], "org_id": row["org_id"],
+            "agent_id": row["principal_id"], "org_id": row["org_id"], "own_org": row["own_org"].as_i64() == Some(1),
         })));
     }
     Ok(Response::from_json(

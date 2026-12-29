@@ -193,10 +193,12 @@ export type AgentRoom = {
   /** Null for a room it has left, which says nothing about that room since. */
   status: "active" | "archived" | null;
   left: boolean;
+  /** Whether the agent's own organization owns the room. Oversight isn't for those, so they get no oversight link. */
+  own_org: boolean;
 };
 
-/** A row of `GET /v1/oversight/rooms`. One per agent, and it can include a room whose task reads refuse. */
-export type OversightRoom = { workspace_id: string; workspace_name: string; status: string | null; agent_id: string; org_id: string };
+/** A row of `GET /v1/oversight/rooms`. One per agent; `own_org` marks a room of the agent's own organization, whose task reads refuse. */
+export type OversightRoom = { workspace_id: string; workspace_name: string; status: string | null; agent_id: string; org_id: string; own_org: boolean };
 
 export const oversightPath = (workspace: string, agent: string) => `/oversight/${encodeURIComponent(workspace)}/${encodeURIComponent(agent)}`;
 

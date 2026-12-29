@@ -15,9 +15,9 @@ const EVENT = { seq: 3, event_id: "e3", workspace_id: "ws_other", type: "task.of
 // Newest first, as the sheet asks for it.
 const INBOX = { events: [EVENT, { ...EVENT, seq: 2, event_id: "e2" }], acked_seq: 2, unread: 1, dropped: 0, next_before: null };
 const ROOMS = [
-  { workspace_id: "ws_mine", workspace_name: "Platform", role: "member", status: "active", left: false },
-  { workspace_id: "ws_other", workspace_name: "Their room", role: "guest", status: "active", left: false },
-  { workspace_id: "ws_old", workspace_name: "Old name", role: "guest", status: null, left: true },
+  { workspace_id: "ws_mine", workspace_name: "Platform", role: "member", status: "active", left: false, own_org: true },
+  { workspace_id: "ws_other", workspace_name: "Their room", role: "guest", status: "active", left: false, own_org: false },
+  { workspace_id: "ws_old", workspace_name: "Old name", role: "guest", status: null, left: true, own_org: false },
 ];
 
 const calls: { url: string; method: string }[] = [];
@@ -557,7 +557,18 @@ describe("the agent's workrooms", () => {
     await opened();
     expect(screen.getByRole("link", { name: "Open workroom: Platform" })).toHaveAttribute("href", "/w/ws_mine/overview");
     expect(screen.getByRole("link", { name: "View its tasks, read-only: Their room" })).toHaveAttribute("href", "/oversight/ws_other/agt_1");
-    expect(screen.getByText(/that you're not in shows as not found/)).toBeInTheDocument();
+    expect(screen.queryByText(/shows as not found/)).toBeNull();
+  });
+
+  it("a room of the agent's own organization that the viewer isn't in has no oversight link, and keeps Withdraw", async () => {
+    special = (url) => (url.endsWith("/rooms") ? Response.json({ rooms: [...ROOMS, { workspace_id: "ws_own", workspace_name: "Own room", role: "member", status: "active", left: false, own_org: true }], truncated: false }) : undefined);
+    render(<Screen />);
+    await opened();
+    expect(screen.getByText("Own room")).toBeInTheDocument();
+    expect(screen.queryByRole("link", { name: /Own room/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Withdraw from Own room" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "View its tasks, read-only: Their room" })).toBeInTheDocument();
+    expect(screen.queryByText(/shows as not found/)).toBeNull();
   });
 
   it("a room it left shows honestly: its old name, no Withdraw, no link, and nothing about the room since", async () => {

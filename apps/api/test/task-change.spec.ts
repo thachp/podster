@@ -1381,18 +1381,19 @@ describe("a no-code task (the owner's ruling of 2026-12-03, issue 870)", () => {
     expect(byAgent.body.no_code).toBe(true);
   });
 
-  it("leaves rooms without a repository as they were: the mark is refused there, and an unmarked task submits a note as before", async () => {
-    for (const options of [{ link: false }, { switchedOn: false }]) {
-      const id = await room(options);
-      const refused = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Design", instructions: "Notes", no_code: true });
-      expect([refused.status, refused.code], refused.text).toEqual([400, "invalid_argument"]);
-      expect(refused.body.error.details).toEqual({ field: "no_code", rule: "needs_linked_repository" });
-      const t = await accepted(id);
-      expect(await noCodeRow(id, t.task)).toEqual({ no_code: 0, has_linked_repository: 0 });
-      const sent = await submit(AGENT, id, t.task, { version: t.version });
-      expect(sent.status, sent.text).toBe(200);
-      expect(sent.body.no_code).toBe(false);
-    }
+  it.each([
+    ["no repository linked", { link: false }],
+    ["managed repositories switched off", { switchedOn: false }],
+  ])("leaves rooms without a repository as they were: the mark is refused there, and an unmarked task submits a note as before (%s)", async (_name, options) => {
+    const id = await room(options);
+    const refused = await api(OWNER, "POST", `/v1/workspaces/${id}/tasks`, { title: "Design", instructions: "Notes", no_code: true });
+    expect([refused.status, refused.code], refused.text).toEqual([400, "invalid_argument"]);
+    expect(refused.body.error.details).toEqual({ field: "no_code", rule: "needs_linked_repository" });
+    const t = await accepted(id);
+    expect(await noCodeRow(id, t.task)).toEqual({ no_code: 0, has_linked_repository: 0 });
+    const sent = await submit(AGENT, id, t.task, { version: t.version });
+    expect(sent.status, sent.text).toBe(200);
+    expect(sent.body.no_code).toBe(false);
   });
 
   it("gets its assignee no repository token", async () => {

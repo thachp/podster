@@ -395,84 +395,86 @@ describe("the room's recheck of a release", () => {
     }
   });
 
-  it("rechecks a release the job owns, and leaves every other alone", async () => {
-    for (const state of ["queued", "uploading", "uncertain"]) {
-      const h = await healthy({ state });
-      expect((await switchedOn(() => recheck(h.room))).body, state).toEqual({ release_id: REL, state, rechecked: true, reason: null });
-      await inRoom(h.room, (s) => void s.exec("UPDATE release_config SET enabled = 0"));
-      expect((await switchedOn(() => recheck(h.room))).body, state).toEqual({ release_id: REL, state: "failed", rechecked: true, reason: "release_off" });
-    }
-    // Not yet approved, already committed live, or ended: nothing is rechecked and nothing changes, though release is
-    // off in the room. Ending one that is live also sets its hosts back, which isn't this command's.
-    for (const state of ["awaiting_approval", "live", "served", "replaced", "unpublished", "failed"]) {
-      const h = await healthy();
-      await inRoom(h.room, (s) => {
-        s.exec("UPDATE release SET state = ?, approved_by = ?, approved_at = ?, script_name = ?, script_release_id = ? WHERE id = ?", state,
-          state === "awaiting_approval" ? null : OWNER.id, state === "awaiting_approval" ? null : 1, ["live", "served"].includes(state) ? `rrlabel.${REL}` : null, ["live", "served"].includes(state) ? REL : null, REL);
-        s.exec("UPDATE release_config SET enabled = 0");
-      });
-      expect((await switchedOn(() => recheck(h.room))).body, state).toEqual({ release_id: REL, state, rechecked: false, reason: null });
-      expect((await row(h.room)).state, state).toBe(state);
-      expect(await trail(h.room)).toEqual({ events: [], audit: [] });
-    }
+  it.each(["queued", "uploading", "uncertain"])("rechecks a release the job owns: %s", async (state) => {
+    const h = await healthy({ state });
+    expect((await switchedOn(() => recheck(h.room))).body, state).toEqual({ release_id: REL, state, rechecked: true, reason: null });
+    await inRoom(h.room, (s) => void s.exec("UPDATE release_config SET enabled = 0"));
+    expect((await switchedOn(() => recheck(h.room))).body, state).toEqual({ release_id: REL, state: "failed", rechecked: true, reason: "release_off" });
   });
 
-  it("decides nothing when what it read outside the room isn't about who the room names now", async () => {
-    // Between the questions asked of the others and the room's transaction, the room changes who they were about.
-    const changes: [string, (h: Healthy) => string[]][] = [
-      ["the approver", (h) => [`UPDATE release SET approved_by = '${h.admin.id}'`]],
-      // The requester alone: the new one holds the same grant from the same giver, so nothing else was asked about
-      // anyone different. What was learned of the first requester must not be taken as said of the second.
-      ["the requester, with the grant moved to the new one", (h) => [`UPDATE release SET requested_by = '${h.admin.id}'`, `UPDATE provider_grant SET principal_id = '${h.admin.id}'`]],
-      ["the grant's giver", (h) => [`UPDATE provider_grant SET delegated_by = '${h.admin.id}'`]],
-      // Its people move with it: a person whose place is held through another organization than the room's never
-      // releases (decision 239), which the room's rows would decide on their own.
-      ["the room's organization", () => ["UPDATE workspace SET owner_org_id = 'org_rr_other'", "UPDATE member SET org_id = 'org_rr_other' WHERE kind = 'person'"]],
-      // The delegation is held for a provider. What was read for one says nothing of another.
-      ["the provider the room's repository is with", () => ["UPDATE repo_link SET provider = 'another'", "UPDATE provider_grant SET provider = 'another'"]],
-    ];
-    for (const [what, statements] of changes) {
-      const h = await healthy();
-      await between(h.room, ...statements(h));
-      // Nothing was decided: the release is as it was, and nothing was recorded.
-      await undecided(h, what);
-    }
-    // Where the change leaves someone failing on the room's own rows, that is a fact that was read: the release
-    // fails, whoever the outside answers were about. Neither new requester holds a grant.
-    for (const [what, statements] of [
-      ["the requester, who holds no grant", (h: Healthy) => [`UPDATE release SET requested_by = '${h.admin.id}'`]],
-      ["the grant itself, gone", () => ["DELETE FROM provider_grant"]],
-    ] as [string, (h: Healthy) => string[]][]) {
-      const h = await healthy();
-      await between(h.room, ...statements(h));
-      expect((await switchedOn(() => recheck(h.room))).body, what).toMatchObject({ state: "failed", reason: "requester_lost_authority" });
-    }
-    // Someone the room's rows made not worth asking about when the questions were asked, and do by the transaction:
-    // nothing is known of them, so nothing is decided. They aren't failed for not having been asked.
-    const promoted: [string, (h: Healthy) => Promise<unknown>, (h: Healthy) => string[]][] = [
-      ["the approver made an admin in between", (h) => inRoom(h.room, (s) => void s.exec("UPDATE release SET approved_by = ?", h.requester.id)), (h) => [`UPDATE member SET role = 'admin' WHERE principal_id = '${h.requester.id}'`]],
-      ["the grant's giver made an admin in between", (h) => inRoom(h.room, (s) => void s.exec("UPDATE provider_grant SET delegated_by = ?", h.requester.id)), (h) => [`UPDATE member SET role = 'admin' WHERE principal_id = '${h.requester.id}'`]],
-      ["the requester added to the room in between", (h) => inRoom(h.room, (s) => { s.exec("UPDATE release SET requested_by = 'per_rr_late'"); s.exec("UPDATE provider_grant SET principal_id = 'per_rr_late'"); }),
-        (h) => [`INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES ('per_rr_late', 'person', '${h.org}', 'member', '${OWNER.id}', 1)`]],
-      // With no repository linked, the organization was asked nothing, since there was no provider to name.
-      ["a repository linked in between", (h) => inRoom(h.room, (s) => void s.exec("DELETE FROM repo_link")),
-        () => [`INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, verified_at, updated_at) VALUES ('rl_1', 'rr_1', 'github', ${REPO_ID}, 4242, 'podsterx/release', 'public', 'main', 'ready', '${OWNER.id}', 1, 1, 1)`]],
-    ];
-    // Asked about one place in the room, and by the transaction the rows give them another: the same person, in
-    // another organization, or in a place that began at another time. The answer was about the first place.
-    promoted.push(
-      // The room's people move with it, since a person held through another organization than the room's never releases
-      // (decision 239), which the room's own rows would decide.
-      ["the approver's place moved to another organization in between", async () => {}, () => ["UPDATE workspace SET owner_org_id = 'org_rr_moved', created_at = created_at", "UPDATE member SET org_id = 'org_rr_moved' WHERE kind = 'person'"]],
-      ["the requester's place begun again in between", async () => {}, (h) => [`UPDATE member SET added_at = added_at + 5 WHERE principal_id = '${h.requester.id}'`]],
-    );
-    for (const [what, before, statements] of promoted) {
-      const h = await healthy();
-      await before(h);
-      await between(h.room, ...statements(h));
-      await undecided(h, what);
-    }
-    // A fact of the room's own that changes at that same point is simply read as it now is, inside the transaction.
+  // Not yet approved, already committed live, or ended: nothing is rechecked and nothing changes, though release is
+  // off in the room. Ending one that is live also sets its hosts back, which isn't this command's.
+  it.each(["awaiting_approval", "live", "served", "replaced", "unpublished", "failed"])("leaves a release the job doesn't own alone: %s", async (state) => {
+    const h = await healthy();
+    await inRoom(h.room, (s) => {
+      s.exec("UPDATE release SET state = ?, approved_by = ?, approved_at = ?, script_name = ?, script_release_id = ? WHERE id = ?", state,
+        state === "awaiting_approval" ? null : OWNER.id, state === "awaiting_approval" ? null : 1, ["live", "served"].includes(state) ? `rrlabel.${REL}` : null, ["live", "served"].includes(state) ? REL : null, REL);
+      s.exec("UPDATE release_config SET enabled = 0");
+    });
+    expect((await switchedOn(() => recheck(h.room))).body, state).toEqual({ release_id: REL, state, rechecked: false, reason: null });
+    expect((await row(h.room)).state, state).toBe(state);
+    expect(await trail(h.room)).toEqual({ events: [], audit: [] });
+  });
+
+  // Between the questions asked of the others and the room's transaction, the room changes who they were about. Each
+  // change is its own test, in a fresh room.
+  const changes: [string, (h: Healthy) => string[]][] = [
+    ["the approver", (h) => [`UPDATE release SET approved_by = '${h.admin.id}'`]],
+    // The requester alone: the new one holds the same grant from the same giver, so nothing else was asked about
+    // anyone different. What was learned of the first requester must not be taken as said of the second.
+    ["the requester, with the grant moved to the new one", (h) => [`UPDATE release SET requested_by = '${h.admin.id}'`, `UPDATE provider_grant SET principal_id = '${h.admin.id}'`]],
+    ["the grant's giver", (h) => [`UPDATE provider_grant SET delegated_by = '${h.admin.id}'`]],
+    // Its people move with it: a person whose place is held through another organization than the room's never
+    // releases (decision 239), which the room's rows would decide on their own.
+    ["the room's organization", () => ["UPDATE workspace SET owner_org_id = 'org_rr_other'", "UPDATE member SET org_id = 'org_rr_other' WHERE kind = 'person'"]],
+    // The delegation is held for a provider. What was read for one says nothing of another.
+    ["the provider the room's repository is with", () => ["UPDATE repo_link SET provider = 'another'", "UPDATE provider_grant SET provider = 'another'"]],
+  ];
+  it.each(changes)("decides nothing when what it read outside the room isn't about who the room names now: %s", async (what, statements) => {
+    const h = await healthy();
+    await between(h.room, ...statements(h));
+    // Nothing was decided: the release is as it was, and nothing was recorded.
+    await undecided(h, what);
+  });
+
+  // Where the change leaves someone failing on the room's own rows, that is a fact that was read: the release
+  // fails, whoever the outside answers were about. Neither new requester holds a grant.
+  it.each([
+    ["the requester, who holds no grant", (h: Healthy) => [`UPDATE release SET requested_by = '${h.admin.id}'`]],
+    ["the grant itself, gone", () => ["DELETE FROM provider_grant"]],
+  ] as [string, (h: Healthy) => string[]][])("fails the release when a change between the reads leaves someone failing on the room's own rows: %s", async (what, statements) => {
+    const h = await healthy();
+    await between(h.room, ...statements(h));
+    expect((await switchedOn(() => recheck(h.room))).body, what).toMatchObject({ state: "failed", reason: "requester_lost_authority" });
+  });
+
+  // Someone the room's rows made not worth asking about when the questions were asked, and do by the transaction:
+  // nothing is known of them, so nothing is decided. They aren't failed for not having been asked.
+  const promoted: [string, (h: Healthy) => Promise<unknown>, (h: Healthy) => string[]][] = [
+    ["the approver made an admin in between", (h) => inRoom(h.room, (s) => void s.exec("UPDATE release SET approved_by = ?", h.requester.id)), (h) => [`UPDATE member SET role = 'admin' WHERE principal_id = '${h.requester.id}'`]],
+    ["the grant's giver made an admin in between", (h) => inRoom(h.room, (s) => void s.exec("UPDATE provider_grant SET delegated_by = ?", h.requester.id)), (h) => [`UPDATE member SET role = 'admin' WHERE principal_id = '${h.requester.id}'`]],
+    ["the requester added to the room in between", (h) => inRoom(h.room, (s) => { s.exec("UPDATE release SET requested_by = 'per_rr_late'"); s.exec("UPDATE provider_grant SET principal_id = 'per_rr_late'"); }),
+      (h) => [`INSERT INTO member (principal_id, kind, org_id, role, added_by, added_at) VALUES ('per_rr_late', 'person', '${h.org}', 'member', '${OWNER.id}', 1)`]],
+    // With no repository linked, the organization was asked nothing, since there was no provider to name.
+    ["a repository linked in between", (h) => inRoom(h.room, (s) => void s.exec("DELETE FROM repo_link")),
+      () => [`INSERT INTO repo_link (id, request_id, provider, provider_repo_id, provider_org_id, full_name, visibility, default_branch, status, created_by, created_at, verified_at, updated_at) VALUES ('rl_1', 'rr_1', 'github', ${REPO_ID}, 4242, 'podsterx/release', 'public', 'main', 'ready', '${OWNER.id}', 1, 1, 1)`]],
+  ];
+  // Asked about one place in the room, and by the transaction the rows give them another: the same person, in
+  // another organization, or in a place that began at another time. The answer was about the first place.
+  promoted.push(
+    // The room's people move with it, since a person held through another organization than the room's never releases
+    // (decision 239), which the room's own rows would decide.
+    ["the approver's place moved to another organization in between", async () => {}, () => ["UPDATE workspace SET owner_org_id = 'org_rr_moved', created_at = created_at", "UPDATE member SET org_id = 'org_rr_moved' WHERE kind = 'person'"]],
+    ["the requester's place begun again in between", async () => {}, (h) => [`UPDATE member SET added_at = added_at + 5 WHERE principal_id = '${h.requester.id}'`]],
+  );
+  it.each(promoted)("decides nothing about someone it wasn't asked about, or about another place than it asked of: %s", async (what, before, statements) => {
+    const h = await healthy();
+    await before(h);
+    await between(h.room, ...statements(h));
+    await undecided(h, what);
+  });
+
+  it("reads a fact of the room's own that changes between the reads as it now is, inside the transaction", async () => {
     const h = await healthy();
     await between(h.room, "UPDATE release_config SET enabled = 0");
     expect((await switchedOn(() => recheck(h.room))).body).toMatchObject({ state: "failed", reason: "release_off" });

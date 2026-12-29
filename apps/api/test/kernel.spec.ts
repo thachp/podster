@@ -3691,6 +3691,48 @@ describe("revoking a whole organization", () => {
     expect((await accept(later.body.token, agent)).status).toBe(200);
     expect(await memberIds(id)).toContain(agent.id);
   });
+
+  it("shows the revocations to those who manage access only, newest first, moving on a second revoke and staying after a return", async () => {
+    const { id, add } = await room();
+    const plain: Who = { id: person_(), kind: "person", org: "org_a" };
+    expect((await add(plain, "member")).status).toBe(200);
+    const read = async (who: Who) => (await api(who, "GET", `/v1/workspaces/${id}`)).body;
+    // Before any revoke, managers get an empty list and nobody else gets the key.
+    for (const who of [OWNER, ADMIN]) expect((await read(who)).org_revocations).toEqual([]);
+    for (const who of [LEAD, CAROL, plain]) expect(await read(who)).not.toHaveProperty("org_revocations");
+    expect((await api(OWNER, "DELETE", whole(id), {})).status).toBe(200);
+    const first = (await read(OWNER)).org_revocations;
+    expect(first).toHaveLength(1);
+    expect(Object.keys(first[0]).sort()).toEqual(["org_id", "revoked_at"]);
+    expect(first[0].org_id).toBe(BOB.org);
+    expect(Number.isInteger(first[0].revoked_at)).toBe(true);
+    expect((await read(ADMIN)).org_revocations).toEqual(first);
+    for (const who of [LEAD, CAROL, plain]) expect(await read(who)).not.toHaveProperty("org_revocations");
+    // A second revoke moves the time on the same row: set it back first, so the move doesn't depend on the clock.
+    await alarmQuiet(stub(id));
+    await runInDurableObject(stub(id), (_: any, state: any) => void state.storage.sql.exec("UPDATE org_revocation SET revoked_at = 1 WHERE org_id = ?", BOB.org));
+    expect((await read(OWNER)).org_revocations).toEqual([{ org_id: BOB.org, revoked_at: 1 }]);
+    expect((await api(OWNER, "DELETE", whole(id), {})).status).toBe(200);
+    const moved = (await read(OWNER)).org_revocations;
+    expect(moved).toHaveLength(1);
+    expect(moved[0].org_id).toBe(BOB.org);
+    expect(moved[0].revoked_at).toBeGreaterThan(1);
+    // Newest first: an organization revoked later comes before one revoked earlier.
+    await alarmQuiet(stub(id));
+    await runInDurableObject(stub(id), (_: any, state: any) => void state.storage.sql.exec("UPDATE org_revocation SET revoked_at = 2 WHERE org_id = ?", BOB.org));
+    expect((await api(OWNER, "DELETE", whole(id, CAROL.org), {})).status).toBe(200);
+    expect((await read(OWNER)).org_revocations.map((row: any) => row.org_id)).toEqual([CAROL.org, BOB.org]);
+    // A later invitation lets the organization back without ending its revocation: older invitations stay barred, so the
+    // read keeps the row as the room keeps it.
+    const returning = await newcomer();
+    expect((await admit(id, returning)).status).toBe(200);
+    expect(await memberIds(id)).toContain(returning.id);
+    expect((await read(OWNER)).org_revocations).toEqual(expect.arrayContaining([{ org_id: BOB.org, revoked_at: 2 }]));
+    // The read follows the room's record and nothing else: with the row gone, the read lists it no more.
+    await alarmQuiet(stub(id));
+    await runInDurableObject(stub(id), (_: any, state: any) => void state.storage.sql.exec("DELETE FROM org_revocation WHERE org_id = ?", BOB.org));
+    expect((await read(OWNER)).org_revocations.map((row: any) => row.org_id)).toEqual([CAROL.org]);
+  });
 });
 
 describe("managing a room and reading its details", () => {

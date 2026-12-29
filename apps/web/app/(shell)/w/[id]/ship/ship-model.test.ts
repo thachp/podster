@@ -116,6 +116,24 @@ describe("step 3, decision 266", () => {
     expect(plan({ tasks: [task("a", "a", 100), task("b", "b", 200, released({ commit_sha: sha("b"), state: "failed", served: false, result_url: null }))] })).toMatchObject({ kind: "update-preview", task: { id: "b" } });
   });
 
+  it("shows the newest merge's release already asked for or going live as it is, with the preview behind it, beside an older preview", () => {
+    const pendingB = (state: string) => [task("a", "a", 100), task("b", "b", 200, released({ release_id: REL("b"), commit_sha: sha("b"), state, served: false, result_url: null }))];
+    expect(plan({ tasks: pendingB("awaiting_approval") })).toMatchObject({ kind: "waiting", task: { id: "b" }, release: { release_id: REL("b") }, build: null, behind: { id: "b" } });
+    expect(plan({ tasks: pendingB("uploading") })).toMatchObject({ kind: "going-live", task: { id: "b" }, release: { release_id: REL("b") }, behind: { id: "b" } });
+    // Its release hidden from this viewer: no release offered, said as hidden, and the preview still behind.
+    const hiddenB = shipTaskOf({ id: "b", title: "Task b" }, { ok: true, data: { merge: status({ sha: sha("b"), at: 200 }).data.merge, release: null } }) as ShipTask;
+    expect(plan({ tasks: [task("a", "a", 100), hiddenB] })).toMatchObject({ kind: "unchecked", hidden: true, behind: { id: "b" } });
+    // A failed check still comes first.
+    expect(plan({ tasks: pendingB("awaiting_approval"), failedChecks: 1 })).toEqual({ kind: "unchecked" });
+    // No release pending for it: Update preview, as before.
+    expect(plan({ tasks: [task("a", "a", 100), task("b", "b", 200)] })).toMatchObject({ kind: "update-preview", task: { id: "b" } });
+  });
+
+  it("says a release status hidden from this viewer as hidden on a current preview too, with nothing behind", () => {
+    const hiddenA = shipTaskOf({ id: "a", title: "Task a" }, { ok: true, data: { merge: status({ sha: sha("a"), at: 100 }).data.merge, release: null } }) as ShipTask;
+    expect(plan({ tasks: [hiddenA] })).toEqual({ kind: "unchecked", hidden: true });
+  });
+
   it("says nothing new when customers already have the newest merged work, whatever the preview shows", () => {
     const liveB = task("b", "b", 200, released({ commit_sha: sha("b") }));
     // An older preview: updating it wouldn't give customers anything new.

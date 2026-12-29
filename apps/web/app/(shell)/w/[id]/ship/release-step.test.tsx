@@ -4,9 +4,9 @@ import axe from "axe-core";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
-import { ENV_ONLY, ENV_UNLISTED, GIVE_YOURSELF_GRANT, OTHERS_GIVE_GRANT, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
+import { ENV_ONLY, ENV_UNLISTED, GIVE_YOURSELF_GRANT, OTHERS_GIVE_GRANT, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, RELEASE_STATUS_HIDDEN, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
 import { historyRead } from "./release-history";
-import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
+import { releasePlan, shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 import type { Candidate } from "./candidate-model";
 import { ApprovedWork, CONFIRMING_MERGE } from "./ship-steps";
 
@@ -107,6 +107,55 @@ describe("decision 266: no release beside the preview's", () => {
     await userEvent.click(within(await open("Update preview")).getByRole("button", { name: "Update preview" }));
     await screen.findByText(/keeps serving its current build/);
     expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_b/preview", body: { commit_sha: SHA_B }, key: expect.any(String) }]);
+  });
+
+  it("beside an older preview, shows the newest merge's release already asked for or going live, and keeps Update preview for managers", async () => {
+    const merged = (id: string, sha: string, at: number, release: unknown = { exists: false }) =>
+      shipTaskOf({ id, title: `Task ${id}` }, { ok: true, data: { merge: { state: "succeeded", reason: null, observed_at: at, sha, requested_by: null }, release } }) as ShipTask;
+    const older = { ...serving, requested_at: 150, served_at: 160, finished_at: 160 };
+    const planOf = (release: unknown) =>
+      releasePlan({ read: { kind: "read", preview: { state: "active", serving: older, replacement: null, default_host: "p.podster.site", custom_host: null } }, tasks: [merged("tsk_a", SHA_A, 100), merged("tsk_b", SHA_B, 200, release)], failedChecks: 0, isPublic: true, archived: false });
+    const pending = (state: string) => ({ exists: true, release_id: `rel_${"0b".repeat(16)}`, commit_sha: SHA_B, state, observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null });
+    const BEHIND = "The preview doesn't include the newest approved work yet: Task tsk_b, merged as bbbbbbb.";
+    const cases: [unknown, string][] = [
+      [pending("awaiting_approval"), "A release of commit bbbbbbb waits for the owner or an admin to approve it."],
+      [pending("uploading"), "A release of commit bbbbbbb is going out to customers."],
+      [null, RELEASE_STATUS_HIDDEN],
+    ];
+    for (const [release, text] of cases) {
+      for (const managesPreview of [true, false]) {
+        const { unmount } = show(planOf(release), { managesPreview });
+        expect(document.body).toHaveTextContent(text);
+        expect(document.body).toHaveTextContent(BEHIND);
+        expect(document.body).not.toHaveTextContent("Reload to try again");
+        expect(screen.queryByRole("button", { name: /Release/ })).toBeNull();
+        // Update preview to the owner and admins only, as today.
+        expect(screen.queryAllByRole("button").map((b) => b.textContent)).toEqual(managesPreview ? ["Update preview"] : []);
+        unmount();
+      }
+    }
+    // The control beside a waiting release asks for the newest merged commit's preview, as step 3's own one does.
+    show(planOf(pending("awaiting_approval")));
+    await userEvent.click(within(await open("Update preview")).getByRole("button", { name: "Update preview" }));
+    await screen.findByText(/keeps serving its current build/);
+    expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_b/preview", body: { commit_sha: SHA_B }, key: expect.any(String) }]);
+  });
+
+  it("with no release pending for the newest merge, still offers Update preview in step 3's own place", () => {
+    const merged = (id: string, sha: string, at: number) => shipTaskOf({ id, title: `Task ${id}` }, { ok: true, data: { merge: { state: "succeeded", reason: null, observed_at: at, sha, requested_by: null }, release: { exists: false } } }) as ShipTask;
+    const older = { ...serving, requested_at: 150, served_at: 160, finished_at: 160 };
+    show(releasePlan({ read: { kind: "read", preview: { state: "active", serving: older, replacement: null, default_host: "p.podster.site", custom_host: null } }, tasks: [merged("tsk_a", SHA_A, 100), merged("tsk_b", SHA_B, 200)], failedChecks: 0, isPublic: true, archived: false }));
+    expect(document.body).toHaveTextContent("Update the preview first, so it includes the newest approved work: Task tsk_b, merged as bbbbbbb.");
+    expect(screen.getByRole("button", { name: "Update preview" })).toBeInTheDocument();
+  });
+
+  it("says a release status hidden from this viewer plainly, never asking them to reload", () => {
+    show({ kind: "unchecked", hidden: true });
+    // Per task, as the API hides it (a viewer shown that task's merge alone), never claimed for the whole room.
+    expect(RELEASE_STATUS_HIDDEN).toBe("Podster doesn't show you the release status of this finished task, so Ship offers no release here.");
+    expect(document.body).toHaveTextContent(RELEASE_STATUS_HIDDEN);
+    expect(document.body).not.toHaveTextContent("Reload");
+    expect(screen.queryByRole("button")).toBeNull();
   });
 
   it("offers Update preview only to the owner and admins, by the release configuration's answer", () => {

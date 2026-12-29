@@ -635,7 +635,7 @@ describe("rolling back to a rollback that switched (issue 892, the kept script's
    * with no upload of its own, so it recorded no bindings. The script the room keeps is still 2's. ORDERS is still
    * connected to the same production database.
    */
-  async function chained() {
+  async function chained(before: (r: Room, back: string) => Promise<unknown> = async () => undefined) {
     const r = await room();
     const mid = `rel_${crypto.randomUUID().replace(/-/g, "")}`;
     const back = `rel_${crypto.randomUUID().replace(/-/g, "")}`;
@@ -653,6 +653,7 @@ describe("rolling back to a rollback that switched (issue 892, the kept script's
       s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, NULL)", back);
       s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", r.now, KEPT_SERVICES);
     });
+    await before(r, back);
     const asked = await rollback(r, { target: back });
     expect(asked.status, asked.text).toBe(200);
     return { r, back, id: asked.body.id as string };
@@ -685,17 +686,51 @@ describe("rolling back to a rollback that switched (issue 892, the kept script's
     }
   });
 
-  it("is uploaded again with rollback_services_changed when release 2's database is disconnected before the switch", async () => {
-    const { r, id } = await chained();
-    expect(await shownSwitch(r, id)).toBe(true);
-    expect((await approveShown(r, id)).body.state).toBe("queued");
-    expect((await pass(r.room)).outcome).toBe("next");
-    expect((await releaseOf(r, id)).script_release_id).toBe(r.old);
-    await inRoom(r.room, (s) => void s.exec("UPDATE app_service SET state = 'disconnected' WHERE id = ?", ORDERS));
-    expect((await pass(r.room)).outcome).toBe("next");
-    expect(await releaseOf(r, id)).toMatchObject({ state: "uploading", script_name: `${r.label}.${id}`, script_release_id: id });
-    expect(await defaultHost(r)).toEqual({ script_name: r.live, version: 5 });
-    const [audited] = await all(r.room, "SELECT new_json FROM audit_event WHERE action = 'release.rollback_uploads'");
-    expect(JSON.parse(audited.new_json).reason).toBe("rollback_services_changed");
+  it("is uploaded again with rollback_services_changed when release 2's database is disconnected or repointed before the switch", async () => {
+    for (const [why, statement] of [
+      ["ORDERS disconnected", `UPDATE app_service SET state = 'disconnected' WHERE id = '${ORDERS}'`],
+      ["ORDERS given another database", `UPDATE app_service_resource SET resource_id = '${OTHER_DB}' WHERE service_id = '${ORDERS}'`],
+    ] as const) {
+      const { r, id } = await chained();
+      expect(await shownSwitch(r, id), why).toBe(true);
+      expect((await approveShown(r, id)).body.state, why).toBe("queued");
+      expect((await pass(r.room)).outcome, why).toBe("next");
+      expect((await releaseOf(r, id)).script_release_id, why).toBe(r.old);
+      await inRoom(r.room, (s) => void s.exec(statement));
+      expect((await pass(r.room)).outcome, why).toBe("next");
+      expect(await releaseOf(r, id), why).toMatchObject({ state: "uploading", script_name: `${r.label}.${id}`, script_release_id: id });
+      expect(await defaultHost(r), why).toEqual({ script_name: r.live, version: 5 });
+      const [audited] = await all(r.room, "SELECT new_json FROM audit_event WHERE action = 'release.rollback_uploads'");
+      expect(JSON.parse(audited.new_json).reason, why).toBe("rollback_services_changed");
+    }
+  });
+
+  it("shows the variables release 2 was given, by release 2's own hashes and version, while it would switch", async () => {
+    const valueHash = async (release: string, name: string, value: string) =>
+      [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`podster-app-env/1\0${release}\0${name}\0${value}\0`)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    const { r, id } = await chained(async (r, back) => {
+      // Release 2 (code) was given SHOP_TZ = Europe/Paris and SUPPORT; the room has SHOP_TZ = UTC now and no SUPPORT.
+      // Release 4, the switch, recorded no variables, under another version.
+      const given = [
+        { name: "SHOP_TZ", kind: "plain", hash: await valueHash(r.old, "SHOP_TZ", "Europe/Paris") },
+        { name: "SUPPORT", kind: "plain", hash: await valueHash(r.old, "SUPPORT", "help@x.example") },
+      ];
+      await inRoom(r.room, (s) => {
+        s.exec("INSERT INTO app_env (name, kind, plain_value, preview_mode, change_no, set_by, updated_at) VALUES ('SHOP_TZ', 'plain', 'UTC', 'same', 1, ?, 1)", r.owner.id);
+        s.exec("INSERT INTO app_env_state (singleton, version) VALUES (1, 3)");
+        s.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, 1, ?)", r.old, JSON.stringify(given));
+        s.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, 2, NULL)", back);
+        s.exec("INSERT OR REPLACE INTO release_script_kind (release_id, script_name, kind, recorded_at) VALUES (?, ?, 'code', 1)", r.old, r.kept);
+      });
+    });
+    const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
+    const release = listed.body.releases.find((x: { id: string }) => x.id === id);
+    expect(release, listed.text).toMatchObject({
+      services_switch: true,
+      env_static: false,
+      rollback_env_version: 1,
+      rollback_env: { names: ["SHOP_TZ", "SUPPORT"], changed_since: ["SHOP_TZ"], removed_since: ["SUPPORT"], added_since: [] },
+    });
+    expect(listed.text).not.toMatch(/UTC|Paris|help@/);
   });
 });

@@ -153,13 +153,14 @@ impl KeptRows {
             .is_empty(),
             None => false,
         };
-        let services_release = target_script
-            .as_deref()
-            .and_then(|script| match script_owner(script) {
-                ScriptOwner::Podster { release_id, .. } => Some(release_id.to_owned()),
-                ScriptOwner::Foreign => None,
-            })
-            .unwrap_or_else(|| target.to_owned());
+        // The release the target's script is named after, whose record says what that script is bound to. One that can't
+        // be named holds nothing (fail closed); core refuses such a script as not kept before it asks about services.
+        let services_hold = match target_script.as_deref().map(script_owner) {
+            Some(ScriptOwner::Podster { release_id: of, .. }) => {
+                super::app_services::kept_hold(sql, of)?
+            }
+            _ => false,
+        };
         Ok(KeptRows {
             kept,
             target_script,
@@ -169,7 +170,7 @@ impl KeptRows {
             // Issue 892, slice 2: every service database the kept script is bound to is still bound the same way, by the
             // record of the release that script is named after: the target's own, or, for a target that was itself a
             // rollback that switched back (and so uploaded and recorded nothing), the release whose script it switched to.
-            services_hold: super::app_services::kept_hold(sql, &services_release)?,
+            services_hold,
         })
     }
 

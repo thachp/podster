@@ -572,7 +572,15 @@ fn known_static(sql: &SqlStorage, release_id: &str, target: Option<&str>) -> R<O
 ///   now, each compared by that release's own hash (`changed_since`, `removed_since`, `added_since`). A rollback that
 ///   uploads again is given the room's values now, as `env_changes` says.
 pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
-    let target = super::release_rollback::target_of(sql, release_id)?;
+    // For a rollback, the release whose record describes what goes live: while it would switch, the kept script's own
+    // release (`release_rollback::switch_target`), which for a rollback to a rollback that itself switched back is the
+    // release it switched to, since that switch uploaded and recorded nothing; while it would upload again, the target.
+    let target = match super::release_rollback::target_of(sql, release_id)? {
+        Some(target) => {
+            Some(super::release_rollback::switch_target(sql, release_id)?.unwrap_or(target))
+        }
+        None => None,
+    };
     let env_static = known_static(sql, release_id, target.as_deref())?;
     let rows_now = stored(sql)?;
     let changes = match (env_static, live_release(sql)?) {

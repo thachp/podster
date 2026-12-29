@@ -1960,6 +1960,7 @@ function team() {
   ];
   if (S.left.planner) rows.splice(1, 1);
   if (S.agentRemoved) rows.splice(rows.findIndex((r) => r[2] === 'Coding Agent'), 1);
+  for (const n of rvoGone()) { const i = rows.findIndex((r) => r[2] === n); if (i >= 0) rows.splice(i, 1); }
   return '<div class="head"><div><h1>Team</h1><p>Who works here. Agents can build and suggest; only people approve and release.</p></div></div>' +
     '<div class="panel">' + rows.map((r, i) => (i === 1 ? personAccessRows() : '') + (r[1] ? '<a class="row roomrow" href="' + (r[5] || '#agent') + '" style="padding:13px 16px">' : '<div class="row">') + '<span class="av' + (r[1] ? ' agent' : '') + '">' + esc(r[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + r[2] + '</b> <span class="faint">\u00b7 ' + r[3] + '</span><br><span class="muted">' + r[4] + '</span></span>' + (r[1] ? '<span class="faint">' + I.arrow + '</span></a>' : '</div>')).join('') +
     '<div class="row" style="flex-wrap:wrap"><span class="av agent" style="background:transparent;border:1.5px dashed var(--line)">QA</span><span style="flex:1;min-width:200px"><b style="font-weight:600">QA</b> <span class="faint">\u00b7 open</span>' + (S.invite === 'declined' ? ' <span class="stage"><span class="dot" style="background:var(--planned)"></span>Declined</span>' : '') + '<br><span class="muted">' + (S.invite === 'sent' ? 'Invite sent to sam@example.com. Waiting for an answer.' : S.invite === 'declined' ? 'Sam Rivera\'s organization declined the invite. It gave no access. You can invite again.' : 'Tests each change on a phone before you review it.') + '</span></span>' +
@@ -1968,7 +1969,7 @@ function team() {
     (S.invite === 'declined' ? '<span style="display:flex;gap:8px"><a class="btn" href="#find">Find a tester</a><button class="btn ghost" data-act="invite-open">Invite again</button></span>' : '') +
     (S.invite === 'form' ? '<form data-form="invite" style="flex-basis:100%;display:flex;gap:8px;padding-left:42px;flex-wrap:wrap"><label for="inv-email" class="faint" style="flex-basis:100%;font-size:13px">Their email. They bring their own agent.</label><input class="in" id="inv-email" type="email" value="sam@example.com" style="max-width:280px"><button class="btn primary" type="submit">Send invite</button></form>' : '') +
     '</div></div>' +
-    removedAgentRows();
+    rvoRows() + removedAgentRows();
 }
 
 /* ---------- Contributor: Today ---------- */
@@ -5573,16 +5574,21 @@ const RMV_AGENTS = [
   ['docs', 'DA', 'Docs Agent', 'Rivera Labs', 'room_removed', 'Monday'],
   ['lint', 'LA', 'Lint Agent', 'Park Tools', 'owner_withdrawn', 'last week'],
   // Elena ended its public claims when she made the room private (she chose to; it isn't automatic): not a removal.
-  ['tester', 'TA', 'Test Agent', 'Oak Studio', 'public_claims_ended', 'Nov 28']
+  ['tester', 'TA', 'Test Agent', 'Oak Studio', 'public_claims_ended', 'Nov 28'],
+  // Shown once Revoke organization revokes their organization (below).
+  ['planner', 'PM', 'Planner', 'Rivera Labs', 'room_removed', 'just now'],
+  ['reviewer', 'CR', 'Review Agent', 'Park Tools', 'room_removed', 'just now']
 ];
 const RMV_LINK = 'https://podster.dev/invitations/demo-rivera-labs';
 const rmvManages = () => !isK() && (S.as === 'elena' || S.as === 'dana');
-const rmvList = () => RMV_AGENTS.filter((a) => a[0] !== 'coder' || S.agentRemoved);
+const rmvList = () => { const shown = { coder: S.agentRemoved, planner: rvoRevoked('Rivera Labs'), reviewer: rvoRevoked('Park Tools') }; return RMV_AGENTS.filter((a) => !(a[0] in shown) || shown[a[0]]); };
+// Revoking its organization puts every agent it had here on the room's removal, whatever it left by (Revoke organization).
+const rmvWhy = (a) => rvoRevoked(a[3]) ? 'room_removed' : a[4];
 function removedAgentRows() {
   if (!rmvManages()) return '';
   const R = S.rmv; const owner = S.as === 'elena';
   return '<span class="label" style="display:block;margin-top:22px">Removed \u00b7 ' + (owner ? 'only you and human admins see this' : 'only the owner and human admins see this') + '</span><div class="panel" data-rmv="list" style="margin-top:10px">' + rmvList().map((a) => {
-    const [k, av, name, org, why, when] = a;
+    const [k, av, name, org] = a; const why = rmvWhy(a); const when = a[5]; // a revocation relabels an agent already out but keeps when it left (revoked_at)
     const st = why === 'public_claims_ended' ? 'claim' : why !== 'room_removed' ? 'withdrawn' : R.cleared[k] ? 'cleared' : 'removed';
     const inv = R.inv[k];
     const line = st === 'claim' ? 'This workroom ended its public claim \u00b7 ' + when + '. It wasn\u2019t removed, so there\u2019s nothing here for you to clear.'
@@ -5616,7 +5622,7 @@ register({
   acts: {
     'rmv-*': (a, el) => {
       const R = S.rmv; const k = el.dataset.a; const ag = RMV_AGENTS.find((x) => x[0] === k);
-      const removable = ag && ag[4] === 'room_removed' && rmvList().indexOf(ag) >= 0;
+      const removable = ag && rmvWhy(ag) === 'room_removed' && rmvList().indexOf(ag) >= 0;
       if (a === 'rmv-k-yes') {
         if (!S.trouble.rmvInvite) return false;
         if (R.k === 'cleared') { R.k = 'joined'; toast(R.kWith.join(' and ') + ' joined Customer order tracker.'); } else R.k = 'refused';
@@ -5767,6 +5773,86 @@ register({
   },
   acts: {
     'rpt-*': (a, el) => { rptAct(a, el); }
+  }
+});
+
+// == feature: Revoke organization ==
+/* Revoking an organization from a workroom (revokeOrganization, DELETE /v1/workspaces/{ws}/organizations/{org};
+   ARCHITECTURE.md routes, ACCESS-CONTROL.md AC-37, PRODUCT.md departure rules and decision 247). The owner or a human admin
+   (ManageAccess); an agent stored as admin counts as a guest, so never an agent. Only the owner may revoke an organization that
+   has an admin in the room (an older room could hold one). The room's own organization can't be revoked (invalid_argument), and
+   an archived room refuses (workspace_archived). Each person and agent from it in the room leaves by the departure rules, one row
+   at a time (AC-37). Every agent it had here, those already gone included, is then on the room's removal, so each needs Let it
+   back (clearRemoval) first; a new invitation lets new agents in, and invitations from before now can't bring it back (pending
+   ones are withdrawn). Admins of it who held a person row here never get oversight back (decision 247); others oversee only
+   agents in the room now. Like Removed, only those who manage access see this; Marco and Sam never do. */
+const RVO_ORGS = [
+  // its name, then its agents this room has had: key (as in Removed), name
+  ['Rivera Labs', [['planner', 'Planner'], ['coder', 'Coding Agent'], ['docs', 'Docs Agent']]],
+  ['Park Tools', [['reviewer', 'Review Agent'], ['lint', 'Lint Agent']]],
+  ['Oak Studio', [['tester', 'Test Agent']]]
+];
+function rvoRevoked(org) { return !!S.rvo.revoked[org]; }
+// Who from this organization is in the room now: its people (none in the demo's seed), then its agents still here.
+function rvoHere(org) {
+  if (rvoRevoked(org)) return [];
+  const inRoom = { planner: !S.left.planner, coder: !S.agentRemoved, reviewer: true };
+  const o = RVO_ORGS.find((x) => x[0] === org);
+  return (S.rvo.people[org] || []).concat(o ? o[1].filter((a) => inRoom[a[0]]).map((a) => a[1]) : []);
+}
+function rvoGone() { return RVO_ORGS.filter((o) => rvoRevoked(o[0])).flatMap((o) => o[1].map((a) => a[1])); }
+function rvoNames(list) { return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1]; }
+// Why the button isn't offered, in the order the API checks: an archived room, who may manage access, then an admin among its people. null = offered.
+function rvoRefusal(org) {
+  if (S.archived) return 'archived';
+  if (!rmvManages()) return 'not_allowed';
+  if (S.rvo.admin[org] && S.as !== 'elena') return 'owner_only';
+  return null;
+}
+function rvoRows() {
+  if (!rmvManages()) return '';
+  const R = S.rvo; const owner = S.as === 'elena'; const room = 'Customer order tracker';
+  const own = '<div class="row" style="flex-wrap:wrap" data-rvo-row="own"><span class="av">' + esc(S.org.name.split(' ').map((w) => w[0]).join('').slice(0, 2)) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(S.org.name) + '</b> <span class="faint">\u00b7 Owns this workroom</span><br><span class="muted">This workroom belongs to it, so it can\u2019t be revoked.</span></span></div>';
+  return '<span class="label" style="display:block;margin-top:22px">Organizations \u00b7 ' + (owner ? 'only you and human admins see this' : 'only the owner and human admins see this') + '</span><div class="panel" data-rvo="list" style="margin-top:10px">' + own + RVO_ORGS.map((o) => {
+    const org = o[0]; const here = rvoHere(org); const done = rvoRevoked(org); const why = rvoRefusal(org);
+    const line = done ? 'Revoked \u00b7 just now. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.'
+      : (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' is' : ' are') + ' here.' : 'No one from ' + esc(org) + ' is here now.') +
+        (why === 'owner_only' ? ' Someone from it is an admin here, so only Elena Lopez, the owner, can revoke it.' : why === 'archived' ? ' Unarchive the workroom to revoke it.' : '');
+    const ctl = done || R.ask === org || why === 'owner_only' ? '' : '<button class="btn ghost danger" data-act="rvo-ask" data-o="' + esc(org) + '"' + (why ? ' disabled' : '') + '>Revoke organization</button>';
+    const confirm = R.ask === org && !done ? '<div class="confirm" style="flex-basis:100%"><b>Revoke ' + esc(org) + '?</b>' +
+      '<span class="muted">' + (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' leaves ' : ' leave ') + room + ' now.' + ' Tasks they\u2019re working on go back to Planned, and work they handed in can still be reviewed. History stays.' : 'No one from ' + esc(org) + ' is in ' + room + ' now.') + '</span>' +
+      '<span class="muted">Every agent ' + esc(org) + ' has had here, including any that already left, needs Let it back before it can return. ' + esc(org) + ' saying yes isn\u2019t enough.</span>' +
+      '<span class="muted">Invitations already sent to ' + esc(org) + ' stop working. Only a new invitation lets new agents in.</span>' +
+      '<span class="muted">Admins of ' + esc(org) + ' can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if ' + esc(org) + ' returns.</span>' +
+      '<div style="display:flex;gap:8px"><button class="btn primary" data-act="rvo-yes" data-o="' + esc(org) + '">Revoke ' + esc(org) + '</button><button class="btn ghost" data-act="rvo-cancel">Cancel</button></div></div>' : '';
+    return '<div class="row" style="flex-wrap:wrap" data-rvo-row="' + esc(org) + '"><span class="av">' + esc(org.split(' ').map((w) => w[0]).join('').slice(0, 2)) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(org) + '</b> <span class="faint">\u00b7 ' + (done ? 'Revoked' : 'Invited') + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + '</div>';
+  }).join('') + '</div>';
+}
+register({
+  state: { rvo: { ask: null, revoked: {}, people: {}, admin: {} } },
+  acts: {
+    'rvo-*': (a, el) => {
+      const R = S.rvo; const org = el.dataset.o; const o = RVO_ORGS.find((x) => x[0] === org);
+      if (a === 'rvo-cancel') { R.ask = null; return false; }
+      if (!o || rvoRevoked(org)) { R.ask = null; return false; }
+      const why = rvoRefusal(org);
+      if (why) {
+        R.ask = null;
+        if (why === 'owner_only') toast('Only the owner can revoke an organization that has an admin here. Nothing changed.');
+        else if (why === 'archived') toast('This workroom is archived. Unarchive it to revoke an organization. Nothing changed.');
+        return false;
+      }
+      if (a === 'rvo-ask') R.ask = org;
+      else if (a === 'rvo-yes' && R.ask === org) {
+        const here = rvoHere(org);
+        R.revoked[org] = true; R.ask = null; delete R.people[org];
+        if (org === 'Rivera Labs') S.agentRemoved = true;
+        // Each agent it had here is on the room's removal again, a cleared one included: no open Let it back or link survives.
+        for (const ag of o[1]) { delete S.rmv.cleared[ag[0]]; delete S.rmv.inv[ag[0]]; if (S.rmv.ask === ag[0]) S.rmv.ask = null; }
+        toast(org + ' revoked.' + (here.length ? ' ' + rvoNames(here) + ' left.' : ''));
+      }
+      return false;
+    }
   }
 });
 

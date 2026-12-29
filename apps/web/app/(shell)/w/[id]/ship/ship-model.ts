@@ -271,7 +271,13 @@ function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: n
   if (own === null || failedChecks > 0) return { kind: "unchecked" };
   // Anything not known to be in the preview keeps Update preview offered, never Release to customers.
   const behind = newest !== null && previewPlace(newest, serving, servedAt) !== "in-preview" ? newest : null;
-  if (behind) return { kind: "update-preview", task: behind };
+  if (behind) {
+    // A release of that newest merge already asked for or going live (the demo's order, and the no-preview path above) is
+    // shown as it is, never a second ask through Update preview; one whose release Ship couldn't read is unchecked.
+    const stand = standOf(behind);
+    if (stand?.kind === "waiting" || stand?.kind === "going-live" || stand?.kind === "unchecked") return stand;
+    return { kind: "update-preview", task: behind };
+  }
   if (serving.build_id === null) return { kind: "unchecked" };
   const stand = standOf(own);
   if (stand?.kind === "waiting") return { ...stand, build: serving.build_id };

@@ -6,7 +6,7 @@ import { routerCalls, setUrl } from "@/test/next-navigation";
 import { PREVIEW_DIFFERENCES, STORAGE_WARNING, type PreviewRelease } from "./preview-model";
 import { ENV_ONLY, ENV_UNLISTED, GIVE_YOURSELF_GRANT, OTHERS_GIVE_GRANT, PRIVATE_CANT_RELEASE, RELEASE_NEEDS_GRANT, ReleaseHistory, ReleaseStep, STATIC_ENV } from "./release-step";
 import { historyRead } from "./release-history";
-import { shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
+import { releasePlan, shipTaskOf, type ReleasePlan, type ShipTask } from "./ship-model";
 import type { Candidate } from "./candidate-model";
 import { ApprovedWork, CONFIRMING_MERGE } from "./ship-steps";
 
@@ -107,6 +107,28 @@ describe("decision 266: no release beside the preview's", () => {
     await userEvent.click(within(await open("Update preview")).getByRole("button", { name: "Update preview" }));
     await screen.findByText(/keeps serving its current build/);
     expect(sent).toEqual([{ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_b/preview", body: { commit_sha: SHA_B }, key: expect.any(String) }]);
+  });
+
+  it("beside an older preview, shows the newest merge's release already asked for or going live, never Update preview", () => {
+    const merged = (id: string, sha: string, at: number, release: unknown = { exists: false }) =>
+      shipTaskOf({ id, title: `Task ${id}` }, { ok: true, data: { merge: { state: "succeeded", reason: null, observed_at: at, sha, requested_by: null }, release } }) as ShipTask;
+    const older = { ...serving, requested_at: 150, served_at: 160, finished_at: 160 };
+    const planOf = (release: unknown) =>
+      releasePlan({ read: { kind: "read", preview: { state: "active", serving: older, replacement: null, default_host: "p.podster.site", custom_host: null } }, tasks: [merged("tsk_a", SHA_A, 100), merged("tsk_b", SHA_B, 200, release)], failedChecks: 0, isPublic: true, archived: false });
+    const pending = (state: string) => ({ exists: true, release_id: `rel_${"0b".repeat(16)}`, commit_sha: SHA_B, state, observed_at: 1, failure_code: null, served: false, result_url: null, waiting: null });
+    const cases: [unknown, string | null, RegExp | null][] = [
+      [pending("awaiting_approval"), "A release of commit bbbbbbb waits for the owner or an admin to approve it.", null],
+      [pending("uploading"), "A release of commit bbbbbbb is going out to customers.", null],
+      [{ exists: false }, null, /Update preview/],
+    ];
+    for (const [release, text, button] of cases) {
+      const { unmount } = show(planOf(release));
+      if (text) {
+        expect(document.body).toHaveTextContent(text);
+        expect(screen.queryByRole("button")).toBeNull();
+      } else expect(screen.getByRole("button", { name: button as RegExp })).toBeInTheDocument();
+      unmount();
+    }
   });
 
   it("offers Update preview only to the owner and admins, by the release configuration's answer", () => {

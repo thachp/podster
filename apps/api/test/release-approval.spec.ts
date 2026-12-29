@@ -809,7 +809,7 @@ describe("the app's variables (decision 277): an approval names their version, a
   });
 
   /** Makes the room's request a rollback to a kept release written as `kind`, which was given `given` (name to value). */
-  async function rollbackTo(r: Room, kind: "code" | "static", given: Record<string, string>) {
+  async function rollbackTo(r: Room, kind: "code" | "static", given: Record<string, string>, opts: { switches?: boolean } = {}) {
     const target = `rel_${"9c".repeat(16)}`;
     const recorded = await Promise.all(Object.entries(given).map(async ([name, value]) => ({ name, kind: "plain", hash: await valueHash(target, name, value) })));
     await inRoom(r.room, (s) => {
@@ -818,6 +818,8 @@ describe("the app's variables (decision 277): an approval names their version, a
       s.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, 1, ?)", target, JSON.stringify(recorded));
       s.exec("INSERT INTO release_script_kind (release_id, script_name, kind, recorded_at) VALUES (?, ?, ?, 1)", target, `${r.label}.${target}`, kind);
       s.exec("INSERT INTO release_rollback (release_id, rollback_to) VALUES (?, ?)", r.release, target);
+      // The room keeps the target's script, so the rollback would switch back to it; otherwise it would upload again.
+      if (opts.switches !== false) s.exec("UPDATE release_config SET kept_previous = ?", `${r.label}.${target}`);
     });
   }
   const valueHash = async (release: string, name: string, value: string) =>
@@ -830,9 +832,26 @@ describe("the app's variables (decision 277): an approval names their version, a
     await rollbackTo(r, "code", { SHOP_TZ: "Europe/Paris", SUPPORT: "help@x.example" });
     const listed = await listedOne(r);
     expect(listed).toMatchObject({
+      services_switch: true,
       env_static: false,
       rollback_env_version: 1,
       rollback_env: { names: ["SHOP_TZ", "SUPPORT"], changed_since: ["SHOP_TZ"], removed_since: ["SUPPORT"], added_since: [] },
+    });
+    expect(JSON.stringify(listed)).not.toMatch(/UTC|Paris|help@/);
+  });
+
+  it("describes a rollback that would upload again by today's variables, never the target's (it binds the room's values now)", async () => {
+    const r = await room({ envVersion: 2 });
+    await rollbackTo(r, "code", { SHOP_TZ: "Europe/Paris", SUPPORT: "help@x.example" }, { switches: false });
+    const listed = await listedOne(r);
+    expect(listed).toMatchObject({
+      env_version: 2,
+      env_static: false,
+      env_changes: { added: ["SHOP_TZ"], changed: [], removed: [] },
+      // Still a rollback for the web, by the target's version, but with nothing restored.
+      rollback_env_version: 1,
+      rollback_env: null,
+      services_switch: false,
     });
     expect(JSON.stringify(listed)).not.toMatch(/UTC|Paris|help@/);
   });

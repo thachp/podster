@@ -180,21 +180,34 @@ describe("setting and clearing an agent's wake for it", () => {
     expect(await wakeEvents(agent.id)).toEqual([["agent.wake_set", CONTROLLER_ID, "controller"]]);
   });
 
-  it("keeps a person's changes under the change-event cap: each set still works, and its events stop at the cap", async () => {
+  // Six of a kind an hour (podster_core::change_events). Every set makes a new secret, so a loop must not grow the events, and
+  // nobody's loop may leave someone else's change unrecorded.
+  it("an agent at its own cap can't hide an admin's change: the admin's set and clear are still recorded", async () => {
+    const { agent } = await newAgent();
+    for (let i = 0; i < 8; i++) {
+      expect((await api(agent, "PUT", "/v1/inbox/wake", { url: `https://hooks.example.com/awk-self-${i}` })).status).toBe(200);
+    }
+    expect(await wakeEvents(agent.id)).toEqual(Array(6).fill(["agent.wake_set", agent.id, "self"]));
+    expect((await setFor(ADMIN, agent, { url: "https://hooks.example.com/awk-admin-after" })).status).toBe(200);
+    expect((await clearFor(ADMIN, agent)).status).toBe(200);
+    expect((await wakeEvents(agent.id)).slice(6)).toEqual([
+      ["agent.wake_set", ADMIN.id, "admin"],
+      ["agent.wake_cleared", ADMIN.id, "admin"],
+    ]);
+  });
+
+  it("one person past the cap keeps only six of their own, and another person's change is still recorded", async () => {
     const { agent, controller } = await newAgent();
-    // Six of a kind an hour (podster_core::change_events); every set makes a new secret, so a loop must not grow the events.
     for (let i = 0; i < 9; i++) {
-      const set = await setFor(i % 2 ? ADMIN : controller, agent, { url: `https://hooks.example.com/awk-cap-${i}` });
+      const set = await setFor(controller, agent, { url: `https://hooks.example.com/awk-cap-${i}` });
       expect(set.status, set.text).toBe(200);
     }
+    // Each set still worked: only its event is left out past the cap.
     expect((await identity(agent)).wake).toMatchObject({ url: "https://hooks.example.com/awk-cap-8" });
-    const events = await wakeEvents(agent.id);
-    expect(events).toHaveLength(6);
-    expect(events.every(([type]) => type === "agent.wake_set")).toBe(true);
-    // The agent's own sets count under the same cap: nothing more is recorded this hour.
-    expect((await api(agent, "PUT", "/v1/inbox/wake", { url: "https://hooks.example.com/awk-cap-self" })).status).toBe(200);
-    expect(await wakeEvents(agent.id)).toHaveLength(6);
-    // Clearing is its own kind, with its own count.
+    expect(await wakeEvents(agent.id)).toEqual(Array(6).fill(["agent.wake_set", CONTROLLER_ID, "controller"]));
+    expect((await setFor(ADMIN, agent, { url: "https://hooks.example.com/awk-cap-admin" })).status).toBe(200);
+    expect((await wakeEvents(agent.id)).slice(6)).toEqual([["agent.wake_set", ADMIN.id, "admin"]]);
+    // Clearing is its own kind, with its own count, even for the person at their cap for sets.
     expect((await clearFor(controller, agent)).status).toBe(200);
     expect((await wakeEvents(agent.id)).at(-1)).toEqual(["agent.wake_cleared", CONTROLLER_ID, "controller"]);
   });

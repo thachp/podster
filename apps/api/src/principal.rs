@@ -647,10 +647,16 @@ fn delete_wake(sql: &SqlStorage, now: i64) -> R<Value> {
 }
 
 /// Records who set or cleared the wake on the agent's own events: the actor's ID and why they may (`reason`: `self`,
-/// `admin` or `controller`), never the URL or the secret. Under the change-event cap whoever it is, since every set makes a
-/// new secret and setting again and again must not grow the agent's events without end (the security review of PR 1433).
+/// `admin` or `controller`), never the URL or the secret. Every set makes a new secret, so setting again and again must not
+/// grow the agent's events without end: the agent's own changes are under the change-event cap, and a person's under the
+/// same cap counted for that person alone, so neither the agent nor anyone else can leave a person's change unrecorded
+/// (the security review and delta check of PR 1433).
 fn wake_event(sql: &SqlStorage, kind: &str, actor: &str, reason: &str, now: i64) -> R<()> {
-    archive::capped_event(sql, kind, actor, reason, now)
+    if reason == "self" {
+        archive::capped_event(sql, kind, actor, reason, now)
+    } else {
+        archive::capped_event_by_actor(sql, kind, actor, reason, now)
+    }
 }
 
 /// Notices that ask nothing of an agent, so they reach its inbox without a wake: an input asset linked to or unlinked from its

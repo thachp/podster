@@ -12,6 +12,7 @@ import { REFERENCES_CAPABILITIES, REFERENCES_TOOLS } from "./capabilities/refere
 import { RELEASE_CAPABILITIES } from "./capabilities/release";
 import { RUNNER_RULES_CAPABILITIES, RUNNER_RULES_TOOLS, RUNNER_SITE_CAPABILITIES, RUNNER_SITE_TOOLS } from "./capabilities/runner-rules";
 import { SPECIALISTS } from "./capabilities/specialists";
+import { TASK_UNASSIGN_TOOLS } from "./capabilities/task-unassign";
 import { REPORT, TESTING_NOTE } from "./capabilities/testing";
 import { WORK_LOG_LISTS } from "./capabilities/work-log";
 
@@ -108,6 +109,7 @@ export const CAPABILITIES: Capability[] = [
   ...REFERENCES_TOOLS,
   ...RUNNER_RULES_TOOLS,
   ...RUNNER_SITE_TOOLS,
+  ...TASK_UNASSIGN_TOOLS,
 ];
 
 /**

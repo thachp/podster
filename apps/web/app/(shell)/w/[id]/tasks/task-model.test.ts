@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { messageStillUnknown, asConflict, briefAuthor, createProblem, canCreateTask, changedSince, changeProblem, crossRoomTarget, draftOf, flagged, flagText, isArchivedRoom, isChosenName, nameOf, newRequesterChoices, newReviewerChoices, ownWords, textNameOf, parseCrossRoomTarget, rebaseDraft, reoffers, reviewerChoices, roleOf, TASK_STATUS, TASK_STATUSES, taskPatch, toLocalInput, tooLong, verbFor, viewerActions, type HistoryEvent, type Task } from "./task-model";
+import { messageStillUnknown, unassignProblem, asConflict, briefAuthor, createProblem, canCreateTask, changedSince, changeProblem, crossRoomTarget, draftOf, flagged, flagText, isArchivedRoom, isChosenName, nameOf, newRequesterChoices, newReviewerChoices, ownWords, textNameOf, parseCrossRoomTarget, rebaseDraft, reoffers, reviewerChoices, roleOf, TASK_STATUS, TASK_STATUSES, taskPatch, toLocalInput, tooLong, verbFor, viewerActions, type HistoryEvent, type Task } from "./task-model";
 
 const task = (over: Partial<Task> = {}): Task => ({ id: "tsk_1", title: "T", instructions: "I", acceptance_criteria: null, requester: "per_r", assignee: "agt_a", reviewer: "per_v", status: "submitted", version: 3, due_at: null, follow_up_of: null, submission_no: 2, needs_attention: false, ...over });
 
@@ -59,6 +59,26 @@ describe("viewerActions", () => {
     expect(viewerActions(task({ status: "open" }), "per_r", "member").assign).toBe(true);
     expect(viewerActions(task({ status: "offered" }), "per_r", "member").assign).toBe(true);
     expect(viewerActions(task({ status: "accepted" }), "per_r", "member").assign).toBe(false);
+  });
+  // Ruling 132: the requester or an owner or admin takes an offered or accepted task back, never its own assignee.
+  it("offers Unassigned on offered and accepted work, to its requester and owners and admins, never to the assignee", () => {
+    for (const status of ["offered", "accepted"] as const) {
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_r", "member").unassign).toBe(true);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_x", "admin").unassign).toBe(true);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_x", "owner").unassign).toBe(true);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_x", "member").unassign).toBe(false);
+      expect(viewerActions(task({ status, assignee: "per_x" }), "per_x", "admin").unassign).toBe(false);
+      expect(viewerActions(task({ status, assignee: "per_r" }), "per_r", "member").unassign).toBe(false);
+      expect(viewerActions(task({ status, assignee: "agt_a" }), "per_r", "member", true).unassign).toBe(false);
+    }
+    for (const status of ["open", "submitted", "completed", "canceled"] as const) {
+      expect(viewerActions(task({ status, assignee: status === "open" ? null : "agt_a" }), "per_r", "owner").unassign).toBe(false);
+    }
+  });
+  it("words a refused take-back, naming who a funded task is locked to", () => {
+    expect(unassignProblem("payment_locked", 409, "Architect")).toBe("That didn't save, and nothing changed. Funded for Architect. To take it back, cancel the task or ask them to give it back.");
+    expect(unassignProblem("not_allowed", 403, "Architect")).toMatch(/Only this task's requester, or an owner or admin/);
+    expect(unassignProblem("unknown", 0, "Architect")).toMatch(/can't tell whether this task was taken back/);
   });
 });
 

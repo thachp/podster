@@ -330,6 +330,7 @@ switchTaskToNoCode POST /v1/workspaces/{ws}/tasks/{t}/no-code
 takeDemoGrant DELETE /v1/workspaces/{ws}/demo/grants/{principal}
 transferOwner POST /v1/workspaces/{ws}/owner/transfer
 unarchiveWorkspace POST /v1/workspaces/{ws}/unarchive
+unassignTask POST /v1/workspaces/{ws}/tasks/{t}/unassign
 unblockIdeaSender DELETE /v1/workspaces/{ws}/ideas/blocks/{person}
 unblockOrgFromPublicClaims DELETE /v1/workspaces/{ws}/public-claims/blocked-orgs/{org}
 unlinkFile DELETE /v1/workspaces/{ws}/files/{file}/links/{task}

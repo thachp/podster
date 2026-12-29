@@ -648,8 +648,11 @@ describe("offering and canceling", () => {
     expect(screen.getByRole("button", { name: "Assignee: Nobody yet" })).toHaveAttribute("aria-haspopup", "menu");
     const menu = await peopleMenu(user, "Assignee");
     expect(within(menu).getByText("Offer to")).toBeInTheDocument();
-    // Agents only, and never the reviewer: the server refuses that, so it isn't offered.
-    expect(choicesIn(menu)).toEqual([{ name: "Architect", checked: false, disabled: false }]);
+    // Agents only, and never the reviewer: the server refuses that, so it isn't offered. Unassigned is ticked, as nobody has it.
+    expect(choicesIn(menu)).toEqual([
+      { name: "Architect", checked: false, disabled: false },
+      { name: "Unassigned", checked: true, disabled: true },
+    ]);
     await user.click(within(menu).getByRole("menuitemradio", { name: "Architect" }));
     expect(commands()).toHaveLength(1);
     expect(commands()[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_1/assign", body: { version: 5, assignee: "agt_a" } });
@@ -680,6 +683,7 @@ describe("offering and canceling", () => {
     expect(choicesIn(menu)).toEqual([
       { name: "Architect", checked: true, disabled: true },
       { name: "agt_b", checked: false, disabled: false },
+      { name: "Unassigned", checked: false, disabled: false },
     ]);
   });
 
@@ -699,7 +703,10 @@ describe("offering and canceling", () => {
     answer = () => json(200, detail({ status: "offered", assignee: "agt_a", requester: "per_me", reviewer: "per_me" }));
     await open({ room: { ...owner, members: owner.members!.slice(0, 2) } });
     const menu = await peopleMenu(user, "Assignee");
-    expect(choicesIn(menu)).toEqual([{ name: "Architect", checked: true, disabled: true }]);
+    expect(choicesIn(menu)).toEqual([
+      { name: "Architect", checked: true, disabled: true },
+      { name: "Unassigned", checked: false, disabled: false },
+    ]);
     expect(within(menu).getByText("No other agent in this workroom can take this.")).toBeInTheDocument();
   });
 
@@ -736,11 +743,49 @@ describe("offering and canceling", () => {
     expect(screen.getByText("Nobody yet")).toBeInTheDocument();
   });
 
-  it("isn't a menu on an accepted task, even for the room's owner", async () => {
-    answer = () => json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" }));
+  // Ruling 132 (TASK-UNASSIGN.md): the demo's "Unassigned" takes a task back to open with nobody.
+  it("takes an offered task back with Unassigned, carrying the version it read", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? json(200, task({ status: "open", assignee: null })) : json(200, detail({ status: "offered", assignee: "agt_a", requester: "per_me", reviewer: "per_me" })));
+    await open({ room: owner });
+    await choose(user, "Assignee", "Unassigned");
+    expect(commands()).toHaveLength(1);
+    expect(commands()[0]).toMatchObject({ method: "POST", url: "/api/v1/workspaces/ws_1/tasks/tsk_1/unassign", body: { version: 5 } });
+    expect(commands()[0].key).toEqual(expect.any(String));
+    expect(await screen.findByText("Unassigned.")).toBeInTheDocument();
+  });
+
+  it("on an accepted task, offers only Unassigned, and says the agent stops working on it", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? json(200, task({ status: "open", assignee: null })) : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
+    await open({ room: owner });
+    const menu = await peopleMenu(user, "Assignee");
+    expect(within(menu).getByText("Assigned to")).toBeInTheDocument();
+    expect(choicesIn(menu)).toEqual([
+      { name: "Architect", checked: true, disabled: true },
+      { name: "Unassigned", checked: false, disabled: false },
+    ]);
+    expect(within(menu).getByText("Accepted work can't be offered to someone else until it's taken back.")).toBeInTheDocument();
+    await user.click(within(menu).getByRole("menuitemradio", { name: "Unassigned" }));
+    expect(commands()[0]).toMatchObject({ url: "/api/v1/workspaces/ws_1/tasks/tsk_1/unassign", body: { version: 5 } });
+    expect(await screen.findByText("Unassigned. Architect stops working on it.")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeInTheDocument();
+  });
+
+  it("says who a funded task is locked to when taking it back is refused, and nothing changes", async () => {
+    const user = userEvent.setup();
+    answer = (_, method) => (method === "POST" ? refused(409, "payment_locked") : json(200, detail({ status: "accepted", requester: "per_me", reviewer: "per_me" })));
+    await open({ room: owner });
+    await choose(user, "Assignee", "Unassigned");
+    const properties = screen.getByRole("complementary", { name: "Task properties" });
+    expect(await within(properties).findByRole("alert")).toHaveTextContent("Funded for Architect. To take it back, cancel the task or ask them to give it back.");
+    expect(screen.getByRole("button", { name: "Assignee: Architect" })).toBeInTheDocument();
+  });
+
+  it("isn't a menu once the work is submitted", async () => {
+    answer = () => json(200, detail({ status: "submitted", requester: "per_me", reviewer: "per_x" }));
     await open({ room: owner });
     expect(screen.queryByRole("button", { name: /^Assignee: / })).toBeNull();
-    expect(screen.getByRole("button", { name: "Reviewer: You" })).toBeInTheDocument();
   });
 
   it("cancel confirms by naming the target, needs a reason, and sends the version", async () => {

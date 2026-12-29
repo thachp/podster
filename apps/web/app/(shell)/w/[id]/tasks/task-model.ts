@@ -192,6 +192,8 @@ const VERBS: Record<string, string> = {
   "task.created": "created this task",
   "task.offered": "offered this task",
   "task.reassigned": "offered this task to someone else",
+  // Ruling 132: the requester or an admin took it back, so nobody holds it.
+  "task.unassigned": "took this task back from its assignee",
   "task.updated": "edited this task",
   // Issue 974: one way, before its first submission. Who and when are Rust's.
   "task.switched_to_no_code": "switched this task to no code",
@@ -286,7 +288,7 @@ const isAdmin = (role: string | undefined) => role === "owner" || role === "admi
  * the server decides each request again.
  */
 export function viewerActions(task: Task, me: string, role: string | undefined, archived = false) {
-  if (archived) return { review: false, respond: false, submit: false, cancel: false, assign: false, edit: false, setReviewer: false, setRequester: false };
+  if (archived) return { review: false, respond: false, submit: false, cancel: false, assign: false, unassign: false, edit: false, setReviewer: false, setRequester: false };
   const admin = isAdmin(role);
   const manages = task.requester === me || admin;
   const live = !isTerminal(task.status);
@@ -298,6 +300,8 @@ export function viewerActions(task: Task, me: string, role: string | undefined, 
     respond: task.status === "offered" && task.assignee === me,
     cancel: manages && live,
     assign: manages && (task.status === "open" || task.status === "offered"),
+    // Take it back to nobody (ruling 132): offered or accepted, never by its own assignee, who declines or releases instead.
+    unassign: manages && (task.status === "offered" || task.status === "accepted") && task.assignee !== null && task.assignee !== me,
     edit: manages && live && task.status !== "submitted",
     // Once there's a submission to judge, a requester can't choose who judges it.
     setReviewer: live && (admin || (manages && task.status !== "submitted")),
@@ -442,7 +446,7 @@ export function changedSince(readAt: Task, latest: Task) {
   return changed.filter((item): item is string => item !== false);
 }
 
-export type TaskChange = "edit" | "reviewer" | "requester" | "message" | "archive" | "restore" | "noCode";
+export type TaskChange = "edit" | "reviewer" | "requester" | "message" | "archive" | "restore" | "noCode" | "unassign";
 
 const LOST: Record<TaskChange, string> = {
   edit: "We can't tell whether your edit saved. Save again without changing it: that can't apply it twice.",
@@ -452,6 +456,7 @@ const LOST: Record<TaskChange, string> = {
   archive: "We can't tell whether this task was archived, so we read it again. Check above before trying again.",
   restore: "We can't tell whether this task was restored, so we read it again. Check above before trying again.",
   noCode: "We can't tell whether this task was switched to no code, so we read it again. Check above before trying again.",
+  unassign: "We can't tell whether this task was taken back, so we read it again. Check the assignee above before trying again.",
 };
 
 const REFUSED: Record<TaskChange, Record<string, string>> = {
@@ -485,7 +490,20 @@ const REFUSED: Record<TaskChange, Record<string, string>> = {
     invalid_transition: "This task is finished, so it can't be switched.",
     payment_locked: "This task's payment is under way, so what it delivers can't change.",
   },
+  unassign: {
+    not_allowed: "Only this task's requester, or an owner or admin of this workroom, can take it back, and never from yourself.",
+    payment_locked: "This task is funded for its assignee. To take it back, cancel the task or ask them to give it back.",
+  },
 };
+
+/**
+ * What a refused take-back says (ruling 132). A funded task's payee is locked, so it names who it's funded for and the two
+ * ways out, as TASK-UNASSIGN.md section 11 words it; anything else is `changeProblem`'s.
+ */
+export function unassignProblem(code: string, status: number, assignee: string) {
+  if (code === "payment_locked" && status < 500) return `That didn't save, and nothing changed. Funded for ${assignee}. To take it back, cancel the task or ask them to give it back.`;
+  return changeProblem("unassign", code, status);
+}
 
 /** A refusal can't rule out an earlier attempt: access and rate limits answer before the replay lookup. Its key is still good, so posting again is still safe. */
 export const messageStillUnknown = (status: number) => (status === 401 ? "You've been signed out, so we still can't tell whether this posted. Copy your text, then sign in again." : "We still can't tell whether this posted. Check the thread above, and post it again without changing it: that can't post it twice.");

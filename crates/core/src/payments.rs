@@ -159,6 +159,9 @@ pub enum TaskMove<'a> {
     Offer { to: &'a str },
     /// `decline_task` or `release_task` by this principal: the task goes back to open, for anyone.
     GiveBack { by: &'a str },
+    /// `unassign_task`: the requester or an admin taking the task back to nobody, which is offering it to no one else, so a
+    /// locked payee refuses it (TASK-UNASSIGN.md section 5, ruling 132).
+    Unassign,
     /// Anything else: the lock doesn't bear on it.
     Other,
 }
@@ -200,6 +203,7 @@ pub fn task_move_allowed_with(
                         Status::Funded | Status::NeedsReview | Status::Disputed
                     )
             }
+            TaskMove::Unassign => false,
             TaskMove::Other => true,
         };
         if !held {

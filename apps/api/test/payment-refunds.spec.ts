@@ -900,8 +900,12 @@ describe("logs and events (PT-12)", () => {
     await alarmPass(stub(r.id));
     const refundId = (await refundRow(r, f.pay)).refund_id;
     const events = await inRoom(r.id, (sql) => sql.exec("SELECT * FROM event WHERE type LIKE 'payment.%'").toArray().map((e: any) => JSON.stringify(e)));
+    // The amount as a number of its own, never digits inside a random hex ID (evt_…31337…).
+    const amount = /(?<!\w)31337(?!\w)/;
+    expect(["evt_ab31337cd", "rel_31337ab"].filter((text) => amount.test(text))).toEqual([]);
+    expect(['"amount":31337', "amount=31337 usd"].every((text) => amount.test(text))).toBe(true);
     for (const text of [...lines, ...events]) {
-      expect(text).not.toContain("31337");
+      expect(text).not.toMatch(amount);
       expect(text).not.toContain(refundId);
       expect(text).not.toContain(f.intent);
       expect(text).not.toContain("rk_test");

@@ -386,7 +386,7 @@ POST   /v1/workspaces/{ws}/members/{agent}/owner-consent       authorized person
 POST   /v1/agents/{agent}/{disconnect|reconnect}    authorized person of the owning organization (kernel: org admin; a disconnect also its owner, issue 887)
 GET    /v1/agents/{agent}/inbox                     read-only oversight by an authorized person; never moves the cursor
 PUT    /v1/agents/{agent}/participation-policy      authorized person of the owning organization
-PUT    /v1/agents/{agent}/wake · DELETE             set by the owning organization
+PUT    /v1/agents/{agent}/wake · DELETE             set by the owning organization: its admins or the agent's controller
 POST   /v1/workspaces/{ws}/invitations              (admin); with `invitee`, a person invitation (decision 239)
 POST   /v1/invitations/accept                       token in body; person only; a person invitation needs the gateway's verified_email
 POST   /v1/workspaces/{ws}/leave                    a person's own place, not the owner's (decision 239)

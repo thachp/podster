@@ -579,6 +579,63 @@ describe("cancel out", () => {
     expect((await row(room, attempt.id)).cancel_state).toBe("dead_lettered");
   });
 
+  // Ruling 132 Q4: an offer reassigned to another principal tells the former agent's remote task to cancel, as cancel does.
+  it("a reassigned offer's former remote task gets CancelTask once, and the new agent's offer and other work are untouched", async () => {
+    const { room, attempt, agent, task: t, url, remote } = await sentOffer();
+    // The same agent's sent offer on another task, which isn't reassigned.
+    const otherTask = await offer(room, agent.id);
+    const [otherQueued] = await attempts(room, otherTask.id);
+    expect((await consume(room, otherQueued)).body.outcome).toBe("ack");
+    // Another agent's sent attempt on this same task, still being read, as a stand-in: only the former assignee's is marked.
+    await roomSql(room, "INSERT INTO a2a_attempt (id, task_id, agent_id, offer_id, state, next_queue_at, created_at, updated_at, remote_task_id, reading_ended) VALUES ('att_rb_bystander', ?, ?, 'evt_x', 'sent', 0, 0, 0, 'rt_rb_bystander', 0)", t.id, LEAD.id);
+    const next = await target(room);
+    const moved = await must(LEAD, "POST", `/v1/workspaces/${room}/tasks/${t.id}/assign`, { version: t.version, assignee: next.agent.id });
+    expect(moved).toMatchObject({ status: "offered", assignee: next.agent.id });
+    const marked = await row(room, attempt.id);
+    expect(marked).toMatchObject({ state: "sent", reading_ended: 1, read_ended_reason: "task_reassigned" });
+    expect(["due", "queued"]).toContain(marked.cancel_state);
+    const fresh = (await attempts(room, t.id)).filter((a) => a.agent_id === next.agent.id);
+    expect(fresh).toHaveLength(1);
+    expect(fresh[0]).toMatchObject({ state: "queued", cancel_state: null, read_ended_reason: null, remote_task_id: null });
+    expect(await row(room, otherQueued.id)).toMatchObject({ state: "sent", cancel_state: null, reading_ended: 0, read_ended_reason: null });
+    expect(await row(room, "att_rb_bystander")).toMatchObject({ state: "sent", cancel_state: null, reading_ended: 0, read_ended_reason: null });
+    expect(await cancelJob(room, attempt)).toBe("ack");
+    const cancels = (await sentTo(url)).map((r) => JSON.parse(r.body)).filter((b) => b.method === "CancelTask");
+    expect(cancels).toEqual([{ jsonrpc: "2.0", id: `${attempt.id}:cancel`, method: "CancelTask", params: { id: remote } }]);
+    expect((await row(room, attempt.id)).cancel_state).toBe("sent");
+    await fireAlarm(room);
+    expect((await sentTo(url)).filter((r) => JSON.parse(r.body).method === "CancelTask")).toHaveLength(1);
+    expect((await sentTo(next.url)).filter((r) => JSON.parse(r.body).method === "CancelTask")).toEqual([]);
+    expect(await row(room, otherQueued.id)).toMatchObject({ cancel_state: null, reading_ended: 0 });
+  });
+
+  it("offering the task to the agent it's already offered to is refused and cancels nothing", async () => {
+    const { room, attempt, agent, task: t, url } = await sentOffer();
+    const again = await api(LEAD, "POST", `/v1/workspaces/${room}/tasks/${t.id}/assign`, { version: t.version, assignee: agent.id });
+    expect([again.status, again.code], again.text).toEqual([409, "invalid_transition"]);
+    expect(await row(room, attempt.id)).toMatchObject({ state: "sent", cancel_state: null, reading_ended: 0, read_ended_reason: null });
+    await fireAlarm(room);
+    expect((await sentTo(url)).filter((r) => JSON.parse(r.body).method === "CancelTask")).toEqual([]);
+  });
+
+  it("a queued offer to the former agent is never sent once the task is reassigned, and has nothing to cancel", async () => {
+    const room = await newRoom();
+    // A member, who can still see the task once it's offered to someone else, so the send-time offer check is what stops it.
+    const member: Who = { id: `agt_rb_${++counter}_${crypto.randomUUID().slice(0, 6)}`, org: ORG };
+    await register(member);
+    await join(room, member);
+    const first = { agent: member, url: `https://${HOST}/a2a/ok-${++counter}` };
+    await must(member, "PUT", "/v1/inbox/a2a-endpoint", { url: first.url, token: TOKEN });
+    const created = await offer(room, first.agent.id);
+    const [queued] = await attempts(room, created.id);
+    const next = await target(room);
+    await must(LEAD, "POST", `/v1/workspaces/${room}/tasks/${created.id}/assign`, { version: created.version, assignee: next.agent.id });
+    expect(await row(room, queued.id)).toMatchObject({ state: "queued", cancel_state: null });
+    expect((await consume(room, queued)).body.outcome).toBe("ack");
+    expect(await row(room, queued.id)).toMatchObject({ state: "stopped", ended_reason: "offer_moved_on", cancel_state: null });
+    expect(await sentTo(first.url)).toEqual([]);
+  });
+
   it("a task that wasn't sent, or whose reading ended, gets no cancel", async () => {
     const { room, attempt, task: t, remote } = await sentOffer();
     await script(remote, [task(remote, "TASK_STATE_REJECTED")]);

@@ -178,6 +178,7 @@ mod submission_files;
 mod submit_fields;
 mod takedown;
 mod task_archive;
+mod task_assign;
 mod task_unassign;
 #[cfg(feature = "failpoints")]
 mod test_alarms;
@@ -959,6 +960,9 @@ fn handle_task_command_with(
     record_decision(sql, &decision, task.status, &caller.id, now)?;
     if action == TaskAction::Unassign {
         task_unassign::after(sql, &task, now)?;
+    }
+    if action == TaskAction::Assign {
+        task_assign::after(sql, &task, &decision.task, now)?;
     }
     provenance::record(
         sql,

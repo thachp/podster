@@ -10,7 +10,7 @@ import { specialistsPath } from "../team/specialists-panel";
 import { asSpecialists, assignOptions, NONE, runsAs, runsAsWarning, specialistLabel, specialistProblem, type AgentSpecialists } from "../team/specialists-model";
 import { taskPath } from "./task-actions";
 import { PrincipalName } from "./task-bits";
-import { asConflict, changeProblem, flagged, nameOf, newRequesterChoices, newReviewerChoices, textNameOf, viewerActions, type Names } from "./task-model";
+import { asConflict, changeProblem, flagged, movedOnConflict, nameOf, newRequesterChoices, newReviewerChoices, textNameOf, viewerActions, type Names, type TaskDetail } from "./task-model";
 import type { LoadedTask } from "./task-sheet";
 
 /** Where a refusal from one of these rows shows: a `SheetFailureSlot` under the properties, beside the row that sent it. */
@@ -79,8 +79,23 @@ export function PeopleRows({ api, me, names, role, live, onNotice }: Props) {
     const running = task.status === "accepted" && (room.members ?? []).some((member) => member.kind === "agent" && member.principal_id === was);
     const key = keyFor(`unassign:${was}`);
     // Not `asConflict`: a task that moved on to review or an end says so (`invalid_transition`), rather than "read it again".
-    const result = await run(async (binding) => clientCommand(taskPath(data, "unassign"), { version: binding.version }, { idempotencyKey: key }), (code, status) => changeProblem("unassign", code, status), PEOPLE_FAILURE_SLOT);
+    // A stale page gets `version_conflict` first (the server checks the version before the status), so on a conflict the
+    // task is read once to tell the two apart. The unassign itself is never sent again.
+    const result = await run(async (binding) => {
+      const sent = await clientCommand(taskPath(data, "unassign"), { version: binding.version }, { idempotencyKey: key });
+      return !sent.ok && sent.code === "version_conflict" ? movedOnConflict(sent, await currentStatus()) : sent;
+    }, (code, status) => changeProblem("unassign", code, status), PEOPLE_FAILURE_SLOT);
     if (result?.ok) onNotice(running ? `Unassigned. ${wasName} is told to stop.` : "Unassigned.");
+  };
+
+  // The task's status now, or null when it can't be read: a failed read leaves a conflict as it was.
+  const currentStatus = async () => {
+    try {
+      const read = await clientQuery<TaskDetail>(`/api/v1/workspaces/${encodeURIComponent(data.workspace)}/tasks/${encodeURIComponent(task.id)}`);
+      return read.ok ? read.data.task.status : null;
+    } catch {
+      return null;
+    }
   };
 
   // Saving an edit starts these afresh, and a draft shouldn't vanish because of it, as with the forms these replace.

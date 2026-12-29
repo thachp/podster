@@ -791,6 +791,51 @@ describe("offering and canceling", () => {
     expect(await within(properties).findByRole("alert")).toHaveTextContent("This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.");
   });
 
+  // A stale page sends the version it read, and the server checks that before the status, so a task that moved on answers
+  // version_conflict. The task is read once to tell the two apart; the unassign is never sent again.
+  describe("a stale take-back that conflicts", () => {
+    const staleThen = (after: () => Response) => {
+      let posted = false;
+      answer = (url, method) => {
+        if (method === "POST") {
+          posted = true;
+          return refused(409, "version_conflict");
+        }
+        return posted && url.endsWith("/tasks/tsk_1") ? after() : json(200, detail({ status: "offered", assignee: "agt_a", requester: "per_me", reviewer: "per_me" }));
+      };
+    };
+    const takeBack = async () => {
+      const user = userEvent.setup();
+      await open({ room: owner });
+      await choose(user, "Assignee", "Unassigned");
+      return within(screen.getByRole("complementary", { name: "Task properties" }));
+    };
+
+    it("says the task moved on when reading it again finds it submitted", async () => {
+      staleThen(() => json(200, detail({ status: "submitted", assignee: "agt_a", requester: "per_me", reviewer: "per_me", version: 6 })));
+      const properties = await takeBack();
+      expect(await properties.findByRole("alert")).toHaveTextContent("This task has moved on (submitted or finished), so it can't be taken back. Request changes or cancel instead.");
+      expect(screen.queryByText(/changed while you were editing/)).toBeNull();
+      expect(commands()).toHaveLength(1);
+    });
+
+    it("stays a conflict when reading it again finds it still accepted", async () => {
+      staleThen(() => json(200, detail({ status: "accepted", assignee: "agt_a", requester: "per_me", reviewer: "per_me", version: 6 })));
+      await takeBack();
+      expect(await screen.findByText(/This task changed while you were editing/)).toBeInTheDocument();
+      expect(screen.queryByText(/has moved on/)).toBeNull();
+      expect(commands()).toHaveLength(1);
+    });
+
+    it("stays a conflict when reading it again fails", async () => {
+      staleThen(() => json(503, {}));
+      await takeBack();
+      expect(await screen.findByText(/This task changed while you were editing/)).toBeInTheDocument();
+      expect(screen.queryByText(/has moved on/)).toBeNull();
+      expect(commands()).toHaveLength(1);
+    });
+  });
+
   it("isn't a menu once the work is submitted", async () => {
     answer = () => json(200, detail({ status: "submitted", requester: "per_me", reviewer: "per_x" }));
     await open({ room: owner });

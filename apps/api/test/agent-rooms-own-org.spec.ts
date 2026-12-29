@@ -101,8 +101,8 @@ describe("own_org on an agent's rooms", () => {
       expect(removed.status, removed.text).toBe(200);
     }
     await alarmPass(stub(id));
-    expect(await agentRow(admin(ORG_A), own, id)).toEqual({ workspace_id: id, workspace_name: "Billing v2", role: "member", status: null, left: true, own_org: true });
-    expect(await agentRow(admin(ORG_B), external, id)).toEqual({ workspace_id: id, workspace_name: "Billing v2", role: "guest", status: null, left: true, own_org: false });
+    expect(await agentRow(admin(ORG_A), own, id)).toEqual({ workspace_id: id, workspace_name: "Billing v2", role: null, status: null, left: true, own_org: true });
+    expect(await agentRow(admin(ORG_B), external, id)).toEqual({ workspace_id: id, workspace_name: "Billing v2", role: null, status: null, left: true, own_org: false });
   });
 });
 

@@ -825,7 +825,16 @@ describe("review findings", () => {
     }
     expect((await api(OWNER, "POST", members(id), { principal_id: "agt_ok", kind: "agent", org_id: "", role: "guest" })).code).toBe("invitation_required");
     expect((await api(OWNER, "POST", members(id), { principal_id: "per_ok", kind: "person", org_id: "", role: "guest" })).code).toBe("invalid_argument");
-    for (let i = 0; i < 44; i++) expect((await api(OWNER, "POST", members(id), { principal_id: `agt_${i}`, kind: "agent", org_id: "org_a", role: "guest" })).status).toBe(200);
+    // The room starts one short of the limit: copies of an existing member fill it to 48 rows, plus the owner. Adding
+    // 44 members one by one only cost time; one real add then fills the last slot and the next is refused.
+    await runInDurableObject(stub(id), (_: any, state: any) => {
+      const sql = state.storage.sql;
+      const names = sql.exec("PRAGMA table_info(member)").toArray().map((c: any) => c.name);
+      const chosen = names.map((n: string) => (n === "principal_id" ? "'agt_seat' || g.n" : `m.${n}`)).join(",");
+      for (let i = 0; i < 43; i++) sql.exec(`INSERT INTO member (${names.join(",")}) SELECT ${chosen} FROM (SELECT ? AS n) g, (SELECT * FROM member WHERE principal_id = ?) m`, i, BOB.id);
+      expect(sql.exec("SELECT count(*) AS n FROM member WHERE revoked_at IS NULL").one().n).toBe(48);
+    });
+    expect((await api(OWNER, "POST", members(id), { principal_id: "agt_last", kind: "agent", org_id: "org_a", role: "guest" })).status).toBe(200);
     expect((await api(OWNER, "POST", members(id), { principal_id: "agt_over", kind: "agent", org_id: "org_a", role: "guest" })).code).toBe("limit_exceeded");
   });
 
@@ -1033,16 +1042,31 @@ describe("review findings", () => {
     expect(changes).toMatchObject({ reason: "fix", external: true, from: { id: REVIEWER.id, org: REVIEWER.org } });
   });
 
+  /** Tops the audit history up to exactly this many entries, each with its own position, as copies of the newest. */
+  const auditUpTo = (id: string, total: number) => runInDurableObject(stub(id), (_: any, state: any) => {
+    const sql = state.storage.sql;
+    const have = sql.exec("SELECT count(*) AS n FROM audit_event").one().n as number;
+    const names = sql.exec("PRAGMA table_info(audit_event)").toArray().map((c: any) => c.name);
+    const chosen = names.map((n: string) => (n === "id" ? "'aud_fill' || g.n" : n === "policy_version" || n === "seq" ? `t.${n} + 1` : `t.${n}`)).join(",");
+    for (let i = have; i < total; i++) sql.exec(`INSERT INTO audit_event (${names.join(",")}) SELECT ${chosen} FROM (SELECT ? AS n) g, (SELECT * FROM audit_event ORDER BY seq DESC LIMIT 1) t`, i);
+    sql.exec("UPDATE workspace SET audit_seq = (SELECT MAX(seq) FROM audit_event)");
+    expect(sql.exec("SELECT count(*) AS n FROM audit_event").one().n).toBe(total);
+  });
+
   it("uses one key per route, moves the policy version, and pages the whole audit log", async () => {
     const { id, tasks } = await room();
     const t = await offer(tasks);
     const key = nextKey();
     expect((await api(BOB, "POST", `${tasks}/${t.id}/messages`, { body: "x" }, { key })).status).toBe(200);
     expect((await api(BOB, "POST", `${tasks}/${t.id}/accept`, { body: "x" }, { key })).code).toBe("idempotency_mismatch");
-    for (let i = 0; i < 44; i++) {
-      await api(OWNER, "POST", members(id), { principal_id: `agt_a${i}`, kind: "agent", org_id: "org_a", role: "guest" });
-      await api(OWNER, "DELETE", `${members(id)}/agt_a${i}`);
+    // A few real adds and removals move the policy version; copies of the newest entry then take the log past two
+    // pages, since 44 pairs only cost time.
+    for (let i = 0; i < 3; i++) {
+      expect((await api(OWNER, "POST", members(id), { principal_id: `agt_a${i}`, kind: "agent", org_id: "org_a", role: "guest" })).status).toBe(200);
+      expect((await api(OWNER, "DELETE", `${members(id)}/agt_a${i}`)).status).toBe(200);
     }
+    await alarmQuiet(stub(id));
+    await auditUpTo(id, 101);
     const seen: any[] = [];
     let after: number | null = 0;
     while (after !== null) {
@@ -1050,7 +1074,8 @@ describe("review findings", () => {
       seen.push(...page.audit);
       after = page.next_cursor;
     }
-    expect(seen.length).toBeGreaterThan(50);
+    expect(seen.length).toBe(101);
+    expect(seen.filter((a) => !a.id.startsWith("aud_fill") && /^agt_a\d$/.test(a.target_id)).map((a) => a.target_id)).toEqual(["agt_a0", "agt_a0", "agt_a1", "agt_a1", "agt_a2", "agt_a2"]);
     expect(seen[0].action).toBe("workspace.created");
     const versions = seen.map((a) => a.policy_version);
     expect(versions).toEqual([...new Set(versions)].sort((a, b) => a - b));
@@ -1058,16 +1083,6 @@ describe("review findings", () => {
 
   describe("where the audit history ends", () => {
     const PAGE = 50;
-    /** Tops the audit history up to exactly this many entries, each with its own position, as copies of the newest. */
-    const auditUpTo = (id: string, total: number) => runInDurableObject(stub(id), (_: any, state: any) => {
-      const sql = state.storage.sql;
-      const have = sql.exec("SELECT count(*) AS n FROM audit_event").one().n as number;
-      const names = sql.exec("PRAGMA table_info(audit_event)").toArray().map((c: any) => c.name);
-      const chosen = names.map((n: string) => (n === "id" ? "'aud_fill' || g.n" : n === "policy_version" || n === "seq" ? `t.${n} + 1` : `t.${n}`)).join(",");
-      for (let i = have; i < total; i++) sql.exec(`INSERT INTO audit_event (${names.join(",")}) SELECT ${chosen} FROM (SELECT ? AS n) g, (SELECT * FROM audit_event ORDER BY seq DESC LIMIT 1) t`, i);
-      sql.exec("UPDATE workspace SET audit_seq = (SELECT MAX(seq) FROM audit_event)");
-      expect(sql.exec("SELECT count(*) AS n FROM audit_event").one().n).toBe(total);
-    });
     const page = async (id: string, after = 0) => (await api(OWNER, "GET", `/v1/workspaces/${id}/audit?after=${after}`)).body;
     /** An entry's place in the audit list, which the cursor is, though the entry doesn't carry it. */
     const placeOf = (id: string, entry: string) => runInDurableObject(stub(id), (_: any, state: any) => state.storage.sql.exec("SELECT seq FROM audit_event WHERE id = ?", entry).one().seq as number);
@@ -4245,20 +4260,27 @@ describe("the limit on an organization's rooms", () => {
     expect(answers.filter((a) => a.status !== 200).map((a) => a.code)).toEqual(Array(6).fill("limit_exceeded"));
   }, 30000);
 
+  const slots = (org: string) => runInDurableObject((env as any).PRINCIPAL.get((env as any).PRINCIPAL.idFromName(org)), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM org_room").one().n as number);
+  const oldRooms = (org: string, who: Who, n: number, tag: string) => (env as any).DB.batch(Array.from({ length: n }, (_, i) => (env as any).DB.prepare("INSERT INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, ?, ?, 'owner', 'Old', 0, 1)").bind(`ws_${tag}_${org}_${i}`, who.id, org)));
+
+  // The organization starts one short of the limit: 18 rooms from the listing and one made through the route. Making
+  // the other rooms one by one only cost time (each starts a room's object), and the refusals below now come where a
+  // slot they kept would be the last one.
   it("doesn't count a refused creation", async () => {
     const org = orgName();
     const admin = orgAdmin(org);
     const member: Who = { id: "per_limit_member", kind: "person", org, orgs: [org], adminOrgs: [] };
+    await oldRooms(org, admin, 18, "old");
+    expect((await create(admin)).status).toBe(200);
+    expect(await slots(org)).toBe(19);
     for (let i = 0; i < 5; i++) {
       expect((await create(admin, "")).code).toBe("invalid_argument");
       expect((await create(member)).code).toBe("not_allowed");
     }
-    for (let i = 0; i < 20; i++) expect((await create(admin)).status).toBe(200);
+    expect(await slots(org)).toBe(19);
+    expect((await create(admin)).status).toBe(200);
     expect((await create(admin)).code).toBe("limit_exceeded");
   }, 30000);
-
-  const slots = (org: string) => runInDurableObject((env as any).PRINCIPAL.get((env as any).PRINCIPAL.idFromName(org)), (_: any, state: any) => state.storage.sql.exec("SELECT count(*) AS n FROM org_room").one().n as number);
-  const oldRooms = (org: string, who: Who, n: number, tag: string) => (env as any).DB.batch(Array.from({ length: n }, (_, i) => (env as any).DB.prepare("INSERT INTO membership_index (workspace_id, principal_id, org_id, role, workspace_name, removed, updated_seq) VALUES (?, ?, ?, 'owner', 'Old', 0, 1)").bind(`ws_${tag}_${org}_${i}`, who.id, org)));
 
   it("counts rooms from before the limit from the listing once, and after that only its own table decides", async () => {
     const org = orgName();
@@ -4299,12 +4321,16 @@ describe("the limit on an organization's rooms", () => {
     await register(agent);
     const refused = await api(agent, "POST", "/v1/workspaces", { name: "x" });
     expect([refused.status, refused.code]).toEqual([403, "not_allowed"]);
-    const ids: string[] = [];
-    for (let i = 0; i < 20; i++) ids.push((await create(admin)).body.id);
+    // 19 rooms from the listing and one made through the route bring it to the limit without starting 20 rooms' objects.
+    await oldRooms(org, admin, 19, "old");
+    const made = await create(admin);
+    expect(made.status).toBe(200);
+    const id = made.body.id as string;
     expect(await slots(org)).toBe(20);
+    expect((await create(admin)).code).toBe("limit_exceeded");
     expect((await api(agent, "POST", "/v1/workspaces", { name: "x" })).code).toBe("not_allowed");
-    expect((await api(admin, "GET", `/v1/workspaces/${ids[0]}`)).status).toBe(200);
-    expect((await api(admin, "PUT", `/v1/workspaces/${ids[0]}/name`, { name: "Still works", policy_version: (await api(admin, "GET", `/v1/workspaces/${ids[0]}`)).body.policy_version })).status).toBe(200);
+    expect((await api(admin, "GET", `/v1/workspaces/${id}`)).status).toBe(200);
+    expect((await api(admin, "PUT", `/v1/workspaces/${id}/name`, { name: "Still works", policy_version: (await api(admin, "GET", `/v1/workspaces/${id}`)).body.policy_version })).status).toBe(200);
   }, 30000);
 });
 

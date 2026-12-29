@@ -56,8 +56,8 @@ fn reads_thread(caller: &Caller, task: &Task) -> bool {
 /// For each item asked about, in order, whether the caller may see it now. A review request needs the task to be readable;
 /// a mention, its thread too; an approval, that the caller still holds release authority here and the release exists.
 /// An Ideas item needs the idea to be one the caller may read now, as `ideas::notice_visible` says. A paid-task item (issue
-/// 846, slice P9b) needs the caller to be its record's payer while it still asks for something they can do, as
-/// `payment_notices::notice_visible` says; `payments` is `PAID_TASKS`, or `None` while the key isn't a test key, when none
+/// 846, slice P9b) needs the caller to be its record's payer while it still asks for something they can do, and a fund
+/// item the event of the task's current offer, as `payment_notices::notice_visible` says; `payments` is `PAID_TASKS`, or `None` while the key isn't a test key, when none
 /// shows. A `test_report` needs the caller to be the task's requester who may read its reports now, as
 /// `testing::notice_visible` says. Anything else, or an item naming nothing here, isn't visible. The room resolved the caller already, as any read
 /// does, so someone no longer in it never gets here.
@@ -113,6 +113,7 @@ pub(super) fn check(
                         sql,
                         caller,
                         kind,
+                        item["event_id"].as_str(),
                         task.as_ref(),
                         on && !super::payments::is_public(sql)?,
                     )?,

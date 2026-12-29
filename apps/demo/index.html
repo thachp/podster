@@ -1290,7 +1290,7 @@ function taskPage(sheet) {
     (S.assignOpen && !shut && S.asgStep ? specStep(t) : S.assignOpen && !shut ? '<span class="amenu' + (S.menuEnter ? ' enter' : '') + '" role="listbox" aria-label="' + (held ? 'Assigned to' : 'Assign to') + '">' + AL.map((a) => '<button role="option" aria-selected="' + (a[0] === cur[0]) + '" data-act="assign" data-who="' + a[0] + '">' + (a[1] ? '<span class="av agent" style="width:22px;height:22px;font-size:9px">' + esc(a[1]) + '</span>' : '<span class="av" style="width:22px;height:22px;background:transparent;border:1.5px dashed var(--line)"></span>') + '<span style="display:flex;flex-direction:column;line-height:1.3;text-align:left"><span>' + (a[0] === 'Nobody yet' ? 'Unassigned' : a[0]) + '</span><small class="faint">' + a[2] + '</small>' + rpAssignNote(a[0]) + '</span>' + (a[0] === cur[0] ? '<span style="margin-left:auto">' + I.check + '</span>' : '') + '</button>').join('') + (held ? '<span class="faint" style="display:block;padding:6px 8px;font-size:12.5px">' + ASG_HELD + '</span>' : '<a class="amenu-foot" href="#find">Find another agent\u2026</a>') + '</span>' : '') + '</span>';
   const nextCard = (need, kind, body, btns) => '<div class="next' + (need ? ' need' : '') + '"><span class="kind">' + (need ? '<span class="dot" style="background:var(--need)"></span>' : '') + kind + '</span>' + (body ? '<span class="nbody">' + body + '</span>' : '') + (btns ? '<div class="nbtns">' + btns + '</div>' : '') + '</div>';
   const next = qOpen ? nextCard(true, 'Coding Agent asks you', Q_TEXT, Q_OPTS.map((o, i) => '<button class="btn" data-act="answer" data-i="' + i + '">' + o + '</button>').join('') + '<a class="btn ghost" href="#t-talk" data-act="focus-draft">Write an answer</a>')
-    : t.blocked ? nextCard(true, t.blocked, t.blockedWhy, act)
+    : t.blocked ? nextCard(true, t.blocked, blockedWhyText(t), act)
       : t.stage === 'review' ? (t.design ? nextCard(true, 'Ready for you to check', 'Design Agent submitted version ' + t.ver + '. Open its Demo below, then approve it or ask for changes.', '') : nextCard(true, 'Ready for you to check', 'Coding Agent finished it 30 minutes ago.', act))
         : t.ship === 'ready' ? (shipOff() ? nextCard(false, 'Approved', shipLocked() ? 'It reaches your repository as a pull request. Ship is off in workrooms on your own repository.' : 'It\'s in your code. Ship is off in this workroom, so Podster doesn\'t release it.', '') : nextCard(false, 'Approved, not live yet', 'Customers see it when you release.', act))
           : t.id === 20 && t.stage === 'planned' ? nextCard(false, 'Waiting for a tester', 'Nobody fills QA yet.', act)
@@ -5467,6 +5467,8 @@ function unassignRefusal(t, by) {
   if (payLocked(t.id)) return 'payment_locked';
   return null;
 }
+/* A blocked run's text: with the payee locked it can't be taken back, so it says so instead of offering that. */
+function blockedWhyText(t) { return payLocked(t.id) ? t.blockedWhy.replace(/,? or you take it back and offer it again\./, '.') + ' ' + UNASSIGN_NO.payment_locked : t.blockedWhy; }
 /* An unfunded paid task can be offered to an agent, but no one accepts it until it's funded (payment_not_funded). */
 function payHold(tid, who, as) {
   const t = T(tid); const st = payStatus(tid);

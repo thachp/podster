@@ -52,6 +52,10 @@ module.exports = () => {
   // 7. Take the task back (a blocked run) is this command too: its refusals, and only for those who may.
   S.as = 'elena'; Object.assign(t19, { who: 'Coding Agent', av: '</>', stage: 'building', blocked: 'Coding Agent is paused', blockedWhy: 'x' }); S.pay.rec[19] = { status: 'funded', amt: 8000, payee: 'Sam Rivera', funded: 'Mon', reason: null };
   S.q.state = 'answered'; S.drawer = 19; S.taskId = 19; S.assignOpen = false; __t.render(); if (html.indexOf('data-act="take-back"') < 0) fail('owner gets Take the task back');
+  // The blocked text is true to the lock: locked, it says it can't be taken back; unlocked, today's text.
+  const WHY = 'Sam Rivera paused it 2 days ago. The task waits until Sam resumes it, or you take it back and offer it again.'; t19.blockedWhy = WHY; __t.render();
+  if (html.indexOf('take it back and offer it again') >= 0 || html.indexOf('The task waits until Sam resumes it. ' + LOCKED) < 0) fail('locked blocked text');
+  S.pay.rec[19].status = 'refunded'; __t.render(); if (html.indexOf(WHY) < 0 || html.indexOf(LOCKED) >= 0) fail('unlocked blocked text'); S.pay.rec[19].status = 'funded';
   S.toast = ''; click({ act: 'take-back', id: '19' }); if (S.toast !== LOCKED || !t19.blocked || t19.who !== 'Coding Agent') fail('take-back ignores the lock: ' + S.toast);
   S.as = 'marco'; S.drawer = 19; __t.render(); if (html.indexOf('data-act="take-back"') >= 0) fail('member gets Take the task back');
   // 8. The rule itself, for actors the page can't play: an agent requester only from an offer; never the assignee; an agent stored as admin is a guest.

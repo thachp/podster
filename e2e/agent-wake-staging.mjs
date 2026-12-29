@@ -13,7 +13,9 @@
 // - WK-04 G's own credential has no public way to the person route: the dashboard route wants a session, the API's own
 //   route isn't public, and G's tools have no such tool. The API's 403 not_allowed for an agent is behind the gateway.
 // - WK-05 Wake's egress policy: an IP address (loopback, private, link-local), localhost, http and a non-URL are refused.
-// - WK-06 A disconnected agent (G2) answers 403 agent_disconnected to set and clear, from its admin and its controller.
+// - WK-06 A disconnected agent (G2) answers 403 agent_disconnected to set and clear from its admin. Its former controller
+//   gets 404 agent_not_found, because the disconnect ended the link (the architect's ruling of 2026-12-29).
+//   `--disconnect-only` runs just this, with two sign-ups.
 // - WK-07 A body over 4 KB is refused.
 // - WK-08 The record's reason (admin or controller) has no public read, so it isn't checked here.
 //
@@ -28,14 +30,17 @@ import { mkdirSync, writeFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: PODSTER_E2E_SIGNUP_SECRET=... node agent-wake-staging.mjs");
+  console.log("usage: PODSTER_E2E_SIGNUP_SECRET=... node agent-wake-staging.mjs [--disconnect-only]");
   console.log("Checks PR 1433 (a person sets an agent's wake) on staging through the public gateway with four new test people and two agents, then cleans up.");
+  console.log("--disconnect-only runs only WK-06, the disconnected-agent checks, with two sign-ups (A and C) and one agent (G2).");
   console.log("A test sign-up answering 429 stops the run and prints its reset time.");
   console.log("Exits 1 when any check fails or errors, the run stops, or a clean-up step fails.");
   process.exit(0);
 }
-if (argv.length > 0) {
-  console.error(`unknown argument ${JSON.stringify(argv[0])}; try --help`);
+const only = argv[0] === "--disconnect-only";
+const unknown = argv.filter((a) => a !== "--disconnect-only");
+if (unknown.length > 0 || argv.length > 1) {
+  console.error(`unknown argument ${JSON.stringify(unknown[0] ?? argv[1])}; try --help`);
   process.exit(2);
 }
 const { Target, Person, McpAgent } = await import("./lib.mjs");
@@ -103,19 +108,23 @@ try {
   };
   C = await newPerson("qawk-controller");
   await join(C, "admin");
-  G = await McpAgent.connect(T, C, "qawk G", { org: OA });
-  agents.push(G);
+  if (!only) {
+    G = await McpAgent.connect(T, C, "qawk G", { org: OA });
+    agents.push(G);
+  }
   G2 = await McpAgent.connect(T, C, "qawk G2", { org: OA });
   agents.push(G2);
   // C keeps the link made while an admin, and stops being one: a controller and nothing more.
   const demoted = await A.dash("PUT", `/orgs/${OA}/members/${C.id}`, { role: "member" });
   if (!demoted.ok) throw new Error(`demote C: HTTP ${demoted.status} ${demoted.code ?? ""}`);
-  M = await newPerson("qawk-member");
-  await join(M, "member");
-  X = await newPerson("qawk-outsider");
-  await X.useNewOrg(`qawk other ${stamp}`);
-  OX = X.org;
-  Object.assign(ids, { OA, OX, G: G.id, G2: G2.id });
+  if (!only) {
+    M = await newPerson("qawk-member");
+    await join(M, "member");
+    X = await newPerson("qawk-outsider");
+    await X.useNewOrg(`qawk other ${stamp}`);
+    OX = X.org;
+  }
+  Object.assign(ids, { OA, ...(only ? {} : { OX, G: G.id }), G2: G2.id });
   log("setup", JSON.stringify(ids), `C demoted=${demoted.status}`);
 
   const path = (agent) => `/agents/${agent.id}/wake`;
@@ -128,6 +137,8 @@ try {
     return { wake: r.body?.wake ?? null, hasSecret: /whsec_/.test(JSON.stringify(r.body)) };
   };
 
+  // --disconnect-only skips WK-01 to WK-05 and WK-07, which need G, M and X.
+  if (!only) {
   // ---- WK-01: the controller ----
   let referenceKeys = null;
   await step("WK-01", "The controller sets and clears the wake", async () => {
@@ -247,6 +258,8 @@ try {
       `bytes=${JSON.stringify(big).length} status=${r.status} code=${r.code ?? "-"} wake unchanged=${await unchanged()}`);
   });
 
+  }
+
   // ---- WK-06: a disconnected agent ----
   await step("WK-06", "A disconnected agent is refused agent_disconnected", async () => {
     await G2.close();
@@ -265,14 +278,16 @@ try {
     rec("WK-06a", "Set and clear on a disconnected agent answer 403 agent_disconnected to its organization's admin",
       gone && refusedAs(answers.adminSet) && refusedAs(answers.adminClear),
       `disconnect=${d.status} status after=${read.body?.status ?? read.status} ${shown("adminSet", "adminClear")}`);
-    // The API spec expects its former controller to get agent_disconnected too. Through the gateway, a disconnect deletes
-    // the agent's identity links (revokeCredentials), so the person no longer holds the link that made them its controller.
-    rec("WK-06b", "Set and clear on a disconnected agent answer 403 agent_disconnected to the controller who linked it",
-      gone && refusedAs(answers.controllerSet) && refusedAs(answers.controllerClear),
+    // The architect's ruling of 2026-12-29 on WK-06b: a disconnect deletes the agent's identity links (revokeCredentials), so
+    // its former controller is no longer its controller and gets agent_not_found, which fails closed. Only its organization's
+    // admins, whose authority doesn't rest on a link, get agent_disconnected.
+    const notFound = (r) => r.status === 404 && r.code === "agent_not_found";
+    rec("WK-06b", "Set and clear on a disconnected agent answer 404 agent_not_found to its former controller (ruling of 2026-12-29)",
+      gone && notFound(answers.controllerSet) && notFound(answers.controllerClear),
       `${shown("controllerSet", "controllerClear")}`);
   });
 
-  rec("WK-08", "The wake record's reason (admin or controller)", null, "skipped: agent.wake_set and agent.wake_cleared have no public read; the API spec covers the reasons");
+  if (!only) rec("WK-08", "The wake record's reason (admin or controller)", null, "skipped: agent.wake_set and agent.wake_cleared have no public read; the API spec covers the reasons");
 } catch (e) {
   if (e instanceof Stop) {
     stopped = e.message;

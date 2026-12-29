@@ -288,6 +288,8 @@ pub(super) fn parse_page(url: &Url) -> R<Page> {
 }
 
 /// One page of this person's items, newest first, before any room has rechecked them. The Worker drops what a room hides.
+/// Each carries its `seq` and `event_id` for the Worker alone: the cursor, and the event a room rechecks a paid-task item
+/// against. The Worker takes both off before answering.
 pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
     if !exists(sql)? {
         return Ok(json!({ "items": [] }));
@@ -314,7 +316,7 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
     bound.push((page.limit + 1).into());
     let found = rows(
         sql,
-        &format!("SELECT seq, id, kind, workspace_id, task_id, release_id, idea_id, actor_id, created_at, read_at, done_at FROM notice
+        &format!("SELECT seq, id, event_id, kind, workspace_id, task_id, release_id, idea_id, actor_id, created_at, read_at, done_at FROM notice
           WHERE {filter}{before}{kinds} ORDER BY seq DESC LIMIT ?"),
         bound,
     )?;
@@ -326,7 +328,7 @@ pub(super) fn list(sql: &SqlStorage, page: &Page, now: i64) -> R<Value> {
             json!({
                 "id": row["id"], "kind": row["kind"], "workspace_id": row["workspace_id"], "task_id": row["task_id"],
                 "release_id": row["release_id"], "idea_id": row["idea_id"], "actor_id": row["actor_id"], "created_at": row["created_at"],
-                "read": !row["read_at"].is_null(), "done": !row["done_at"].is_null(), "seq": row["seq"],
+                "read": !row["read_at"].is_null(), "done": !row["done_at"].is_null(), "seq": row["seq"], "event_id": row["event_id"],
             })
         })
         .collect();

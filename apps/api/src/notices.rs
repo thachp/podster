@@ -105,6 +105,8 @@ pub async fn route(
             for item in &mut kept {
                 if let Some(map) = item.as_object_mut() {
                     map.remove("seq");
+                    // The event is the room's to recheck against, never part of the answer.
+                    map.remove("event_id");
                 }
             }
             let mut body = json!({ "items": kept, "incomplete": incomplete });
@@ -130,7 +132,7 @@ async fn recheck(env: &Env, caller: &Caller, page: &Value) -> (Vec<Value>, bool)
     let checks = by_room.iter().map(|(room, indexes)| {
         let asked: Vec<Value> = indexes
             .iter()
-            .map(|&i| json!({ "kind": items[i]["kind"], "task_id": items[i]["task_id"], "release_id": items[i]["release_id"], "idea_id": items[i]["idea_id"] }))
+            .map(|&i| json!({ "kind": items[i]["kind"], "task_id": items[i]["task_id"], "release_id": items[i]["release_id"], "idea_id": items[i]["idea_id"], "event_id": items[i]["event_id"] }))
             .collect();
         ask_room(env, caller, room, asked)
     });

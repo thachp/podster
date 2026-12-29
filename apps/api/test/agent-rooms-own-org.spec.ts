@@ -1,4 +1,4 @@
-import { env, SELF } from "cloudflare:test";
+import { env, runInDurableObject, SELF } from "cloudflare:test";
 import { importJWK, SignJWT } from "jose";
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
 import { alarmPass, alarmQuiet, manualAlarms } from "./alarm";
@@ -18,10 +18,10 @@ const ORG_B = `org_ro_b_${run}`;
 const admin = (org: string, id = `per_ro_admin_${org}`): Who => ({ id, kind: "person", org, orgs: [org], adminOrgs: [org] });
 const OWNER = admin(ORG_A, `per_ro_owner_${run}`);
 
-async function assertion(who: Who) {
+async function assertion(who: Who, extra: object = {}) {
   const now = Math.floor(Date.now() / 1000);
   const claims = who.kind === "person"
-    ? { kind: "person", org: who.org, orgs: who.orgs ?? [who.org], admin_orgs: who.adminOrgs ?? [], org_since: Object.fromEntries((who.orgs ?? [who.org]).map((o) => [o, 1])) }
+    ? { kind: "person", org: who.org, orgs: who.orgs ?? [who.org], admin_orgs: who.adminOrgs ?? [], org_since: Object.fromEntries((who.orgs ?? [who.org]).map((o) => [o, 1])), ...extra }
     : { kind: "agent", org: who.org, gen: 1 };
   return new SignJWT(claims)
     .setProtectedHeader({ alg: "EdDSA", kid: "test" }).setIssuer("podster-gateway").setSubject(who.id).setAudience("podster-api")
@@ -29,8 +29,10 @@ async function assertion(who: Who) {
 }
 
 let keys = 0;
-async function api(who: Who, method: string, path: string, body?: unknown) {
-  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who) };
+/** `naming` is the person the gateway's directory says belongs to ORG_A, as it states when a room adds or names one. */
+async function api(who: Who, method: string, path: string, body?: unknown, naming?: string) {
+  const extra = naming ? { target_member: { person: naming, orgs: { [ORG_A]: 1 } } } : {};
+  const headers: Record<string, string> = { "content-type": "application/json", "x-podster-assertion": await assertion(who, extra) };
   if (method !== "GET") headers["idempotency-key"] = `ro-key-${run}-${++keys}`;
   const res = await SELF.fetch(`https://api.internal${path}`, { method, headers, body: method === "GET" ? undefined : JSON.stringify(body ?? {}) });
   const text = await res.text();
@@ -134,5 +136,40 @@ describe("own_org on oversight rooms", () => {
     await alarmPass(stub(id));
     expect(await oversightRows(admin(ORG_B), id)).toEqual([]);
     expect((await oversee(admin(ORG_B), id, external)).code).toBe("workspace_not_found");
+  });
+});
+
+describe("own_org after the room changes hands", () => {
+  const both: Who = { id: `per_ro_both2_${run}`, kind: "person", org: ORG_A, orgs: [ORG_A, ORG_B], adminOrgs: [ORG_A, ORG_B] };
+  /** For a person who administers both organizations and isn't in the room: each row's own_org and oversight agree. */
+  async function agrees(id: string, own: Who, external: Who) {
+    const rows = await oversightRows(both, id);
+    expect(rows.map((r: any) => [r.agent_id, r.own_org]).sort()).toEqual([[external.id, false], [own.id, true]].sort());
+    expect((await oversee(both, id, own)).code).toBe("workspace_not_found");
+    expect((await oversee(both, id, external)).status).toBe(200);
+    expect((await agentRow(admin(ORG_A), own, id)).own_org).toBe(true);
+    expect((await agentRow(admin(ORG_B), external, id)).own_org).toBe(false);
+  }
+
+  it("agrees with oversight after the owner hands the room to an admin", async () => {
+    const { id, own, external } = await scene();
+    const helper: Who = { id: `per_ro_helper_${run}`, kind: "person", org: ORG_A, orgs: [ORG_A] };
+    const added = await api(OWNER, "POST", `/v1/workspaces/${id}/members`, { principal_id: helper.id, kind: "person", org_id: ORG_A, role: "admin", policy_version: await policyVersion(id) }, helper.id);
+    expect(added.status, added.text).toBe(200);
+    const done = await api(OWNER, "POST", `/v1/workspaces/${id}/owner/transfer`, { to: helper.id, policy_version: await policyVersion(id) }, helper.id);
+    expect(done.status, done.text).toBe(200);
+    await alarmPass(stub(id));
+    await agrees(id, own, external);
+  });
+
+  it("agrees with oversight after an admin of the organization recovers a room whose owner left", async () => {
+    const { id, own, external } = await scene();
+    const left = await runInDurableObject(stub(id), (instance: any) => instance.fetch(new Request("https://workspace/internal/org-departure", { method: "POST", body: JSON.stringify({ person: OWNER.id, org: ORG_A, left_at: Date.now(), actor: "per_ro_remover" }) })));
+    expect((left as Response).status).toBe(200);
+    const successor: Who = { id: `per_ro_successor_${run}`, kind: "person", org: ORG_A, orgs: [ORG_A] };
+    const done = await api(admin(ORG_A), "POST", `/v1/workspaces/${id}/owner/recover`, { to: successor.id, expected_owner: OWNER.id }, successor.id);
+    expect(done.status, done.text).toBe(200);
+    await alarmPass(stub(id));
+    await agrees(id, own, external);
   });
 });

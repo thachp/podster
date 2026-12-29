@@ -151,12 +151,16 @@ export type ReleasePlan =
   | { kind: "private" }
   | { kind: "archived" }
   | { kind: "nothing-new"; staticEnv?: boolean }
-  | { kind: "unchecked" }
+  /**
+   * `hidden`: the server shows this viewer no release status (a merge-only viewer), so reloading wouldn't help. `behind`: the
+   * preview doesn't hold the newest merge, which Update preview still builds, beside what this step says (the demo's panel).
+   */
+  | { kind: "unchecked"; hidden?: true; behind?: ShipTask }
   | { kind: "make-preview" }
   | { kind: "update-preview"; task: ShipTask }
   | { kind: "wait-preview" }
-  | { kind: "waiting"; release: TaskRelease; task: ShipTask; build: string | null }
-  | { kind: "going-live"; release: TaskRelease; task: ShipTask }
+  | { kind: "waiting"; release: TaskRelease; task: ShipTask; build: string | null; behind?: ShipTask }
+  | { kind: "going-live"; release: TaskRelease; task: ShipTask; behind?: ShipTask }
   | { kind: "from-preview"; serving: PreviewRelease & { build_id: string }; task: ShipTask | null; included: number; storage: boolean; env: EnvPending | null; envOnly: boolean }
   /** `previewsOn` marks the one direct release offered while previews are on: the variables only, of what customers have. */
   | { kind: "direct"; task: ShipTask & { mergeSha: string }; env: EnvPending | null; envOnly: boolean; previewsOn?: true }
@@ -241,7 +245,7 @@ function standOf(task: ShipTask): ReleasePlan | null {
   if (stand === "live") return { kind: "nothing-new" };
   if (stand === "waiting" && release) return { kind: "waiting", release, task, build: null };
   if (stand === "going-live" && release) return { kind: "going-live", release, task };
-  if (stand === "unknown") return { kind: "unchecked" };
+  if (stand === "unknown") return task.release.kind === "hidden" ? { kind: "unchecked", hidden: true } : { kind: "unchecked" };
   return null;
 }
 
@@ -273,9 +277,10 @@ function fromPreview(preview: Preview | null, tasks: ShipTask[], failedChecks: n
   const behind = newest !== null && previewPlace(newest, serving, servedAt) !== "in-preview" ? newest : null;
   if (behind) {
     // A release of that newest merge already asked for or going live (the demo's order, and the no-preview path above) is
-    // shown as it is, never a second ask through Update preview; one whose release Ship couldn't read is unchecked.
+    // shown as it is, never as a release still to ask for; one whose release Ship couldn't read is unchecked. Update
+    // preview stays offered beside it, as the demo's preview panel offers it whenever the preview is behind.
     const stand = standOf(behind);
-    if (stand?.kind === "waiting" || stand?.kind === "going-live" || stand?.kind === "unchecked") return stand;
+    if (stand?.kind === "waiting" || stand?.kind === "going-live" || stand?.kind === "unchecked") return { ...stand, behind };
     return { kind: "update-preview", task: behind };
   }
   if (serving.build_id === null) return { kind: "unchecked" };

@@ -3023,7 +3023,7 @@ function overlays() {
       ['payOtherPayer', 'A human admin pays for a task', 'Dana Kim, a human admin, pays for #19. Elena sees the amount and where it is, and only Dana can fund or release it.', 'board', 'See it on the Board'],
       ['payPreReview', 'Work approved before payment reviews', 'Approved work from before Podster recorded reviews for payments can\'t be released. Elena asks for changes and approves again.', 'board', 'See it on the Board'],
       ['payTransferUnknown', 'Stripe doesn\'t answer a transfer', 'An operator\'s confirm gets no answer. Confirming again repeats the same transfer, never a second one.', 'ops', 'See it as an operator'],
-      ['ownerOnly', 'You linked an agent but aren\'t an admin', 'Sam linked Coding Agent but is a member, not an admin, of Rivera Labs. Your agents offers him Disconnect and its wake address for it, and nothing else: reconnecting, renaming and archiving stay with admins.', 'k-agents', 'Try it as Sam'],
+      ['ownerOnly', 'You linked an agent but aren\'t an admin', 'Sam linked Coding Agent but is a member, not an admin, of Rivera Labs. Your agents offers him Disconnect and its wake address for it: reconnecting, renaming and archiving stay with admins.', 'k-agents', 'Try it as Sam'],
       ['payLinkExpired', 'Sam\'s Stripe link expires', 'Sam comes back from an expired payout link. His Account offers a fresh one.', 'k-me', 'Try it as Sam'],
       ['payOff', 'Paid tasks are switched off', 'New budgets, funding and releases wait. Refunds and what\'s already funded still work.', 'board', 'See it on the Board'],
       ['paused', 'Sam pauses Coding Agent', 'It still holds \u201cShow order totals per day\u201d. The card turns orange and you can take the task back.', 'board', 'See it on the Board'],
@@ -3422,62 +3422,85 @@ register({
 // == feature: Agent wake ==
 /* ---------- An agent's wake address, set or cleared by a person (setAgentWake, deleteAgentWake) ----------
    The architect's ruling of 2026-12-29 (PR 1433; ARCHITECTURE.md "set by the owning organization"). PUT and DELETE
-   /v1/agents/{agent}/wake are for the agent's controller (the person who linked it) and the admins of its organization, the
-   same people as its work-log settings. Anyone else, members and other organizations' admins included, gets 404
-   agent_not_found, so the section is never drawn for them, and never in a workroom. The agent keeps its own setWake.
+   /v1/agents/{agent}/wake are for the agent's controller (the person who linked it, while they're in its organization) and
+   the admins of its organization, the same people as its work-log settings. Anyone else, members and other organizations'
+   admins included, gets 404 agent_not_found, so the section is never drawn for them, and never in a workroom. The agent
+   keeps its own setWake.
    - The address goes through the wake egress policy: a public https address on a domain name, with no IP address, port,
-     user name, password or #fragment, and no local or reserved name (localhost, .local, .internal, .example, podster.dev
-     ...), or 400 invalid_wake_url, shown as one plain refusal. The wait between wakes is 1 minute to 1 day, 15 minutes when
-     left out.
+     user name, password or #fragment, no local or reserved name (localhost, .local, .internal, .example, podster.dev ...),
+     and at most 2,048 bytes once normalized, or 400 invalid_wake_url, shown as one plain refusal. The wait between wakes is
+     1 minute to 1 day, 15 minutes when left out.
    - Setting replaces the agent's one wake, whoever set it, makes a new signing secret and turns it back on. The answer
      carries the secret once: shown with Copy, cleared by "I've copied it", any other action here or leaving the page, and
      never shown again. Clearing deletes the address and its secret.
-   - No person route reads the wake back, so the page shows an address only from the answer to a set made here, and says
-     plainly that it can't show one set before.
-   - A disconnected agent can't have it set or cleared (403 agent_disconnected), and the disconnect cleared it.
+   - Admins read the current wake from getAgent's `wake` (address, wait, on or off, last sent, failures in a row; off after
+     3 failed sends). A controller who isn't an admin has no read, so the page says it can't show an address set before and
+     shows one only from the answer to a set made here.
+   - A disconnected agent can't have it set or cleared (403 agent_disconnected), and the disconnect cleared it. The disconnect
+     also ends the controller's link (ruling WK-06b), so a linker who isn't an admin gets 404 and the section is gone for him.
    - Podster records who set or cleared it as an admin or as its controller (an admin who also controls it counts as an
-     admin), by ID only, never the address or the secret. */
+     admin), by ID only, never the address or the secret, up to six changes per person an hour. */
 const WAKE_WAITS = [['60', '1 minute'], ['300', '5 minutes'], ['900', '15 minutes'], ['3600', '1 hour'], ['86400', '1 day']];
 const WAKE_SECRETS = ['whsec_6f1c0a9e3b7d42c58e0f1a2b3c4d5e6f9a8b7c6d5e4f30211f2e3d4c5b6a7980', 'whsec_0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e', 'whsec_a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9'];
 const WAKE_RESERVED = ['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'test', 'example', 'invalid', 'onion', 'arpa', 'podster.dev'];
+const WAKE_MAX_BYTES = 2048; const WAKE_MAX_FAILURES = 3;
+// The wakes admins read at load (getAgent's wake). Runner agents check their inbox themselves, so Sam's have none.
+const WAKE_SEED = {
+  notes: { url: 'https://hooks.riveralabs.co/podster/notes-agent', wait: '900', enabled: true, last: 'Today 2:41 PM', fails: 0 },
+  menu: { url: 'https://menu.bakeryonelm.co/podster/wake', wait: '300', enabled: false, last: 'Dec 16, 9:12 AM', fails: 3 }
+};
+const wakeBytes = (v) => new TextEncoder().encode(v).length;
 // The demo's copy of the egress policy (podster_egress::check_wake_url), so the refusal shows where the API would give it.
 function wakeUrlOk(raw) {
-  if (!raw || raw.length > 2048 || raw.indexOf('#') >= 0) return false;
+  if (!raw || wakeBytes(raw) > WAKE_MAX_BYTES || raw.indexOf('#') >= 0) return false;
   let u; try { u = new URL(raw); } catch (err) { return false; }
   if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
   const host = u.hostname.toLowerCase().replace(/\.$/, '');
   if (!host || host.startsWith('[') || /^[0-9.]+$/.test(host)) return false;
   const labels = host.split('.');
   if (labels.length < 2 || labels.some((l) => !l) || /^[0-9]+$/.test(labels[labels.length - 1])) return false;
-  return !WAKE_RESERVED.some((r) => host === r || host.endsWith('.' + r));
+  if (WAKE_RESERVED.some((r) => host === r || host.endsWith('.' + r))) return false;
+  return wakeBytes(u.href) <= WAKE_MAX_BYTES;
 }
 const wakeWait = (v) => (WAKE_WAITS.find((w) => w[0] === String(v)) || WAKE_WAITS[2])[1];
 // Only Coding Agent has a disconnect in the demo: "What can go wrong", or Sam disconnecting it himself as a linker.
-const wakeDisc = (id) => id === 'coder' && (!!S.trouble.wakeDisconnected || (!!S.trouble.ownerOnly && S.ownDisc === 'done'));
+const wakeDisc = (id) => id === 'coder' && !!S.trouble.wakeDisconnected;
+// Ruling WK-06b: a disconnect ends the linker's link, so a linker who isn't an admin can't reach the agent's wake at all.
+const wakeLinkGone = (id) => id === 'coder' && !!S.trouble.ownerOnly && (S.ownDisc === 'done' || !!S.trouble.wakeDisconnected);
 function wakeOf(id, name, org) {
-  if (!S.wake[id]) S.wake[id] = { name, org, set: null, cleared: false, form: false, draft: '', wait: '900', bad: '', ask: false };
+  if (!S.wake[id]) S.wake[id] = { name, org, cur: WAKE_SEED[id] ? Object.assign({}, WAKE_SEED[id]) : null, set: null, cleared: false, form: false, draft: '', wait: '900', bad: '', ask: false };
   return S.wake[id];
 }
 // Leaving the page: the shown secret is gone for good, and an open form and anything typed in it are dropped.
 function wakeLeave() { S.wakeReveal = null; for (const k in S.wake) { const E = S.wake[k]; E.form = false; E.draft = ''; E.bad = ''; E.ask = false; } }
-// by: who sees it, for the footnote: 'admin' (an admin of its organization), 'linker' (its controller, not an admin).
+// by: who sees it. 'admin' (Sam, an admin of Rivera Labs who linked it), 'org' (Elena, an admin of Bakery on Elm), or a
+// controller who isn't an admin: 'linker' (Sam in "ownerOnly") or 'marco' (Marco Diaz, who linked Menu Agent).
 function wakeBody(id, by, runner) {
-  const E = S.wake[id]; const nm = esc(E.name); const org = esc(E.org);
+  const E = S.wake[id]; const nm = esc(E.name); const org = esc(E.org); const admin = by === 'admin' || by === 'org';
   const btn = (act, label, cls, type) => '<button class="btn' + (cls ? ' ' + cls : '') + '"' + (type ? ' type="' + type + '"' : '') + ' data-act="' + act + '" data-a="' + id + '">' + label + '</button>';
   const row = (h) => '<div style="display:flex;gap:8px;flex-wrap:wrap">' + h + '</div>';
   const note = (t) => '<span class="muted" style="font-size:13px">' + t + '</span>';
   const foot = '<span class="faint" style="font-size:12.5px">' + (by === 'org' ? 'Only admins of ' + org + ' and Marco Diaz, who linked it, see and change this.' : 'Only you, as the person who linked it, and admins of ' + org + ' see and change this.') +
-    ' Podster records who set or cleared it, as an admin or as the person who linked it, by ID only: never the address or the secret.' + (by === 'admin' || by === 'org' ? ' As an admin, yours is recorded as an admin\'s.' : '') + ' Workrooms never see it.</span>';
+    ' Podster records who set or cleared it, up to six changes per person an hour, as an admin or as the person who linked it, by ID only: never the address or the secret.' + (admin ? ' As an admin, yours is recorded as an admin\'s.' : '') + ' Workrooms never see it.</span>';
   if (wakeDisc(id)) {
-    E.set = null; E.cleared = false; E.form = false; E.draft = ''; E.bad = ''; E.ask = false; if (S.wakeReveal && S.wakeReveal.id === id) S.wakeReveal = null;
+    E.cur = null; E.set = null; E.cleared = false; E.form = false; E.draft = ''; E.bad = ''; E.ask = false; if (S.wakeReveal && S.wakeReveal.id === id) S.wakeReveal = null;
     return '<span class="stage"><span class="dot" style="background:var(--need)"></span>Disconnected</span>' +
       '<div class="confirm" role="status"><b style="font-weight:600">' + nm + ' is disconnected, so its wake can\'t be set or cleared</b><span class="muted">Disconnecting cleared its wake address and signing secret, so Podster isn\'t waking it. Once an admin of ' + org + ' reconnects it, set an address again.</span><span class="faint mono" style="font-size:12px">403 agent_disconnected</span></div>' + foot;
   }
   const what = note('When ' + nm + ' has unread items, Podster sends a signed POST to this address, so whatever starts it, such as a routine or a workflow trigger, can run it. The POST carries only its ID, its unread count and the time.' + (runner ? ' Runner checks the inbox itself, so an agent paired through Runner doesn\'t need one.' : ''));
-  const state = E.set
-    ? '<div class="kvlist" style="margin:0"><div><span>Address</span><span class="mono" style="font-size:12.5px;word-break:break-all">' + esc(E.set.url) + '</span></div><div><span>Wakes</span><span>At most one every ' + wakeWait(E.set.wait) + '</span></div><div><span>State</span><span>On · set just now</span></div></div>'
-    : E.cleared ? note('<b style="font-weight:600;color:var(--text)">Cleared.</b> Podster won\'t wake ' + nm + ' until an address is set again.')
-      : note('<b style="font-weight:600;color:var(--text)">Podster doesn\'t show an address set before.</b> ' + nm + ' may have one: it can set its own, and so can you or another admin. Setting one here replaces it.');
+  const kvs = (rows) => '<div class="kvlist" style="margin:0">' + rows.map((r) => '<div><span>' + r[0] + '</span><span' + (r[2] ? ' class="mono" style="font-size:12.5px;word-break:break-all"' : '') + '>' + r[1] + '</span></div>').join('') + '</div>';
+  const fails = (n) => n + ' failed send' + (n === 1 ? '' : 's') + ' in a row';
+  let state;
+  if (admin) { // getAgent's wake, read fresh for an admin.
+    const C = E.cur;
+    state = C ? kvs([['Address', esc(C.url), true], ['Wakes', 'At most one every ' + wakeWait(C.wait)], ['State', C.enabled ? 'On · ' + (C.fails ? fails(C.fails) : 'no failed sends') : 'Off after ' + fails(C.fails)], ['Last sent', C.last ? esc(C.last) : 'Not yet']]) +
+        (C.enabled ? '' : note('Podster stopped waking ' + nm + ' after ' + fails(C.fails) + '. Check that the address answers 2xx within 10 seconds without redirecting, then set it again to turn it back on, with a new signing secret.'))
+      : note('<b style="font-weight:600;color:var(--text)">None set.</b> Podster isn\'t waking ' + nm + '.');
+  } else { // A controller who isn't an admin has no read: only the answer to a set made here.
+    state = E.set ? kvs([['Address', esc(E.set.url), true], ['Wakes', 'At most one every ' + wakeWait(E.set.wait)], ['State', 'On · set just now']])
+      : E.cleared ? note('<b style="font-weight:600;color:var(--text)">Cleared.</b> Podster won\'t wake ' + nm + ' until an address is set again.')
+        : note('<b style="font-weight:600;color:var(--text)">Podster doesn\'t show an address set before.</b> ' + nm + ' may have one: it can set its own, and so can admins of ' + org + '. Setting one here replaces it.');
+  }
   const R = S.wakeReveal && S.wakeReveal.id === id ? S.wakeReveal.value : '';
   const reveal = R ? '<div class="callout"><span class="kind"><span class="dot" style="background:var(--need)"></span>Copy it now</span><b style="font-weight:600">Signing secret</b>' +
       '<div class="cmd"><span class="mono" style="word-break:break-all">' + esc(R) + '</span><button data-act="wake-copy" data-a="' + id + '">Copy</button></div>' +
@@ -3490,23 +3513,34 @@ function wakeBody(id, by, runner) {
     note('Setting it replaces the address ' + nm + ' has now, whoever set it, and makes a new signing secret, shown once. The old secret stops working at once.') +
     row('<button class="btn primary" type="submit">Set address</button>' + btn('wake-cancel', 'Cancel', 'ghost', 'button')) + '</form>';
   const ask = E.ask ? '<div class="confirm"><b>Clear the wake address?</b><span class="muted">Podster stops waking ' + nm + ' and deletes its signing secret. Nothing in its inbox is lost: it sees new items the next time it checks.</span>' + row(btn('wake-clear-yes', 'Clear', 'need') + btn('wake-clear-no', 'Cancel', 'ghost')) + '</div>' : '';
-  const controls = E.form ? form : E.ask ? ask : row(btn('wake-open', E.set ? 'Set a new address' : 'Set an address', E.set ? '' : 'primary') + btn('wake-clear', 'Clear\u2026', 'ghost'));
+  const has = admin ? !!E.cur : !!E.set;
+  const controls = E.form ? form : E.ask ? ask : row(btn('wake-open', has ? 'Set a new address' : 'Set an address', has ? '' : 'primary') + btn('wake-clear', 'Clear\u2026', 'ghost'));
   return what + reveal + state + controls + foot;
 }
 // Sam's agent pages: he linked each one, and is an admin of Rivera Labs unless "what can go wrong" says he's only its linker.
 function wakeSection(id, a) {
+  if (wakeLinkGone(id)) return '';
   wakeOf(id, a.name, 'Rivera Labs');
   return '<section aria-label="Wake address"><h2 class="sec">Wake address</h2><div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px">' + wakeBody(id, S.trouble.ownerOnly ? 'linker' : 'admin', !a.mcp) + '</div></section>';
 }
-// Organization › Menu Agent: for Elena, an admin of Bakery on Elm. Marco Bell, a member there, never sees it.
+// Organization › Menu Agent: Elena, an admin of Bakery on Elm, and Marco Diaz, who linked it and is a member there.
 function wakeOrgSection() {
-  if (S.as !== 'elena') return '';
+  if (S.as !== 'elena' && S.as !== 'marco') return '';
   wakeOf('menu', 'Menu Agent', S.org.name);
-  return '<section class="panel" aria-label="Wake address" style="max-width:860px;padding:14px 18px;display:flex;flex-direction:column;gap:12px"><b style="font-weight:600">Wake address</b>' + wakeBody('menu', 'org', true) + '</section>';
+  return '<section class="panel" aria-label="Wake address" style="max-width:860px;padding:14px 18px;display:flex;flex-direction:column;gap:12px"><b style="font-weight:600">Wake address</b>' + wakeBody('menu', S.as === 'marco' ? 'marco' : 'org', true) + '</section>';
+}
+// Whether the viewer is an admin of the agent's organization (reads its wake) or a controller who isn't (has no read).
+const wakeAdmin = (id) => id === 'menu' ? S.as !== 'marco' : !S.trouble.ownerOnly;
+// A set: the agent's one wake as admins read it back, and the answer only a controller who isn't an admin keeps. Someone
+// else's change leaves that controller with no read again.
+function wakeSet(E, id, url, wait) {
+  E.cur = { url, wait, enabled: true, last: E.cur ? E.cur.last : null, fails: 0 }; // A set keeps when it last sent.
+  E.set = wakeAdmin(id) ? null : { url, wait }; E.cleared = false;
 }
 function wakeAct(a, el) {
   const id = el.dataset.a; const E = S.wake[id]; if (!E) return;
   if (a !== 'wake-copy') S.wakeReveal = null;
+  if (wakeLinkGone(id)) { E.form = false; E.ask = false; return; } // 404 agent_not_found: nothing to show him.
   if (wakeDisc(id)) { E.form = false; E.ask = false; toast(E.name + ' is disconnected, so its wake can\'t be set or cleared. Nothing changed.'); return; }
   switch (a) {
     case 'wake-open': E.form = true; E.ask = false; E.bad = ''; E.draft = ''; break;
@@ -3519,14 +3553,15 @@ function wakeAct(a, el) {
     }
     case 'wake-clear': E.ask = true; E.form = false; E.bad = ''; E.draft = ''; break;
     case 'wake-clear-no': E.ask = false; break;
-    case 'wake-clear-yes': if (!E.ask) break; E.ask = false; E.set = null; E.cleared = true; toast('Cleared. Podster won\'t wake ' + E.name + ' until an address is set again.'); break;
+    case 'wake-clear-yes': if (!E.ask) break; E.ask = false; E.cur = null; E.set = null; E.cleared = !wakeAdmin(id); toast('Cleared. Podster won\'t wake ' + E.name + ' until an address is set again.'); break;
   }
 }
 register({
   state: {
-    // Per agent, made when its page is first drawn: set is the answer to a set made here ({ url, wait }), never a read;
-    // cleared says a clear was made here; form, draft, wait and bad are the open form, what's typed, the wait picked and
-    // a refusal ('empty' or 'refused'); ask is the clear confirm. The secret lives only in wakeReveal until it's cleared.
+    // Per agent, made when its page is first drawn: cur is the wake as getAgent gives admins ({ url, wait, enabled, last,
+    // fails }) or null; set is the answer to a set made here ({ url, wait }), all a controller who isn't an admin gets;
+    // cleared says a clear was made here; form, draft, wait and bad are the open form, what's typed, the wait picked and a
+    // refusal ('empty' or 'refused'); ask is the clear confirm. The secret lives only in wakeReveal until it's cleared.
     wake: {}, wakeReveal: null, wakeMade: 0
   },
   acts: {
@@ -3542,12 +3577,13 @@ register({
     'wake': (k, e) => {
       const f = e.target.closest('[data-form]'); const id = f && f.dataset.a; const E = S.wake[id]; if (!E) return;
       S.wakeReveal = null;
-      if (wakeDisc(id)) { E.form = false; toast(E.name + ' is disconnected, so its wake can\'t be set or cleared. Nothing changed.'); }
+      if (wakeLinkGone(id)) E.form = false;
+      else if (wakeDisc(id)) { E.form = false; toast(E.name + ' is disconnected, so its wake can\'t be set or cleared. Nothing changed.'); }
       else if (!E.form) E.bad = '';
       else { const v = E.draft.trim();
         if (!v) E.bad = 'empty';
         else if (!wakeUrlOk(v)) E.bad = 'refused';
-        else { E.set = { url: new URL(v).href, wait: E.wait }; E.cleared = false; E.form = false; E.bad = ''; E.draft = ''; S.wakeReveal = { id, value: WAKE_SECRETS[S.wakeMade++ % WAKE_SECRETS.length] }; toast('Wake address set. Copy the new signing secret now.'); } }
+        else { wakeSet(E, id, new URL(v).href, E.wait); E.form = false; E.bad = ''; E.draft = ''; S.wakeReveal = { id, value: WAKE_SECRETS[S.wakeMade++ % WAKE_SECRETS.length] }; toast('Wake address set. Copy the new signing secret now.'); } }
       render();
     }
   }

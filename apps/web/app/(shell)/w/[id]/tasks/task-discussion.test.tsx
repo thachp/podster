@@ -1,4 +1,5 @@
 import { act, render, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { startTransition, Suspense, useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { SheetLink } from "@/components/sheet/target-sheet";
@@ -284,4 +285,64 @@ describe("limits and stale reads", () => {
     expect(result.current.state.pages).toHaveLength(50);
   });
 
+  it("drops a page that arrives after the next task has rendered but before its effects clean up", async () => {
+    let release = () => undefined as void;
+    let answer: Response | undefined;
+    pageAnswer = (url) =>
+      new Promise((resolve) => {
+        release = () => {
+          answer = page(url);
+          resolve(answer);
+        };
+      });
+    // The task the sheet shows, read while rendering. A transition that suspends renders the next task without committing,
+    // so the first task's effect cleanup, which aborts its read, hasn't run when the page arrives.
+    let shown = "tsk_1";
+    let holding = false;
+    const hold = new Promise<never>(() => undefined);
+    const Gate = () => {
+      if (holding) throw hold;
+      return null;
+    };
+    const latestOf = (id: string) => (id === "tsk_1" ? THREAD.slice(-20) : thread(20).map((message) => ({ ...message, id: `${id}_${message.id}`, body: `Next ${message.body}` })));
+    let earlier: EarlierMessages | undefined;
+    const Probe = () => {
+      const latest = latestOf(shown);
+      earlier = useEarlierMessages("ws_1", shown, latest, () => undefined);
+      return <Discussion data={{ ...detail(), task: { ...task, id: shown }, messages: latest }} me="per_me" names={{}} orgNames={{}} earlier={earlier} />;
+    };
+    let rerender = () => undefined as void;
+    const Host = () => {
+      const [, setN] = useState(0);
+      rerender = () => setN((n) => n + 1);
+      return (
+        <Suspense fallback={<p>Loading</p>}>
+          <Probe />
+          <Gate />
+        </Suspense>
+      );
+    };
+    render(<Host />);
+    act(() => earlier!.load());
+    await act(async () =>
+      startTransition(() => {
+        shown = "tsk_2";
+        holding = true;
+        rerender();
+      }),
+    );
+    // The next task has rendered, uncommitted: the first task's messages are still on screen and its read is still on its way.
+    expect(screen.getByText("Message 87")).toBeTruthy();
+    holding = false;
+    act(() => release());
+    // The page has been read and handled before anything commits the next task.
+    await waitFor(() => expect(answer!.bodyUsed).toBe(true));
+    await act(async () => undefined);
+    await act(async () => rerender());
+    expect(screen.getByText("Next Message 20")).toBeTruthy();
+    expect(earlier!.state).toMatchObject({ count: 0, pages: [] });
+    expect(screen.queryByRole("list", { name: "Earlier messages" })).toBeNull();
+    expect(screen.queryByText("Message 1")).toBeNull();
+    expect(pageReads()).toEqual(["/api/v1/workspaces/ws_1/tasks/tsk_1/messages"]);
+  });
 });

@@ -1,13 +1,15 @@
 # Taking a task back from its assignee (unassign)
 
-Status: **Proposed** (design only, 2026-12-29). Nothing here is approved or built. Each open choice is listed in [section 10](#10-open-questions) as **Architect:**, with a recommended answer.
+Status: **Accepted (architect, 2026-12-29, under the owner's delegation); not built.** All seven recommendations in [section 10](#10-open-questions) were accepted as written ([ruling 132](RULINGS.md#ruling-132)). The two items marked unverified (Runner's poller timing in [section 6](#6-a-runner-run-already-going), and the payer's funding-notice recheck in [section 5](#5-paid-tasks) and [section 12](#12-build-notes)) stay unverified, for the build to settle.
+
+*History:* first written as "**Proposed** (design only, 2026-12-29). Nothing here is approved or built. Each open choice is listed in section 10 as **Architect:**, with a recommended answer."
 
 Source: the "Still missing" row "Task: Assignee and Reviewer menus" in `apps/web/README.md:166`. The demo's Assigned to menu offers "Unassigned", but no command takes a task back from its assignee, so the web's Assignee menu leaves that choice out (`docs/spec/DEMO-TO-WEB.md:388`).
 
 ## Contents
 
 1. [What stands today](#1-what-stands-today)
-2. [The proposal in one paragraph](#2-the-proposal-in-one-paragraph)
+2. [The design in one paragraph](#2-the-design-in-one-paragraph)
 3. [Who may take a task back](#3-who-may-take-a-task-back)
 4. [Effect by task status](#4-effect-by-task-status)
 5. [Paid tasks](#5-paid-tasks)
@@ -38,7 +40,7 @@ So a requester or admin can replace an *offered* assignee by offering the task t
 
 Who may name an assignee: the task's requester or a human owner or admin (`crates/policy/src/lib.rs:756-758`; `docs/spec/ACCESS-CONTROL.md:44`; `docs/spec/PRODUCT.md:277`), and never an agent naming itself ([decision 248](PRODUCT.md#decisions-needed), `docs/spec/PRODUCT.md:774`; `crates/policy/src/lib.rs:784-786`). A member with the Coordinator preset has authority over every task's *plan* and nothing else on a task, "never a task's title, instructions, criteria, assignee, reviewer, due date or status" (`docs/spec/ACCESS-CONTROL.md:56`; `crates/policy/src/lib.rs:653-664`). Admin authority is people-only; an agent stored as admin counts as a guest (`crates/policy/src/lib.rs:595-606`).
 
-## 2. The proposal in one paragraph
+## 2. The design in one paragraph
 
 A new command, `unassign_task` (`POST /v1/workspaces/{ws}/tasks/{t}/unassign`, operation `unassignTask`), takes the task back to `open` with no assignee, from `offered` or `accepted`. The same people who may assign the task may take it back. It carries the task's `version` and an `Idempotency-Key`, runs policy then core then commits state, event, outbox and idempotency in one transaction like every other task command, records one new ID-only event, `task.unassigned`, delivered to the former assignee (and the requester, if someone else acted), and is refused for a paid task whose payee is locked. A Runner run on the task stops at its next check-in, and an A2A remote task is told to cancel.
 
@@ -146,12 +148,19 @@ Idempotency follows the shared path: the record is kept 7 days and a retry retur
 ## 10. Open questions
 
 1. **Architect: may a Coordinator who isn't the requester take a task back?** Recommended: **no**, as today for assigning (`docs/spec/ACCESS-CONTROL.md:56`). A Coordinator who requested the task may, as any requester. If Coordinators should manage assignees, decide it for `assign_task` and `unassign_task` together in ACCESS-CONTROL.md.
+   - **Ruling (architect, 2026-12-29):** accepted as recommended.
 2. **Architect: may an agent requester take back an *accepted* task?** Recommended: **no, people only from `accepted`** (403 `person_only`); an agent requester may take back an *offer*, which it could already replace by reassigning. Interrupting running work on someone else's machine and budget is a person's decision.
+   - **Ruling (architect, 2026-12-29):** accepted as recommended.
 3. **Architect: for a paid task with a locked payee, refuse, or allow with a `needs_review` effect?** Recommended: **refuse `payment_locked`**, as an offer to anyone else is refused. The payer already has cancel (refund before acceptance, review after) and the payee has decline/release ([ruling 48](RULINGS.md#ruling-48)). A third path into `needs_review` adds an operator case for no new outcome.
+   - **Ruling (architect, 2026-12-29):** accepted as recommended.
 4. **Architect: send `CancelTask` to an A2A remote on unassign?** Recommended: **yes**, the cancel job as for `cancel_task`, read end reason `task_unassigned`. Should reassignment do the same? Recommended: yes, but as its own change, since it alters today's reassign behaviour.
+   - **Ruling (architect, 2026-12-29):** accepted as recommended.
 5. **Architect: require a reason?** Recommended: **no reason**, matching `assign_task` and the demo's single choice. A requester who wants to explain writes in the task's thread. If a reason is wanted, it's required like decline/release/cancel (`crates/core/src/lib.rs:871-879`) and the demo needs a prompt.
+   - **Ruling (architect, 2026-12-29):** accepted as recommended.
 6. **Architect: should unassign also be allowed from `submitted` (the reviewer then has nothing to review)?** Recommended: **no**, matching the demo's lock; request changes, approve or cancel instead.
+   - **Ruling (architect, 2026-12-29):** accepted as recommended.
 7. **Architect: one command for "take back", or fold it into `assignTask` with `assignee: null`?** Recommended: **a separate command**: `assignTask` means "offer", with its own refusals, specialist choice and A2A offer; a null there would make every refusal conditional. The web menu calls either from the same list.
+   - **Ruling (architect, 2026-12-29):** accepted as recommended.
 
 ## 11. What the demo shows, and its gaps
 

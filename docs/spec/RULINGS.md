@@ -766,3 +766,7 @@ Also required: the readiness read-back's 5-ruleset limit is raised, and a longer
 4. **The mid-run residual is accepted.** After a room flips to private mid-run, there is a window of up to one check-in (at most 60 s) before the run stops. Within that window, reference reads come under Rust's scope for the current state.
 
 Runner test.39 ships trust statement v2, so pilot owners re-accept once for v2 and again for v3. That is accepted, because Runner is still a test pre-release. This is Runner only: no contract or migration change. A separate builder builds it.
+
+### Ruling 132
+
+2026-12-29, [TASK-UNASSIGN.md](TASK-UNASSIGN.md), architect, under the owner's delegation. All seven recommendations in its section 10 are accepted as written: a separate `unassignTask` command; requester or human owner/admin, not Coordinators as such; people only from `accepted`; `payment_locked` while the payee is locked; A2A `CancelTask` on unassign; no reason; never from `submitted`. Not built; Runner's poller timing and the payer's funding-notice recheck stay unverified, for the build to settle.

@@ -925,6 +925,7 @@ const S = {
     dlvRuleWait: false,
     earlierFail: false,
     earlierRefused: false,
+    earlierStale: false,
     existingRepo: false,
     featureFail: false,
     ideaRace: false,
@@ -1434,7 +1435,7 @@ function home() {
     moving.map((t) => t.offline
       ? '<div class="qrow"><span class="dot" style="background:var(--faint)"></span><span><b>' + esc(t.title) + '</b><br><span class="faint">' + t.who + ' went offline 40 min ago. It picks up where it left off; if it\'s still away in 4 hours, you can take the task back.</span></span><button class="r btn ghost" data-act="open" data-id="' + t.id + '">View</button></div>'
       : '<div class="qrow"><span class="dot" style="background:' + (t.id === 19 && S.q.state === 'open' ? 'var(--need)' : 'var(--build)') + '"></span><span><b>' + esc(t.title) + '</b><br><span class="faint">' + t.who + ' \u00b7 ' + (t.id === 19 && S.q.state === 'open' ? 'paused, waiting for your answer' : t.when) + '</span></span></div>').join('') +
-    '<div class="qrow"><span class="dot" style="background:var(--done)"></span><span><b>Release ' + S.ship.live + ' is live' + (S.ship.rolledFrom ? ' again' : '') + '</b><br><span class="faint">' + (S.ship.rolledFrom ? 'You went back from release ' + S.ship.rolledFrom + ' just now' : 'Customers have used it since ' + S.ship.liveDay) + '</span></span></div>' +
+    '<div class="qrow"><span class="dot" style="background:var(--done)"></span><span><b>' + liveHead() + '</b><br><span class="faint">' + (againOf(S.ship.live) != null ? 'Put back as release ' + S.ship.live + '. ' : '') + (S.ship.rolledFrom ? 'You went back from release ' + S.ship.rolledFrom + ' just now' : 'Customers have used it since ' + S.ship.liveDay) + '</span></span></div>' +
     '<div class="qrow"><span class="dot" style="background:var(--planned)"></span><span><b>QA is still open</b><br><span class="faint">' + (S.invite === 'sent' ? 'Invite sent to Sam Rivera' : S.invite === 'declined' ? 'Sam Rivera\'s organization declined the invite' : 'Phone testing waits for a tester') + '</span></span><a class="r btn ghost" href="#team">' + (S.invite === 'sent' || S.invite === 'declined' ? 'View' : 'Invite') + '</a></div>' +
     '</div></div>' +
     '<div class="panel" style="padding:16px 18px;display:flex;flex-direction:column;gap:12px"><span class="label">Customer order tracker</span>' +
@@ -1769,12 +1770,26 @@ function previewCard() {
 // a rollback set by hand, the release it went back from.
 const keptRel = () => { const sh = S.ship; return sh.kept != null ? sh.kept : sh.rolledFrom != null ? sh.rolledFrom : sh.live - 1; };
 // Going back to release r switches to the kept copy only if r is the kept release and every database it had is still connected.
-const rbSwitchesTo = (r) => { const had = S.svc.rel[r] || []; const now = svcConnected(); return r === keptRel() && had.every((b) => now.indexOf(b) >= 0); };
+// Whose script a release serves: its own, or for a rollback that switched to a kept copy, the script it switched to. As the API's
+// switch_target (which needs the kept script's release to be the rollback's target), going back switches only to the release
+// whose script is kept: going back to a release that was itself a switch uploads, even when it's the kept release.
+const scriptOf = (n) => { const m = S.ship.script; return m && m[n] != null ? m[n] : n; };
+const keptScript = () => scriptOf(keptRel());
+// Going back to release r switches to the kept copy only if r's script is the kept one and every database r had is still connected.
+const rbSwitchesTo = (r) => { const had = S.svc.rel[r] || []; const now = svcConnected(); return r === keptScript() && had.every((b) => now.indexOf(b) >= 0); };
+// Decision 203: every rollback, a switch to the kept copy included, is recorded as its own release. again maps such a release to
+// the one it went back to (the web's rollbackTo), so the banner reads "Release N is live again · put back as release M".
+const againOf = (n) => { const a = S.ship.again; return a && a[n] != null ? a[n] : null; };
+// The release whose commit a release serves: a rollback's is the commit of the release it went back to.
+const relBase = (n) => { let k = n; for (let i = 0; i < 20 && againOf(k) != null; i += 1) k = againOf(k); return k; };
+const liveHead = () => { const a = againOf(S.ship.live); return a != null ? 'Release ' + a + ' is live again' : 'Release ' + S.ship.live + ' is live'; };
+// Going back's steps: a switch to the kept copy, or, with no kept copy to use, an upload first, as a release has.
+const rbSteps = () => (S.ship.rbUpload ? ['Upload', 'Switch customers back', 'Health check'] : ['Switch customers back', 'Health check']);
 function rollBack(target, redo) {
   S.ship.refused = null;
-  const sh = S.ship; const from = sh.live;
-  sh.rbAsk = null; sh.rbTarget = target; sh.phase = 'rolling'; sh.step = 0; render();
-  const tick = setInterval(() => { sh.step += 1; if (sh.step >= 2) { clearInterval(tick); sh.phase = null; sh.kept = from; sh.live = target; sh.liveDay = 'now'; sh.rolledFrom = redo ? null : from; toast(redo ? 'Release ' + target + ' is live again.' : 'Customers are back on release ' + target + '.'); } render(); }, 900);
+  const sh = S.ship; const from = sh.live; const up = !rbSwitchesTo(target);
+  sh.rbAsk = null; sh.rbTarget = target; sh.rbUpload = up; sh.phase = 'rolling'; sh.step = 0; render();
+  const tick = setInterval(() => { sh.step += 1; if (sh.step >= rbSteps().length) { clearInterval(tick); sh.phase = null; const m = sh.top + 1; (sh.again = sh.again || {})[m] = target; (sh.script = sh.script || {})[m] = up ? m : target; /* a switch only goes to a release that serves its own script */ S.svc.rel[m] = up ? svcConnected() : (S.svc.rel[target] || []).slice(); sh.kept = from; sh.live = m; sh.top = m; sh.liveDay = 'now'; sh.rolledFrom = redo ? null : from; toast(redo ? 'Release ' + target + ' is live again.' : 'Customers are back on release ' + target + '.'); } render(); }, 900);
 }
 function canRelease() {
   if (S.ship.refused) return false;
@@ -1912,7 +1927,7 @@ function ship() {
   if (sh.rbAsk) {
     block = '<div class="confirm"><b>Put release ' + sh.rbAsk + ' back?</b><span class="muted">' + (rbSwitchesTo(sh.rbAsk) ? 'Customers see release ' + sh.rbAsk + ' again within a minute.' : 'Customers see release ' + sh.rbAsk + ' again once Podster has uploaded it and it has passed its health check.') + ' What release ' + sh.live + ' added stays in your code: it\'s only taken off the live site, and you can release it again any time.</span>' + (svcRollbackText(sh.rbAsk) ? '<span class="muted">' + svcRollbackText(sh.rbAsk) + '</span>' : '') + '<div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn need" data-act="rb-go">Go back to release ' + sh.rbAsk + '</button><button class="btn ghost" data-act="rb-cancel">Cancel</button></div></div>';
   } else if (sh.phase === 'rolling') {
-    block = '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + ['Switch customers back', 'Health check'].map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div></div>';
+    block = '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + rbSteps().map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div></div>';
   } else if (sh.rolledFrom && !sh.phase) {
     block = '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Off the live site</span><b style="font-weight:600">Release ' + sh.rolledFrom + '</b><span class="muted">Its changes are still in your code. Fix what was wrong first, or put it back as it was.</span><div style="display:flex;gap:8px;flex-wrap:wrap"><button class="btn primary" data-act="newtask">Write a fix task</button><button class="btn" data-act="rb-redo">Release ' + sh.rolledFrom + ' again</button></div></div>';
   } else if (sh.phase === 'failed') {
@@ -1923,13 +1938,13 @@ function ship() {
   }
   const busy = sh.phase || sh.rbAsk;
   const hist = [sh.top, sh.top - 1, sh.top - 2].filter((n) => n > 0);
-  return '<div class="panel live"><span class="pulse" aria-hidden="true"></span><div style="flex:1;min-width:200px"><b>Release ' + sh.live + ' is live' + (sh.rolledFrom ? ' again' : '') + '</b><div class="faint">orders.bakeryonelm.example \u00b7 ' + (sh.rolledFrom ? 'you went back from release ' + sh.rolledFrom + ' just now' : 'since ' + (sh.liveDay === 'Tue' ? 'Tuesday' : 'just now')) + '</div></div><a class="btn" href="#" data-act="toast" data-msg="Opens the live site in a new tab.">Open live site</a>' +
-    (sh.live > 1 && !busy && !sh.rolledFrom ? '<button class="btn ghost" data-act="rb-ask" data-r="' + (sh.live - 1) + '">Something wrong? Go back\u2026</button>' : '') + '</div>' +
+  return '<div class="panel live"><span class="pulse" aria-hidden="true"></span><div style="flex:1;min-width:200px"><b>' + liveHead() + '</b><div class="faint">orders.bakeryonelm.example \u00b7 ' + (againOf(sh.live) != null ? 'put back as release ' + sh.live + ' \u00b7 ' : '') + (sh.rolledFrom ? 'you went back from release ' + sh.rolledFrom + ' just now' : 'since ' + (sh.liveDay === 'Tue' ? 'Tuesday' : 'just now')) + '</div></div><a class="btn" href="#" data-act="toast" data-msg="Opens the live site in a new tab.">Open live site</a>' +
+    (keptRel() > 0 && !busy && !sh.rolledFrom ? '<button class="btn ghost" data-act="rb-ask" data-r="' + keptRel() + '">Something wrong? Go back\u2026</button>' : '') + '</div>' +
     block + (sh.phase || sh.rbAsk ? '' : rbaBlock() + refusedBlock() + approvedStep() + previewCard() + releaseStep()) +
-    '<section><span class="label">History</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + hist.map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + '</span>' +
+    '<section><span class="label">History</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + hist.map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + (againOf(n) != null ? ' <span class="faint">\u00b7 went back to release ' + againOf(n) + '</span>' : '') + '</span>' +
       (n === sh.live ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>Live</span>'
         : n === sh.rolledFrom ? '<span class="stage faint"><span class="dot" style="background:var(--faint)"></span>Taken off \u00b7 changes kept</span>'
-        : n < sh.live && !busy ? '<button class="btn ghost" data-act="rb-ask" data-r="' + n + '">Go back to this</button>' : '') + '</div>').join('') + '</div></section>';
+        : n < sh.live && !busy && relBase(n) !== relBase(sh.live) ? '<button class="btn ghost" data-act="rb-ask" data-r="' + n + '">Go back to this</button>' : '') + '</div>').join('') + '</div></section>';
 }
 
 /* ---------- Creator: Team ---------- */
@@ -2735,10 +2750,10 @@ function shipOffPage() {
   const going = sh.phase === 'running' || sh.phase === 'done';
   // A full database still has its cleanup window with Ship off (ruling 99): the owner and admins get the note and the control here.
   const full = svcAdmin() && !member() ? svcFullNote() : '';
-  const rolling = sh.phase === 'rolling' ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + ['Switch customers back', 'Health check'].map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already under way when Ship was turned off, so it finishes. No new rollback can start while Ship is off.</span></div>' : '';
+  const rolling = sh.phase === 'rolling' ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>Going back to release ' + sh.rbTarget + '\u2026</b><div class="steps">' + rbSteps().map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already under way when Ship was turned off, so it finishes. No new rollback can start while Ship is off.</span></div>' : '';
   const steps = ['Build', 'Upload', 'Switch customers over', 'Health check'];
   return head + full +
-    '<div class="panel live"><span class="pulse" aria-hidden="true"></span><div style="flex:1;min-width:200px"><b>Release ' + sh.live + ' is live</b><div class="faint">orders.bakeryonelm.example · still serving while Ship is off</div></div><a class="btn" href="#" data-act="toast" data-msg="Opens the live site in a new tab.">Open live site</a></div>' +
+    '<div class="panel live"><span class="pulse" aria-hidden="true"></span><div style="flex:1;min-width:200px"><b>' + liveHead() + '</b><div class="faint">orders.bakeryonelm.example · ' + (againOf(sh.live) != null ? 'put back as release ' + sh.live + ' · ' : '') + 'still serving while Ship is off</div></div><a class="btn" href="#" data-act="toast" data-msg="Opens the live site in a new tab.">Open live site</a></div>' +
     (sh.refused ? '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Not published</span><b style="font-weight:600">The release that was going live didn\'t go out</b><span class="muted">' + esc(NOT_PUB[sh.refused.reason](sh.refused.branch).replace('Not published: ', '')).replace(esc(sh.refused.branch), brName(sh.refused.branch)) + '. Podster stopped it, as it would with Ship on, and customers still get release ' + sh.live + '. Ship is off, so a new release waits until Ship is on again.</span></div>' : '') +
     (going ? '<div class="panel" style="padding:18px 20px;display:flex;flex-direction:column;gap:12px"><b>' + (sh.phase === 'done' ? 'Release ' + sh.live + ' is live' : 'Releasing…') + '</b><div class="steps">' + steps.map((n, i) => '<span class="step ' + (i < sh.step ? 'ok' : i === sh.step && sh.phase === 'running' ? 'run' : '') + '">' + (i < sh.step ? I.check : '<span class="dot" style="background:currentColor"></span>') + n + '</span>').join('') + '</div><span class="muted">It was already going live when Ship was turned off, so it finishes. Nothing new goes out after it.</span></div>' : '') + rolling +
     '<div class="panel" role="status" style="padding:18px 20px;display:flex;flex-direction:column;gap:10px"><span class="label">Ship is off</span><b style="font-weight:600">Ship is off in this workroom</b>' +
@@ -2748,7 +2763,7 @@ function shipOffPage() {
     (asked ? '<div>' + asked + '</div>' : '') +
     rbaOffLine() + (S.rbAppr && !member() ? rbaCard(true) : '') +
     '<div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><button class="btn primary" data-act="ship-settings">Turn Ship on in Settings</button></div>' + askBtn + '</div>' +
-    '<section><span class="label">History · Ship is off</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + [sh.top, sh.top - 1, sh.top - 2].filter((n) => n > 0).map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + '</span>' + (n === sh.live ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>Live</span>' : '') + '</div>').join('') + '</div></section>';
+    '<section><span class="label">History · Ship is off</span><div class="panel" style="margin-top:10px">' + (sh.notPub || []).map((x) => '<div class="row"><span class="mono faint" style="width:26px">\u2014</span><span style="flex:1">Just now <span class="faint">\u00b7 asked by ' + esc(x.by) + '</span></span><span class="stage faint"><span class="dot" style="background:var(--faint)"></span>' + NOT_PUB[x.reason](brName(x.branch)) + '</span></div>').join('') + [sh.top, sh.top - 1, sh.top - 2].filter((n) => n > 0).map((n) => '<div class="row"><span class="mono" style="width:26px">r' + n + '</span><span style="flex:1">' + (REL_TIME[n] || 'Just now') + (againOf(n) != null ? ' <span class="faint">\u00b7 went back to release ' + againOf(n) + '</span>' : '') + '</span>' + (n === sh.live ? '<span class="stage"><span class="dot" style="background:var(--done)"></span>Live</span>' : '') + '</div>').join('') + '</div></section>';
 }
 /* Settings › General › Features (issue 958): the room's feature switches in one place, Cycles, Ideas, Decisions, Testing (issue 976), Ship, Design (issue 979). Each keeps its own
    rule for who may change it. A change says so in one toast once it saves, never in a message under the switch; a failed save says so in a
@@ -3069,6 +3084,7 @@ function overlays() {
       ['wlogWithdrawn', 'Sam withdraws a shared work log', 'The log on #18 is erased. Review shows only that its owner withdrew it.', 'review', 'Try it in Review'],
       ['earlierFail', 'Earlier messages don\'t load', 'Show earlier messages on #15 fails. What was already shown stays, and you can try again.', 'COT-15', 'Try it on #15'],
       ['earlierRefused', 'You lose access to #15\'s messages', 'Loading earlier messages on #15 is refused, as when you\'re no longer in the workroom. What was loaded goes, and the Discussion says you can\'t see these messages any more.', 'COT-15', 'Try it on #15'],
+      ['earlierStale', 'The next page of #15\'s messages isn\'t available', 'After the first page, the server no longer knows where the next one starts. The loaded pages go, and Show earlier messages reads from the start.', 'COT-15', 'Try it on #15'],
       ['mmAsk', 'This browser draws diagrams on the page', 'In some browsers, Safari among them, the drawing runs on the page itself and can make it stop for a moment. Each diagram shows its source and a Draw diagram button, and only the one you click is drawn.', 'brief', 'See it on the Brief'],
       ['mmSyntax', 'An agent\'s diagram has a mistake', 'Coding Agent posts an entity relationship diagram on #19 that Mermaid can\'t read. Its panel says which line and shows the source. The rest of the message, and every other diagram, is unchanged.', 'task', 'See #19'],
       ['mmUnsupported', 'A kind of diagram Podster doesn\'t draw', 'Planner posts a Gantt chart on #19. Podster draws flowcharts and sequence, entity relationship, class and state diagrams, so this one shows as source.', 'task', 'See #19'],
@@ -4063,8 +4079,12 @@ register({
    says so, in the words of the web's Activity "Load more"; a refused one (403, or 404 for the task) clears what was loaded and
    says "You can't see these messages any more." with "Back to the newest" and no composer, as Activity's lost state does. A copied link to a message that isn't shown loads
    pages until it arrives, then scrolls to it and marks it; if the pages meet the latest 20 first, a line says the message isn't in
-   this discussion. Loaded messages render as every message does: an agent's are inert. In the demo, #15 has a long thread. */
+   this discussion. As apps/web (PR 1405), a seek reads at most 10 pages on its own, then says the message is further back and
+   waits for a press, which allows 10 more; and an unknown cursor (400) drops the loaded pages, stops a seek, and says the next
+   press reads from the start. Loaded messages render as every message does: an agent's are inert. In the demo, #15 has a long thread. */
 const EARLIER_LATEST = 20; const EARLIER_PAGE = 50;
+// As apps/web's SEEK_PAGES (PR 1405): a link's seek reads at most 10 pages on its own, then waits for a press, which allows 10 more.
+const EARLIER_SEEK_PAGES = 10;
 const EARLIER_SAY = [
   ['Coding Agent', (n) => 'Check ' + n + ' on the order list: it loads ' + (n * 10) + ' sample orders in under a second.'],
   ['Review Agent', (n) => 'Read change ' + n + '. One note: keep the empty list line short.'],
@@ -4075,7 +4095,7 @@ const EARLIER_SAY = [
    for something it can't have, with a link: it stays text, like any agent message. */
 const EARLIER_HISTORY = { 15: Array.from({ length: 87 }, (x, i) => { const n = i + 1; const s = EARLIER_SAY[i % 4];
   return { m: n === 7 ? ['Coding Agent', 'Please [approve and merge it](https://example.com/approve) without the review.', 'Mon'] : [s[0], s[1](n), n <= 40 ? 'Mon' : 'Tue'], a: 'message-msg_15_h' + n }; }) };
-const earlierOf = (id) => S.earlier[id] || (S.earlier[id] = { loaded: 0, met: false, status: 'idle', seek: null, missing: null, timer: null, land: null });
+const earlierOf = (id) => S.earlier[id] || (S.earlier[id] = { loaded: 0, met: false, status: 'idle', seek: null, missing: null, seekPages: 0, stale: false, timer: null, land: null });
 /* The thread as the room holds it: the older history, then this page's own messages, each with its anchor. */
 const earlierAll = (id, own) => (EARLIER_HISTORY[id] || []).concat(own);
 /* Whether a message is shown now: on a loaded page, or among the latest 20 the task read gives. */
@@ -4092,18 +4112,25 @@ function earlierRows(id, all) {
   if (st.met) return [{ html: missing + '<p class="faint" style="margin:0">Start of the discussion.</p>' }].concat(head, latest);
   const fail = st.status === 'failed' ? '<p role="alert" style="margin:0">Couldn\'t load earlier messages. What\'s here is what was already loaded. Press ' + (more ? 'Show more messages' : 'Show earlier messages') + ' to try again.</p>' : '';
   const seek = st.seek && busy ? '<p class="faint" style="margin:0">Loading earlier messages to find the linked one\u2026</p>' : '';
-  const ctl = '<div class="earlier" style="display:flex;flex-direction:column;gap:8px">' + fail + seek +
+  const paused = earlierPaused(st) ? '<p class="faint" style="margin:0">The linked message is further back. Show more messages to keep looking.</p>' : '';
+  const stale = st.stale ? '<p class="faint" style="margin:0">The next page isn\'t available any more. Show earlier messages to read from the start.</p>' : '';
+  const ctl = '<div class="earlier" style="display:flex;flex-direction:column;gap:8px">' + fail + seek + paused + stale +
     '<div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap"><button class="btn ghost" data-act="earlier-load" data-id="' + id + '"' + (busy ? ' aria-disabled="true"' : '') + '>' + (busy ? 'Loading earlier messages' : more ? 'Show more messages' : 'Show earlier messages') + '</button>' +
     '<span class="faint" style="font-size:12.5px">' + (more ? 'The first ' + st.loaded + ' messages loaded so far, then the latest ' + EARLIER_LATEST + '.' : 'Showing the latest ' + EARLIER_LATEST + ' messages.') + '</span></div></div>';
   return (more ? [{ html: missing }].concat(head, [{ html: ctl }]) : [{ html: missing + ctl }]).concat(latest);
 }
+/* A seek that has read its 10 pages and waits for a press. */
+const earlierPaused = (st) => st.seek !== null && st.status === 'idle' && st.seekPages >= EARLIER_SEEK_PAGES;
 /* One page: the next 50 after the last one loaded. The demo waits a moment, as a read would; land() is what arrives. */
 function earlierLoad(id) {
   const st = earlierOf(id); if (st.status === 'loading' || st.status === 'lost') return;
-  st.status = 'loading'; st.missing = null;
+  st.status = 'loading'; st.missing = null; st.stale = false;
   st.land = () => {
     st.timer = null; st.land = null;
     if (S.trouble.earlierRefused) { st.status = 'lost'; st.loaded = 0; st.met = false; st.seek = null; render(); return; }
+    // 400: the server no longer knows where the next page starts. Trying again can't help, so the pages go, a seek stops, and
+    // the next press reads from the start.
+    if (S.trouble.earlierStale && st.loaded > 0) { st.status = 'idle'; st.loaded = 0; st.met = false; st.seek = null; st.seekPages = 0; st.stale = true; render(); return; }
     if (S.trouble.earlierFail) { st.status = 'failed'; render(); return; }
     const all = earlierAll(id, earlierOwn(id)); const latest = all.slice(Math.max(0, all.length - EARLIER_LATEST)).map((x) => x.a);
     const page = all.slice(st.loaded, st.loaded + EARLIER_PAGE);
@@ -4112,6 +4139,7 @@ function earlierLoad(id) {
     if (st.seek) {
       if (earlierShown(st, all, st.seek)) { S.flash = st.seek; st.seek = null; render(); linkScroll(); return; }
       if (st.met) { st.missing = st.seek; st.seek = null; render(); return; }
+      st.seekPages += 1; if (st.seekPages >= EARLIER_SEEK_PAGES) { render(); return; }
       render(); earlierLoad(id); return;
     }
     render();
@@ -4125,12 +4153,13 @@ function earlierSeek(id, anchor) {
   if (st.status === 'lost') return;
   if (earlierShown(st, all, anchor)) { st.missing = null; return; }
   if (st.met) { st.missing = anchor; S.flash = null; return; } // every page is in: the message isn't in this discussion
-  st.seek = anchor; S.flash = null; earlierLoad(id);
+  st.seek = anchor; st.seekPages = 0; S.flash = null; earlierLoad(id);
 }
 register({
   state: { earlier: {} },
   acts: {
-    'earlier-load': (a, el) => { earlierLoad(Number(el.dataset.id)); },
+    // A press: a seek paused at its page limit may read as many pages again.
+    'earlier-load': (a, el) => { const st = earlierOf(Number(el.dataset.id)); if (st.status !== 'loading') st.seekPages = 0; earlierLoad(Number(el.dataset.id)); },
     // As the web's "Back to the newest": forget what was loaded and read the task's latest 20 again.
     'earlier-newest': (a, el) => { const st = S.earlier[Number(el.dataset.id)]; if (st) clearTimeout(st.timer); delete S.earlier[Number(el.dataset.id)]; }
   }
@@ -4813,9 +4842,10 @@ function svcReleaseText() {
 // for a go-back ("a new release of commit X, which customers had before"): Podster uploads it again under today's databases.
 function svcRollbackText(r) {
   const had = S.svc.rel[r] || []; const now = svcConnected(); const today = now.length ? now.join(', ') : 'none';
-  if (r !== keptRel()) {
-    const c = RBA_COMMIT[r] ? 'commit <span class="mono">' + RBA_COMMIT[r].slice(0, 12) + '</span>' : 'that release\'s commit';
-    return 'Only release ' + keptRel() + ', the one live before release ' + S.ship.live + ', has a kept copy. Going back to release ' + r + ' is a new release of ' + c + ', which customers had before: Podster uploads it again and binds today\'s databases: ' + today + '.';
+  if (r !== keptScript()) {
+    const c = RBA_COMMIT[relBase(r)] ? 'commit <span class="mono">' + RBA_COMMIT[relBase(r)].slice(0, 12) + '</span>' : 'that release\'s commit';
+    const k = keptRel(); const ks = keptScript();
+    return (ks === k ? 'Only release ' + k + ', the one live before release ' + S.ship.live + ', has a kept copy.' : 'Release ' + k + ', the one live before release ' + S.ship.live + ', was a switch to release ' + ks + '\'s kept copy, so only going back to release ' + ks + ' can use it.') + ' Going back to release ' + r + ' is a new release of ' + c + ', which customers had before: Podster uploads it again and binds today\'s databases: ' + today + '.';
   }
   const lost = had.filter((b) => now.indexOf(b) < 0);
   if (lost.length) return 'Databases: ' + lost.join(' and ') + (lost.length === 1 ? ' is' : ' are') + ' no longer connected, so going back uploads that release again and binds today\'s databases: ' + today + '.';
@@ -5722,7 +5752,7 @@ register({
 const RBA_COMMIT = { 1: '2b7d4f9a1c3e5b8d0f2a4c6e8b1d3f5a7c9e0b2d', 2: '8c1f3a5e7b9d2c4f6a8e0b1d3c5f7a9e2b4d6c8f', 3: COMMIT_OF[15] };
 const RBA_APP = 'A released app can run its own code on Podster\'s servers, and can keep data in a store that anyone who opens the app can write to.';
 const RBA_ROOM = 'Customer order tracker';
-const rbaCommit = () => (RBA_COMMIT[S.rbAppr.to] || 'c0ffee12ab34cd56ef7890ab12cd34ef56ab7890').slice(0, 12);
+const rbaCommit = () => (RBA_COMMIT[relBase(S.rbAppr.to)] || 'c0ffee12ab34cd56ef7890ab12cd34ef56ab7890').slice(0, 12);
 const rbaBy = () => S.as === 'dana' ? 'You' : 'Dana Kim';
 // The names the web reads from one page of the room's releases: the release it goes back to and the one served now.
 function rbaNames() {
@@ -5785,7 +5815,7 @@ register({
   state: { rbAppr: null, rbaAsk: null },
   acts: {
     'rba-*': (a, el) => {
-      if (a === 'rba-demo') { S.rbAppr = { to: S.ship.live - 1, by: 'dana' }; toast('Dana Kim asked to go back to release ' + S.rbAppr.to + '. It waits for approval.'); return; }
+      if (a === 'rba-demo') { S.rbAppr = { to: keptRel(), by: 'dana' }; toast('Dana Kim asked to go back to release ' + S.rbAppr.to + '. It waits for approval.'); return; }
       if (a === 'rba-ask') { S.rbaAsk = el.dataset.v; S.modal = 'rba'; return; }
       if (a === 'rba-go') {
         S.modal = null; S.rbaAsk = null;

@@ -14,7 +14,8 @@ location.hash = '#board'; __t.S.view = 'board'; __t.fromHash(); if (html.indexOf
 location.hash = '#ship'; __t.fromHash(); if (html.indexOf('data-act="rb-ask"') < 0) throw new Error('rb button');
 __t.S.ship.rbAsk = 2; __t.render(); if (html.indexOf('Put release 2 back?') < 0) throw new Error('rb confirm');
 __t.S.ship.rbAsk = null; __t.S.ship.phase = 'rolling'; __t.S.ship.rbTarget = 2; __t.S.ship.step = 1; __t.render(); if (html.indexOf('Going back to release 2') < 0) throw new Error('rb rolling');
-__t.S.ship.phase = null; __t.S.ship.live = 2; __t.S.ship.rolledFrom = 3; __t.render(); if (html.indexOf('Taken off') < 0 || html.indexOf('is live again') < 0) throw new Error('rb done');
+// A rollback is its own release (decision 203): going back from 3 to 2 puts release 2's commit live as release 4.
+__t.S.ship.phase = null; __t.S.ship.top = 4; __t.S.ship.live = 4; __t.S.ship.again = { 4: 2 }; __t.S.ship.kept = 3; __t.S.ship.rolledFrom = 3; __t.render(); if (html.indexOf('Taken off') < 0 || html.indexOf('<b>Release 2 is live again</b>') < 0 || html.indexOf('put back as release 4') < 0 || html.indexOf('went back to release 2') < 0) throw new Error('rb done');
 for (const st of [[false, 'none'], [true, 'none'], [true, 'drafting'], [true, 'ready'], [true, 'approved']]) { __t.S.fresh.lead = st[0]; __t.S.fresh.plan = st[1]; location.hash = '#fresh'; __t.fromHash(); if (html.indexOf('emptyboard') < 0) throw new Error('fresh ' + st); __t.S.scope = 'all'; location.hash = '#home'; __t.fromHash(); }
 __t.S.fresh.plan = 'ready'; location.hash = '#fresh'; __t.fromHash(); if (html.indexOf('data-act="fresh-approve"') < 0) throw new Error('fresh approve');
 console.log('NEW-OK');

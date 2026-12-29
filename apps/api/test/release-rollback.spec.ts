@@ -617,3 +617,85 @@ describe("the approval dialog's managed services for a rollback", () => {
     expect(await shown(r, asked.body.id)).toEqual({ services_switch: false, services_changes: { added: ["PAYMENTS"], removed: [], repointed: ["ORDERS"], not_ready: [] } });
   });
 });
+
+describe("rolling back to a rollback that switched (issue 892, the kept script's own release's services)", () => {
+  const ORDERS = `svc_${"5".repeat(32)}`;
+  const ORDERS_DB = "0123abcd-4567-89ef-0123-456789abcdef";
+  const OTHER_DB = "4123abcd-4567-89ef-0123-456789abcdef";
+  // The approver sends back the services' version they were shown (decision 279).
+  const approveShown = (r: Room, id: string) => switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/releases/${id}/approve`, { services_version: 1 }));
+  const shownSwitch = async (r: Room, id: string) => {
+    const listed = await switchedOn(() => api(r.owner, "GET", `/v1/workspaces/${r.room}/release-approvals`));
+    expect(listed.status, listed.text).toBe(200);
+    return listed.body.releases.find((x: { id: string }) => x.id === id).services_switch;
+  };
+
+  /**
+   * Releases 2 (`old`, bound to ORDERS), 3, 4 and 5 (`now`, live): 4 was a rollback to 2 that switched back to 2's script
+   * with no upload of its own, so it recorded no bindings. The script the room keeps is still 2's. ORDERS is still
+   * connected to the same production database.
+   */
+  async function chained() {
+    const r = await room();
+    const mid = `rel_${crypto.randomUUID().replace(/-/g, "")}`;
+    const back = `rel_${crypto.randomUUID().replace(/-/g, "")}`;
+    await inRoom(r.room, (s) => {
+      const insert = `INSERT INTO release (id, commit_sha, state, label, config_version, release_epoch, task_id, script_name, script_release_id, requested_by, requested_at, approved_by, approved_at, upload_started_at, served_at, finished_at, updated_at)
+        VALUES (?, ?, 'replaced', ?, 3, 2, ?, ?, ?, ?, 1, ?, 1, 1, 1, 2, 1)`;
+      s.exec(insert, mid, NEW, r.label, NEW_TASK, `${r.label}.${mid}`, mid, r.requester.id, r.owner.id);
+      s.exec(insert, back, OLD, r.label, OLD_TASK, r.kept, r.old, r.requester.id, r.owner.id);
+      s.exec("INSERT INTO release_rollback (release_id, rollback_to) VALUES (?, ?)", back, r.old);
+      s.exec("INSERT INTO app_service (id, binding, kind, state, added_by, added_at, updated_at) VALUES (?, 'ORDERS', 'd1', 'connected', ?, 1, 1)", ORDERS, r.owner.id);
+      s.exec("INSERT INTO app_service_resource (service_id, environment, resource_name, resource_id, state, create_sent_at, made_at, updated_at) VALUES (?, 'production', ?, ?, 'made', 1, 1, 1)", ORDERS, `podster-svc-${"a".repeat(32)}`, ORDERS_DB);
+      s.exec("INSERT INTO app_service_state (singleton, version) VALUES (1, 1)");
+      s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", r.old, KEPT_SERVICES);
+      // A switch uploads nothing, so its record names no bindings (`app_services::record_asked`).
+      s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, NULL)", back);
+      s.exec("INSERT INTO release_services (release_id, services_version, bindings_json) VALUES (?, 1, ?)", r.now, KEPT_SERVICES);
+    });
+    const asked = await rollback(r, { target: back });
+    expect(asked.status, asked.text).toBe(200);
+    return { r, back, id: asked.body.id as string };
+  }
+
+  it("switches back to release 2's script with no upload while release 2's services are unchanged, as the dialog says", async () => {
+    const { r, id } = await chained();
+    expect(await shownSwitch(r, id)).toBe(true);
+    expect((await approveShown(r, id)).body.state).toBe("queued");
+    expect((await pass(r.room)).outcome).toBe("next");
+    expect(await releaseOf(r, id)).toEqual({ state: "uploading", script_name: r.kept, script_release_id: r.old, failure_code: null });
+    const switched = await pass(r.room);
+    expect([switched.outcome, switched.state], JSON.stringify(switched)).toEqual(["done", "live"]);
+    expect(await defaultHost(r)).toEqual({ script_name: r.kept, version: 6 });
+    expect(await all(r.room, "SELECT * FROM release_upload_attempt")).toEqual([]);
+  });
+
+  it("starts as an upload, as the dialog says, when release 2's database was disconnected or repointed", async () => {
+    for (const [why, statement] of [
+      ["ORDERS disconnected", `UPDATE app_service SET state = 'disconnected' WHERE id = '${ORDERS}'`],
+      ["ORDERS given another database", `UPDATE app_service_resource SET resource_id = '${OTHER_DB}' WHERE service_id = '${ORDERS}'`],
+    ] as const) {
+      const { r, id } = await chained();
+      await inRoom(r.room, (s) => void s.exec(statement));
+      expect(await shownSwitch(r, id), why).toBe(false);
+      expect((await approveShown(r, id)).body.state, why).toBe("queued");
+      expect((await pass(r.room)).outcome, why).toBe("next");
+      expect(await releaseOf(r, id), why).toMatchObject({ script_name: `${r.label}.${id}`, script_release_id: id });
+      expect(await reads(r.kept), why).toBe(0);
+    }
+  });
+
+  it("is uploaded again with rollback_services_changed when release 2's database is disconnected before the switch", async () => {
+    const { r, id } = await chained();
+    expect(await shownSwitch(r, id)).toBe(true);
+    expect((await approveShown(r, id)).body.state).toBe("queued");
+    expect((await pass(r.room)).outcome).toBe("next");
+    expect((await releaseOf(r, id)).script_release_id).toBe(r.old);
+    await inRoom(r.room, (s) => void s.exec("UPDATE app_service SET state = 'disconnected' WHERE id = ?", ORDERS));
+    expect((await pass(r.room)).outcome).toBe("next");
+    expect(await releaseOf(r, id)).toMatchObject({ state: "uploading", script_name: `${r.label}.${id}`, script_release_id: id });
+    expect(await defaultHost(r)).toEqual({ script_name: r.live, version: 5 });
+    const [audited] = await all(r.room, "SELECT new_json FROM audit_event WHERE action = 'release.rollback_uploads'");
+    expect(JSON.parse(audited.new_json).reason).toBe("rollback_services_changed");
+  });
+});

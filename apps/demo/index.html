@@ -1769,7 +1769,13 @@ function previewCard() {
 // a rollback set by hand, the release it went back from.
 const keptRel = () => { const sh = S.ship; return sh.kept != null ? sh.kept : sh.rolledFrom != null ? sh.rolledFrom : sh.live - 1; };
 // Going back to release r switches to the kept copy only if r is the kept release and every database it had is still connected.
-const rbSwitchesTo = (r) => { const had = S.svc.rel[r] || []; const now = svcConnected(); return r === keptRel() && had.every((b) => now.indexOf(b) >= 0); };
+// Whose script a release serves: its own, or for a rollback that switched to a kept copy, the script it switched to. As the API's
+// switch_target (which needs the kept script's release to be the rollback's target), going back switches only to the release
+// whose script is kept: going back to a release that was itself a switch uploads, even when it's the kept release.
+const scriptOf = (n) => { const m = S.ship.script; return m && m[n] != null ? m[n] : n; };
+const keptScript = () => scriptOf(keptRel());
+// Going back to release r switches to the kept copy only if r's script is the kept one and every database r had is still connected.
+const rbSwitchesTo = (r) => { const had = S.svc.rel[r] || []; const now = svcConnected(); return r === keptScript() && had.every((b) => now.indexOf(b) >= 0); };
 // Decision 203: every rollback, a switch to the kept copy included, is recorded as its own release. again maps such a release to
 // the one it went back to (the web's rollbackTo), so the banner reads "Release N is live again · put back as release M".
 const againOf = (n) => { const a = S.ship.again; return a && a[n] != null ? a[n] : null; };
@@ -1782,7 +1788,7 @@ function rollBack(target, redo) {
   S.ship.refused = null;
   const sh = S.ship; const from = sh.live; const up = !rbSwitchesTo(target);
   sh.rbAsk = null; sh.rbTarget = target; sh.rbUpload = up; sh.phase = 'rolling'; sh.step = 0; render();
-  const tick = setInterval(() => { sh.step += 1; if (sh.step >= rbSteps().length) { clearInterval(tick); sh.phase = null; const m = sh.top + 1; (sh.again = sh.again || {})[m] = target; S.svc.rel[m] = up ? svcConnected() : (S.svc.rel[target] || []).slice(); sh.kept = from; sh.live = m; sh.top = m; sh.liveDay = 'now'; sh.rolledFrom = redo ? null : from; toast(redo ? 'Release ' + target + ' is live again.' : 'Customers are back on release ' + target + '.'); } render(); }, 900);
+  const tick = setInterval(() => { sh.step += 1; if (sh.step >= rbSteps().length) { clearInterval(tick); sh.phase = null; const m = sh.top + 1; (sh.again = sh.again || {})[m] = target; (sh.script = sh.script || {})[m] = up ? m : target; /* a switch only goes to a release that serves its own script */ S.svc.rel[m] = up ? svcConnected() : (S.svc.rel[target] || []).slice(); sh.kept = from; sh.live = m; sh.top = m; sh.liveDay = 'now'; sh.rolledFrom = redo ? null : from; toast(redo ? 'Release ' + target + ' is live again.' : 'Customers are back on release ' + target + '.'); } render(); }, 900);
 }
 function canRelease() {
   if (S.ship.refused) return false;
@@ -4821,9 +4827,10 @@ function svcReleaseText() {
 // for a go-back ("a new release of commit X, which customers had before"): Podster uploads it again under today's databases.
 function svcRollbackText(r) {
   const had = S.svc.rel[r] || []; const now = svcConnected(); const today = now.length ? now.join(', ') : 'none';
-  if (r !== keptRel()) {
+  if (r !== keptScript()) {
     const c = RBA_COMMIT[relBase(r)] ? 'commit <span class="mono">' + RBA_COMMIT[relBase(r)].slice(0, 12) + '</span>' : 'that release\'s commit';
-    return 'Only release ' + keptRel() + ', the one live before release ' + S.ship.live + ', has a kept copy. Going back to release ' + r + ' is a new release of ' + c + ', which customers had before: Podster uploads it again and binds today\'s databases: ' + today + '.';
+    const k = keptRel(); const ks = keptScript();
+    return (ks === k ? 'Only release ' + k + ', the one live before release ' + S.ship.live + ', has a kept copy.' : 'Release ' + k + ', the one live before release ' + S.ship.live + ', was a switch to release ' + ks + '\'s kept copy, so only going back to release ' + ks + ' can use it.') + ' Going back to release ' + r + ' is a new release of ' + c + ', which customers had before: Podster uploads it again and binds today\'s databases: ' + today + '.';
   }
   const lost = had.filter((b) => now.indexOf(b) < 0);
   if (lost.length) return 'Databases: ' + lost.join(' and ') + (lost.length === 1 ? ' is' : ' are') + ' no longer connected, so going back uploads that release again and binds today\'s databases: ' + today + '.';

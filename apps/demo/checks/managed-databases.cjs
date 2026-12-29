@@ -67,13 +67,20 @@ module.exports = ({ src, indexHtml, views, section }) => {
   // A new release keeps the one live before it: from release 4 (the rollback), releasing makes 5 live and keeps 4, not 3.
   const ships = S.tasks.map((t) => t.ship); S.ship.kept = 3; S.ship.rbAsk = null; S.prev.pub = { build: 'bld_1', commit: 'abcdef1234567890', at: 'today', by: 'Coding Agent', branch: null }; click({ act: 'pub-approve' });
   if (S.ship.live !== 5 || S.ship.kept !== 4) throw new Error('infra a release keeps the one live before: ' + S.ship.live + ' ' + S.ship.kept);
-  S.ship.rbAsk = 3; __t.render(); want('after a release, release 3', 'Only release 4, the one live before release 5, has a kept copy. Going back to release 3 is a new release of commit <span class="mono">4f2a9c1e7b3d</span>');
-  S.ship.rbAsk = 4; __t.render(); want('after a release, release 4', 'Customers see release 4 again within a minute.'); none('after a release, release 4', 'is a new release of');
+  // Release 4 was a switch to release 2's kept copy, so the kept script is release 2's. As the API's switch_target (and so the web's
+  // approval dialog), going back to release 4 uploads; only going back to release 2 can use the kept copy.
+  if (S.ship.script[4] !== 2) throw new Error('infra a switch serves release 2\'s script');
+  const KEPT2 = 'Release 4, the one live before release 5, was a switch to release 2\'s kept copy, so only going back to release 2 can use it.';
+  S.ship.rbAsk = 3; __t.render(); want('after a release, release 3', KEPT2 + ' Going back to release 3 is a new release of commit <span class="mono">4f2a9c1e7b3d</span>');
+  S.ship.rbAsk = 4; __t.render(); want('after a release, release 4 uploads', KEPT2 + ' Going back to release 4 is a new release of commit <span class="mono">8c1f3a5e7b9d</span>', 'Customers see release 4 again once Podster has uploaded it'); none('after a release, release 4 uploads', 'again within a minute');
+  S.ship.rbAsk = 2; __t.render(); want('after a release, release 2 switches', 'Customers see release 2 again within a minute.'); none('after a release, release 2 switches', 'is a new release of', 'has a kept copy');
+  S.rbAppr = { to: 4, by: 'dana' }; S.rbaAsk = 'approve'; S.modal = 'rba'; __t.render(); if (html.indexOf('Podster uploads commit <span class="mono">8c1f3a5e7b9d</span> again') < 0 || html.indexOf('kept copy again') >= 0) throw new Error('infra the approval of release 4 uploads');
+  S.rbAppr = { to: 2, by: 'dana' }; __t.render(); if (html.indexOf('Podster serves release 2&#39;s kept copy again'.replace('&#39;', '\'')) < 0) throw new Error('infra the approval of release 2 switches'); S.modal = null; S.rbAppr = null; S.rbaAsk = null;
   // A rollback release's commit is the commit of the release it went back to.
   S.ship.kept = 5; S.ship.live = 6; S.ship.top = 6; S.ship.rbAsk = 4; __t.render(); want('a rollback release uploads its commit', 'Going back to release 4 is a new release of commit <span class="mono">8c1f3a5e7b9d</span>');
   // A release with no commit on record reads as "that release's commit".
   S.ship.rbAsk = 3; S.ship.kept = 6; S.ship.live = 7; S.ship.top = 7; S.ship.rbAsk = 5; __t.render(); want('no commit on record', 'Going back to release 5 is a new release of that release\'s commit, which customers had before');
-  delete S.ship.kept; delete S.ship.again; delete S.ship.rbUpload; S.ship.rolledFrom = null; delete S.svc.rel[4]; delete S.svc.rel[5]; S.tasks.forEach((t, k) => { t.ship = ships[k]; }); S.ship.live = 3; S.ship.top = 3; S.ship.liveDay = 'Tue'; S.ship.rbAsk = null; S.toast = '';
+  delete S.ship.kept; delete S.ship.again; delete S.ship.script; delete S.ship.rbUpload; S.ship.rolledFrom = null; delete S.svc.rel[4]; delete S.svc.rel[5]; S.tasks.forEach((t, k) => { t.ship = ships[k]; }); S.ship.live = 3; S.ship.top = 3; S.ship.liveDay = 'Tue'; S.ship.rbAsk = null; S.toast = '';
   S.ship.live = 3; S.ship.top = 3; S.ship.rbAsk = null;
   // Going back with no kept copy to use uploads first, with an Upload step like a release, and is its own release too: from 3 back
   // to 1, release 1's commit goes live as release 4 under today's databases. Each tick is looked at as it runs.
@@ -93,12 +100,15 @@ module.exports = ({ src, indexHtml, views, section }) => {
     if (/Upload<\/span>/.test(steps(seen[0])) || !/Switch customers back<\/span>.*Health check<\/span>/.test(steps(seen[0])) || seen.length !== 3) throw new Error('infra a switch has no Upload step');
     if (S.ship.live !== 5 || S.ship.again[5] !== 3 || S.ship.kept !== 4 || S.ship.rolledFrom !== null || JSON.stringify(S.svc.rel[5]) !== '["SESSIONS"]') throw new Error('infra Release 3 again is release 5: ' + JSON.stringify(S.ship));
     want('redo banner', '<b>Release 3 is live again</b>', 'put back as release 5', 'data-act="rb-ask" data-r="4">Something wrong? Go back');
+    // Release 4 uploaded, so its script is its own: going back to it can switch.
+    if (S.ship.script[4] !== 4 || S.ship.script[5] !== 3) throw new Error('infra whose script: ' + JSON.stringify(S.ship.script));
+    S.ship.rbAsk = 4; __t.render(); want('an upload rollback keeps its own script', 'Customers see release 4 again within a minute.'); none('an upload rollback keeps its own script', 'is a new release of'); S.ship.rbAsk = null; __t.render();
     // A release live again offers no go-back to the release whose commit it serves.
     S.ship.top = 5; __t.render(); none('redo history', 'data-act="rb-ask" data-r="3">Go back to this'); want('redo history', 'data-act="rb-ask" data-r="4">Go back to this');
     // With Ship off, the banner and History say the same.
     S.shipOn = false; S.shipOffBy = 'Elena Lopez'; __t.render(); for (const x of ['<b>Release 3 is live again</b>', 'put back as release 5 · still serving while Ship is off', '>r5</span><span style="flex:1">Just now <span class="faint">\u00b7 went back to release 3</span>']) if (html.indexOf(x) < 0) throw new Error('infra ship off: missing ' + x); S.shipOn = true; __t.render();
     S.svc.list.forEach((x) => { x.on = x.b === 'ORDERS'; }); S.tasks.forEach((t, k) => { t.ship = ships[k]; });
-    delete S.ship.again; delete S.ship.kept; delete S.ship.rbUpload; delete S.svc.rel[4]; delete S.svc.rel[5]; S.ship.live = 3; S.ship.top = 3; S.ship.rolledFrom = null; S.ship.liveDay = 'Tue'; S.ship.rbAsk = null; S.ship.phase = null; S.toast = ''; }
+    delete S.ship.again; delete S.ship.script; delete S.ship.kept; delete S.ship.rbUpload; delete S.svc.rel[4]; delete S.svc.rel[5]; S.ship.live = 3; S.ship.top = 3; S.ship.rolledFrom = null; S.ship.liveDay = 'Tue'; S.ship.rbAsk = null; S.ship.phase = null; S.toast = ''; }
   S.prev.pub = { build: 'bld_9a8b7c6d', commit: 'abcdef1234567890', at: 'today', by: 'Coding Agent', branch: null }; S.modal = 'pub-approve'; __t.render(); if (html.indexOf('Databases: this release connects ORDERS; disconnects SESSIONS.') < 0) throw new Error('infra approval line'); S.modal = null; S.prev.pub = null;
   S.trouble.svcFail = true; S.shipTab = 'infra'; __t.render(); want('quota', '<td>Failed · over the limit</td>'); S.trouble.svcFail = false;
   S.shipTab = 'releases'; S.toast = '';

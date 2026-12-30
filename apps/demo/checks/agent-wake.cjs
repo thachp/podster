@@ -5,6 +5,8 @@
 // plain refusal (400 invalid_wake_url) and changes nothing; setting it shows the new signing secret once, never again; who
 // did it is recorded as an admin or as its controller, by ID only. Admins read the current wake (getAgent's wake); a
 // controller who isn't an admin has no read. A disconnect ends a linker's link (ruling WK-06b), so the section is gone for him.
+// Once set, anyone sees the address only as its host, with "/…" for a path or query (the architect's ruling of 2026-12-29, as
+// apps/web's wakeAddressText): never the full URL, nor its path, in the admin's view or in the answer to a set.
 module.exports = () => {
   const S = __t.S; const fail = (m) => { throw new Error('agent-wake: ' + m); };
   const page = (h) => { location.hash = '#' + h; __t.fromHash(); };
@@ -21,6 +23,12 @@ module.exports = () => {
 
   const NOTES = 'https://hooks.riveralabs.co/podster/notes-agent'; const MENU = 'https://menu.bakeryonelm.co/podster/wake';
   const NO_READ = 'Podster doesn\'t show an address set before.';
+  // The host form, and a check that neither the full URL nor its path or query is drawn (the form must be closed: its
+  // placeholder carries a path of its own).
+  const HOST = (u) => { const x = new URL(u); return x.pathname !== '/' || x.search ? x.host + '/\u2026' : x.host; };
+  const hidden = (t, u, what) => { const x = new URL(u); const tail = x.pathname + x.search;
+    if (t.indexOf('data-form="wake"') >= 0) fail(what + ': check with the form closed');
+    lacks(t, [u, x.href], what); if (tail !== '/') lacks(t, [tail], what); };
   const GONE = () => html.indexOf('aria-label="Wake address"') < 0 && html.indexOf('wake-open') < 0;
 
   // 1. Who sees it, and what. Sam, who linked Coding Agent and is an admin of Rivera Labs, sees it after the A2A endpoint,
@@ -34,23 +42,23 @@ module.exports = () => {
   { const w = html.indexOf('aria-label="Wake address"'); if (!(html.indexOf('aria-label="A2A endpoint"') < w && w < html.indexOf('<h2 class="sec">Work log</h2>'))) fail('the section sits after the A2A endpoint and before Work log'); }
   // Notes Agent, over MCP: an admin reads its address, wait, state and last send.
   S.agentSel = 'notes'; page('k-agent'); t = part();
-  has(t, ['data-act="wake-open" data-a="notes">Set a new address', NOTES, 'At most one every 15 minutes', 'On · no failed sends', 'Last sent', 'Today 2:41 PM'], 'Notes Agent'); lacks(t, ['Runner checks the inbox itself', NO_READ], 'Notes Agent');
+  has(t, ['data-act="wake-open" data-a="notes">Set a new address', '>hooks.riveralabs.co/\u2026<', 'At most one every 15 minutes', 'On · no failed sends', 'Last sent', 'Today 2:41 PM'], 'Notes Agent'); lacks(t, ['Runner checks the inbox itself', NO_READ], 'Notes Agent'); hidden(t, NOTES, 'Notes Agent for an admin');
   // Sam as linker but not an admin: the controller keeps it, beside Disconnect, with no read and recorded as the linker's.
   S.trouble.ownerOnly = true; page('k-agents'); t = part();
   has(t, ['data-act="wake-open" data-a="coder"', NO_READ, 'so can admins of Rivera Labs', 'Only you, as the person who linked it, and admins of Rivera Labs see and change this.'], 'linker');
   lacks(t, ['As an admin, yours is recorded as an admin\'s.', 'None set.', 'Last sent', 'data-a="planner"', 'data-a="qa"'], 'linker');
   if (html.split('aria-label="Wake address"').length !== 2) fail('the linker sees a wake only for the agent he linked');
-  S.agentSel = 'notes'; page('k-agent'); t = part(); has(t, [NO_READ], 'linker on Notes Agent'); lacks(t, [NOTES, 'Last sent', 'On · no failed sends'], 'linker on Notes Agent');
+  S.agentSel = 'notes'; page('k-agent'); t = part(); has(t, [NO_READ], 'linker on Notes Agent'); lacks(t, [NOTES, HOST(NOTES), 'Last sent', 'On · no failed sends'], 'linker on Notes Agent');
   S.trouble.ownerOnly = false;
   // Organization › Menu Agent: Elena, an admin of Bakery on Elm, reads it, off after 3 failed sends.
   S.as = 'elena'; page('org-agent'); t = part();
-  has(t, ['data-act="wake-open" data-a="menu">Set a new address', MENU, 'At most one every 5 minutes', 'Off after 3 failed sends in a row', 'Dec 16, 9:12 AM', 'answers 2xx within 10 seconds without redirecting', 'set it again to turn it back on',
+  has(t, ['data-act="wake-open" data-a="menu">Set a new address', '>menu.bakeryonelm.co/\u2026<', 'At most one every 5 minutes', 'Off after 3 failed sends in a row', 'Dec 16, 9:12 AM', 'answers 2xx within 10 seconds without redirecting', 'set it again to turn it back on',
     'Only admins of Bakery on Elm and Marco Diaz, who linked it, see and change this.', 'As an admin, yours is recorded as an admin\'s.'], 'Menu Agent for Elena');
-  lacks(t, ['Runner checks the inbox itself'], 'Menu Agent with a wake set');
+  lacks(t, ['Runner checks the inbox itself'], 'Menu Agent with a wake set'); hidden(t, MENU, 'Menu Agent for Elena');
   // Marco Diaz linked Menu Agent: he controls it, so he sees the control there, with no read, recorded as its controller.
   S.as = 'marco'; page('org-agent'); t = part();
   has(t, ['data-act="wake-open" data-a="menu">Set an address', NO_READ, 'so can admins of Bakery on Elm', 'Only you, as the person who linked it, and admins of Bakery on Elm see and change this.'], 'Menu Agent for Marco');
-  lacks(t, [MENU, 'Off after', 'Last sent', 'As an admin, yours is recorded as an admin\'s.'], 'Menu Agent for Marco');
+  lacks(t, [MENU, HOST(MENU), 'Off after', 'Last sent', 'As an admin, yours is recorded as an admin\'s.'], 'Menu Agent for Marco');
   if (html.split('aria-label="Wake address"').length !== 2) fail('Marco sees one wake');
   for (const r of ['team', 'agent', 'home', 'board', 'settings']) { page(r); if (!GONE()) fail('Marco sees a wake on ' + r); }
   // Ana, a Coordinator in the workroom but no admin of Bakery on Elm, gets 404, so nothing.
@@ -89,14 +97,14 @@ module.exports = () => {
 
   // 3. A good address: set with the wait picked; the secret shows once with Copy, then never again.
   click({ act: 'wake-open', a: 'coder' }); type('coder', GOOD); pick('coder', '3600'); submit('coder'); t = part();
-  has(t, ['Copy it now', 'Signing secret', 'data-act="wake-copy"', 'Podster won\'t show it again.', 'X-Podster-Signature', 'The previous secret no longer works.', 'data-act="wake-done"', GOOD, 'At most one every 1 hour', 'On · no failed sends', 'Not yet', 'Set a new address'], 'set');
-  lacks(t, [REFUSED, 'data-form="wake"'], 'set');
+  has(t, ['Copy it now', 'Signing secret', 'data-act="wake-copy"', 'Podster won\'t show it again.', 'X-Podster-Signature', 'The previous secret no longer works.', 'data-act="wake-done"', '>' + HOST(GOOD) + '<', 'At most one every 1 hour', 'On · no failed sends', 'Not yet', 'Set a new address'], 'set');
+  lacks(t, [REFUSED, 'data-form="wake"'], 'set'); hidden(t, GOOD, 'set');
   const sec1 = S.wakeReveal && S.wakeReveal.value; if (!/^whsec_[0-9a-f]{64}$/.test(sec1 || '') || t.indexOf(sec1) < 0) fail('the secret is shown');
   if (toastHtml.indexOf(sec1) >= 0) fail('the toast carries the secret');
   if (JSON.stringify(S.wake).indexOf('whsec_') >= 0) fail('the secret is kept with the agent\'s wake');
   click({ act: 'wake-copy', a: 'coder' }); if (!S.wakeReveal) fail('Copy clears the secret');
   click({ act: 'wake-done', a: 'coder' }); __t.render(); if (S.wakeReveal || html.indexOf(sec1) >= 0 || html.indexOf('whsec_') >= 0) fail('the secret shows after I\'ve copied it');
-  has(part(), [GOOD, 'On · no failed sends'], 'after copying');
+  t = part(); has(t, [HOST(GOOD), 'On · no failed sends'], 'after copying'); hidden(t, GOOD, 'after copying');
   // Leaving the page clears it too, and so does any other action here.
   click({ act: 'wake-open', a: 'coder' }); type('coder', GOOD); submit('coder'); const sec2 = S.wakeReveal && S.wakeReveal.value;
   if (!sec2 || sec2 === sec1) fail('setting again makes a new secret');
@@ -108,18 +116,18 @@ module.exports = () => {
   click({ act: 'wake-clear-no', a: 'coder' }); if (!S.wake.coder.cur) fail('cancel clears');
   click({ act: 'wake-clear-yes', a: 'coder' }); if (!S.wake.coder.cur) fail('clear without its confirm');
   click({ act: 'wake-clear', a: 'coder' }); click({ act: 'wake-clear-yes', a: 'coder' }); t = part();
-  if (S.wake.coder.cur) fail('clear'); has(t, ['None set.', 'Set an address'], 'cleared'); lacks(t, [GOOD, 'whsec_'], 'cleared');
+  if (S.wake.coder.cur) fail('clear'); has(t, ['None set.', 'Set an address'], 'cleared'); lacks(t, [GOOD, HOST(GOOD), 'whsec_'], 'cleared');
   if (toastHtml.indexOf('Cleared.') < 0) fail('clear toast');
   // A set keeps when it last sent and turns an off wake back on with no failures (Elena on Menu Agent).
   S.as = 'elena'; page('org-agent'); click({ act: 'wake-open', a: 'menu' }); type('menu', MENU); submit('menu'); t = part();
   // Its sends were failing, so the set counts its last send from now (set_wake), never the Dec 16 time.
-  has(t, ['Copy it now', MENU, 'At most one every 15 minutes', 'On · no failed sends', 'Just now'], 'Menu Agent set'); lacks(t, ['Off after', 'answers 2xx', 'Dec 16'], 'Menu Agent set');
+  has(t, ['Copy it now', HOST(MENU), 'At most one every 15 minutes', 'On · no failed sends', 'Just now'], 'Menu Agent set'); hidden(t, MENU, 'Menu Agent set'); lacks(t, ['Off after', 'answers 2xx', 'Dec 16'], 'Menu Agent set');
   if (!S.wakeReveal || S.wakeReveal.id !== 'menu') fail('Menu Agent secret');
   page('team'); if (S.wakeReveal) fail('Menu Agent secret survives leaving');
   // A clean wake keeps when it last sent (Sam on Notes Agent). Off with no failures (the re-check before a send refused it)
   // says plain Off, and a set then keeps its last send too.
   S.agentSel = 'notes'; page('k-agent'); click({ act: 'wake-open', a: 'notes' }); type('notes', NOTES); submit('notes'); t = part();
-  has(t, ['Copy it now', NOTES, 'On · no failed sends', 'Today 2:41 PM'], 'Notes Agent clean set'); lacks(t, ['Just now'], 'Notes Agent clean set');
+  has(t, ['Copy it now', HOST(NOTES), 'On · no failed sends', 'Today 2:41 PM'], 'Notes Agent clean set'); hidden(t, NOTES, 'Notes Agent clean set'); lacks(t, ['Just now'], 'Notes Agent clean set');
   S.wake.notes.cur.enabled = false; S.wake.notes.cur.fails = 0; __t.render(); t = part();
   has(t, ['<span>State</span><span>Off</span>', 'Podster stopped waking Notes Agent. Check that the address answers 2xx'], 'off with no failures'); lacks(t, ['Off after', 'after 0', '0 failed'], 'off with no failures');
   click({ act: 'wake-open', a: 'notes' }); type('notes', NOTES); submit('notes'); t = part();
@@ -129,22 +137,30 @@ module.exports = () => {
   click({ act: 'wake-open', a: 'coder' }); type('coder', GOOD); submit('coder'); lacks(part(), ['Runner checks the inbox itself'], 'Runner line with a wake set');
   click({ act: 'wake-clear', a: 'coder' }); click({ act: 'wake-clear-yes', a: 'coder' }); has(part(), ['Runner checks the inbox itself'], 'Runner line after clear');
   // A controller who isn't an admin sees only the answer to his own set, then "Cleared." (Marco on Menu Agent).
-  S.as = 'marco'; page('org-agent'); t = part(); lacks(t, [MENU], 'Marco after Elena\'s set');
+  S.as = 'marco'; page('org-agent'); t = part(); lacks(t, [MENU, HOST(MENU)], 'Marco after Elena\'s set');
   click({ act: 'wake-open', a: 'menu' }); type('menu', 'https://menu.bakeryonelm.co/marco'); submit('menu'); t = part();
-  has(t, ['Copy it now', 'https://menu.bakeryonelm.co/marco', 'On · set just now'], 'Marco set'); lacks(t, ['Last sent', 'Dec 16'], 'Marco set');
+  has(t, ['Copy it now', '>menu.bakeryonelm.co/\u2026<', 'On · set just now'], 'Marco set'); hidden(t, 'https://menu.bakeryonelm.co/marco', 'Marco set'); lacks(t, ['Last sent', 'Dec 16'], 'Marco set');
   click({ act: 'wake-clear', a: 'menu' }); click({ act: 'wake-clear-yes', a: 'menu' }); t = part(); has(t, ['Cleared.', 'won\'t wake Menu Agent until an address is set again'], 'Marco cleared');
   S.as = 'elena'; page('org-agent'); has(part(), ['None set.'], 'Elena reads Marco\'s clear');
   // Elena's own set and clear leave Marco with no read, not his "Cleared.".
   click({ act: 'wake-open', a: 'menu' }); type('menu', MENU); submit('menu'); click({ act: 'wake-clear', a: 'menu' }); click({ act: 'wake-clear-yes', a: 'menu' });
   S.as = 'marco'; page('org-agent'); t = part(); has(t, [NO_READ], 'Marco after Elena\'s clear'); lacks(t, ['Cleared.'], 'Marco after Elena\'s clear');
   S.as = 'elena';
+  // The host form: a query gets "/…" too, a bare host doesn't, and an address that doesn't parse says so, never itself.
+  S.agentSel = 'notes'; page('k-agent');
+  for (const [u, want] of [['https://hooks.riveralabs.co/?k=tok_9f2', 'hooks.riveralabs.co/\u2026'], ['https://hooks.riveralabs.co/', 'hooks.riveralabs.co<'], ['https://hooks.riveralabs.co/x/tok_9f2?k=1', 'hooks.riveralabs.co/\u2026']]) {
+    click({ act: 'wake-open', a: 'notes' }); type('notes', u); submit('notes'); t = part(); has(t, ['>' + want], 'host form of ' + u); hidden(t, u, 'host form of ' + u);
+    if (want.endsWith('<') && t.indexOf('hooks.riveralabs.co/\u2026') >= 0) fail('a bare host gets /\u2026');
+  }
+  for (const u of ['not a url/tok_9f2', 'mailto:tok_9f2']) { S.wake.notes.cur.url = u; __t.render(); t = part(); has(t, ['Can\'t show it'], 'an address with no host: ' + u); lacks(t, ['tok_9f2', '>/\u2026'], 'an address with no host: ' + u); }
+  click({ act: 'wake-clear', a: 'notes' }); click({ act: 'wake-clear-yes', a: 'notes' });
 
   // 4. Disconnected, as an admin: no controls, the state and its code, and stale clicks or submits change nothing.
   S.agentSel = 'coder'; page('k-agent');
   click({ act: 'wake-open', a: 'coder' }); type('coder', GOOD); submit('coder'); if (!S.wake.coder.cur || !S.wakeReveal) fail('set before disconnect');
   S.trouble.wakeDisconnected = true; __t.render(); t = part();
   has(t, ['Disconnected', 'Coding Agent is disconnected, so its wake can\'t be set or cleared', 'Disconnecting cleared its wake address and signing secret', 'Once an admin of Rivera Labs reconnects it', DISC], 'disconnected');
-  lacks(t, ['wake-open', 'wake-clear', 'data-form="wake"', GOOD, 'whsec_'], 'disconnected');
+  lacks(t, ['wake-open', 'wake-clear', 'data-form="wake"', GOOD, HOST(GOOD), 'whsec_'], 'disconnected');
   { const made = S.wakeMade; S.wake.coder.form = true; type('coder', GOOD); submit('coder'); if (S.wake.coder.cur || S.wakeReveal || S.wakeMade !== made) fail('a stale submit sets while disconnected'); }
   if (S.toast.indexOf('is disconnected, so its wake can\'t be set or cleared. Nothing changed.') < 0) fail('stale submit toast');
   S.toast = ''; click({ act: 'wake-clear', a: 'coder' }); if (S.wake.coder.ask) fail('a stale clear asks while disconnected');
@@ -155,7 +171,7 @@ module.exports = () => {
   // Other agents aren't disconnected; reconnecting doesn't bring the old address back.
   S.trouble.ownerOnly = false; S.agentSel = 'qa'; page('k-agent'); if (part().indexOf('data-act="wake-open" data-a="qa"') < 0) fail('QA Agent is not disconnected');
   S.trouble.wakeDisconnected = false; S.agentSel = 'coder'; page('k-agent'); t = part();
-  has(t, ['data-act="wake-open" data-a="coder"', 'None set.'], 'reconnected'); lacks(t, [GOOD, DISC], 'reconnected');
+  has(t, ['data-act="wake-open" data-a="coder"', 'None set.'], 'reconnected'); lacks(t, [GOOD, HOST(GOOD), DISC], 'reconnected');
   // The linker who disconnects it himself loses the section too, and a stale submit or click from before changes nothing.
   S.trouble.ownerOnly = true; S.ownDisc = null; page('k-agents'); click({ act: 'wake-open', a: 'coder' }); type('coder', GOOD);
   S.ownDisc = 'done'; page('k-agents'); if (!GONE()) fail('the linker sees the wake after his own Disconnect');

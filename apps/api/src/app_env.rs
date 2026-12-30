@@ -54,7 +54,9 @@ pub(crate) struct KeyRing {
 fn parsed(text: Option<String>, which: &str) -> Option<podster_core::app_env_seal::EnvKeys> {
     let text = text?;
     let key = podster_core::app_env_seal::parse_key(&text);
-    if key.is_none() {
+    // Once per isolate, not on every request: the log says only which key, and saying it again adds nothing.
+    static TOLD: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if key.is_none() && !TOLD.swap(true, std::sync::atomic::Ordering::Relaxed) {
         console_error!(
             "{}",
             serde_json::json!({ "event": "app_env.key_invalid", "key": which })

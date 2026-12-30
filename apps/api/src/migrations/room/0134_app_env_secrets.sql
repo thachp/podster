@@ -1,4 +1,4 @@
--- The app_env_secrets step (docs/spec/APP-ENV.md sections 4 to 6, decision 277; the architect's ruling Q-B of
+-- The app_env_secrets step, table app_env_sealed (docs/spec/APP-ENV.md sections 4 to 6, decision 277; ruling Q-B of
 -- 2026-12-30, option B1): a secret's sealed values and the set's version at its last write, one row per secret.
 -- - A secret's `app_env` row has `kind = 'secret'` and no `plain_value` (the table's own CHECK). Its `preview_mode` is
 --   `same` for the placeholder and `different` for a preview value of its own: a secret's preview never gets

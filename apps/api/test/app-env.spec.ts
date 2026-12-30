@@ -484,6 +484,10 @@ describe("secrets", () => {
     expect(row.sealed_value).toMatch(SEALED);
     expect(row.preview_sealed).toMatch(SEALED);
     expect(row.sealed_value).not.toBe(row.preview_sealed);
+    // Each seal's nonce (the 24 hex characters after the key ID) is drawn: never all zeros, and never the same twice.
+    const nonceOf = (sealed: string) => sealed.split(":")[2].slice(0, 24);
+    for (const sealed of [row.sealed_value, row.preview_sealed]) expect(nonceOf(sealed)).not.toBe("0".repeat(24));
+    expect(nonceOf(row.sealed_value)).not.toBe(nonceOf(row.preview_sealed));
     expect(await all(r.room, "SELECT name, kind, plain_value, preview_mode, preview_plain FROM app_env")).toEqual([
       { name: "API_TOKEN", kind: "secret", plain_value: null, preview_mode: "different", preview_plain: null },
     ]);

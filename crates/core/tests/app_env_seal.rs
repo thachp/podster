@@ -131,6 +131,18 @@ fn a_value_seals_to_its_known_answer_and_opens_only_where_it_was_sealed() {
 }
 
 #[test]
+fn an_all_zero_nonce_is_refused() {
+    let keys = EnvKeys::derive(&master());
+    assert_eq!(
+        seal(&keys, &[0; NONCE_BYTES], &BOUND, "canary-secret-1"),
+        None
+    );
+    let mut one = [0; NONCE_BYTES];
+    one[NONCE_BYTES - 1] = 1;
+    assert!(seal(&keys, &one, &BOUND, "canary-secret-1").is_some());
+}
+
+#[test]
 fn a_fresh_nonce_gives_a_fresh_seal_of_the_same_value() {
     let keys = EnvKeys::derive(&master());
     let again = seal(&keys, &[7; NONCE_BYTES], &BOUND, "canary-secret-1").unwrap();

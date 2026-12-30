@@ -135,15 +135,19 @@ pub enum OpenError {
     NotOpenable,
 }
 
-/// Seals `value` for `bound` under `keys` with `nonce`, which must be fresh for every call under the same key. `None` only
-/// if the cipher refuses, which it doesn't for a value this size. The result holds no plaintext and is safe to store,
-/// never to answer.
+/// Seals `value` for `bound` under `keys` with `nonce`, which must be fresh for every call under the same key. `None` for an
+/// all-zero nonce, which is never a drawn one and would be reused by any caller that forgot to draw (defence in depth;
+/// the review of PR 1451), or if the cipher refuses, which it doesn't for a value this size. The result holds no
+/// plaintext and is safe to store, never to answer.
 pub fn seal(
     keys: &EnvKeys,
     nonce: &[u8; NONCE_BYTES],
     bound: &Bound<'_>,
     value: &str,
 ) -> Option<String> {
+    if nonce.iter().all(|b| *b == 0) {
+        return None;
+    }
     let cipher = Aes256Gcm::new_from_slice(&keys.seal).ok()?;
     let sealed = cipher
         .encrypt(

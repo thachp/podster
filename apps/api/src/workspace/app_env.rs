@@ -391,7 +391,8 @@ pub(super) struct SecretWrite {
 /// **Before `command_checked`** (APP-ENV.md "Before secrets", item 1; PR 1445's hard rule): a set whose body asks for a
 /// secret while no key is set is refused 503 `secret_storage_unavailable`, after who is asking and before anything is
 /// kept, the idempotency record included, since with no key every secret's fingerprint would be the same. A body that
-/// isn't a secret set goes on to be judged in the transaction as before. Then the nonces, drawn here, outside it.
+/// isn't a secret set goes on to be judged in the transaction as before. Then the nonces, drawn here for every write,
+/// outside it.
 pub(super) fn secret_set_ready(
     body: &Value,
     remove: bool,
@@ -401,11 +402,9 @@ pub(super) fn secret_set_ready(
     if secret {
         secret_set_allowed(EnvKind::Secret, keys.as_ref().map(|k| &k.current)).map_err(refused)?;
     }
-    let drawn = if secret {
-        super::hostname::random_32()?
-    } else {
-        [0; 32]
-    };
+    // Drawn for every write, whatever the body's `kind` says, so the seal never depends on this reading of the body
+    // matching the transaction's parse: a seal can't run with a nonce that wasn't drawn (and core refuses a zero one).
+    let drawn = super::hostname::random_32()?;
     let mut nonces = [[0u8; NONCE_BYTES]; 2];
     for (i, nonce) in nonces.iter_mut().enumerate() {
         if let Some(bytes) = drawn.get(i * NONCE_BYTES..(i + 1) * NONCE_BYTES) {

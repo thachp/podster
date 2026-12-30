@@ -189,7 +189,16 @@ reach the content domain.
   M6-CX1's secrets, it lists the content account's D1 databases before and after the release, and after the unpublish
   every ${STORE_POLL_MS / 1000} s for up to ${STORE_GONE_WAIT_MS / 60_000} minutes, until the app's store is gone: GETs only.
 
-  Exit 0 only when every judged check passed; 1 otherwise; 2 for a refused configuration or a failed preflight, with no
+  During that wait it runs the app env phase (app-env-release-phase.mjs): APP-ENV.md section 12's cases that need a
+  release (ENV-01, ENV-05, ENV-06, ENV-08's plain case, ENV-09, and ENV-11 where readable), in two more public rooms of
+  the same organization, with the same people and agent, so no more sign-ups: room E1, an app with code and no store
+  (2 uploads; its rollback switches with no upload), and room E2, a static site (1 upload), which the owner then
+  deletes. Each makes one more public repository in podsterdev, left for the owner. Variable values are random test
+  strings, scrubbed from the output. Its tally is its own line, "ENV: n passed, m failed, k not run", and a case starts
+  only with at least 17 minutes of the run's 52-minute budget left, else it is NOT RUN, out of time. At 54 minutes
+  the run stops itself, whatever it is doing, and cleans up, so clean-up always runs inside the job's 60 minutes.
+
+  Exit 0 only when every judged check and every env case that can be run here passed; 1 otherwise; 2 for a refused configuration or a failed preflight, with no
   sign-up taken; 3 when release isn't on with a provider, with at most the owner's sign-up.`;
 
 // ---- the app ----

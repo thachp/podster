@@ -28,7 +28,10 @@ import { alarmQuiet, manualAlarms } from "./alarm";
 //   ENV-11 deletion with the room: `app_env::forget` is ready for room deletion, which isn't on main yet.
 //   ENV-13 (plain part) a 33rd variable, a 5 KiB value, STORE, PODSTER_X: here. Secret to plain and a preview secret
 //          equal to production are the secret slice's.
-//   Left for the secret slice: ENV-02, ENV-12, ENV-14, ENV-15.
+//   ENV-14 (what this slice can show) the idempotency record: a retry with another value under the same key is refused,
+//          the fingerprint keeps a digest of each value, and a secret's request keeps nothing: here. A stored secret's
+//          replay needs the secret slice, which is the first that can accept one.
+//   Left for the secret slice: ENV-02, ENV-12, ENV-14's secret replay, ENV-15.
 
 const BINDINGS = env as any;
 let key: any;
@@ -326,8 +329,7 @@ describe("what a change leaves behind", () => {
     const dump = await inRoom(r.room, (sql) => JSON.stringify(["audit_event", "event", "outbox", "app_env", "app_env_state", "app_env_change", "release_env"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
     expect(dump).not.toContain(VALUE);
     // The idempotency records: the request's fingerprint never holds the value. A plain value is in the stored replay
-    // answer, as in the read the same person makes; the secret slice must keep a secret's value out of it (APP-ENV.md,
-    // "Before secrets").
+    // answer, as in the read the same person makes; a secret's never is (APP-ENV.md, "Before secrets", item 1, below).
     const kept = await all(r.room, "SELECT key, request_hash, response_json FROM idempotency WHERE actor_id = ?", r.owner.id);
     const mine = kept.filter((row: any) => row.key.startsWith("ae-key-"));
     expect(mine.length).toBeGreaterThanOrEqual(2);
@@ -337,5 +339,68 @@ describe("what a change leaves behind", () => {
       expect(row.key).not.toContain(VALUE);
     }
     expect(mine.some((row: any) => row.response_json.includes(VALUE))).toBe(true);
+  });
+});
+
+// APP-ENV.md "Before secrets", item 1, and rule 4: the idempotency record and the request's fingerprint never hold a
+// secret's value. The fingerprint keeps a digest of each value (a plain one unkeyed, any other kind keyed, and with no
+// key, as now, nothing), so a retry is still told apart from a different request by its value.
+describe("the idempotency record", () => {
+  const kept = (r: Room, key: string) => all(r.room, "SELECT request_hash, response_json FROM idempotency WHERE actor_id = ? AND key = ?", r.owner.id, key);
+  const sha256 = async (text: string) => [...new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text)))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  /** A plain value's digest, as `podster_core::app_env::fingerprint_digest` makes it. */
+  const digest = (name: string, value: string) => sha256(`podster-app-env-fingerprint/1\0${name}\0${value}\0`);
+
+  it("replays the same body under the same key, and refuses another value, preview value or kind under it, writing nothing", async () => {
+    const r = await room();
+    const first = await set(r, "SHOP_TZ", plain("America/New_York", 0, "Europe/Paris"), r.owner, "ae-idem-1");
+    expect(first.status, first.text).toBe(200);
+    expect(first.body.version).toBe(1);
+    const before = await everything(r);
+    // The same body, its keys in another order: the stored answer, and nothing written again.
+    const again = await set(r, "SHOP_TZ", { expected_version: 0, preview: { value: "Europe/Paris", mode: "different" }, value: "America/New_York", kind: "plain" }, r.owner, "ae-idem-1");
+    expect([again.status, again.body]).toEqual([200, first.body]);
+    expect(await everything(r)).toBe(before);
+    // Anything else under that key is a different request.
+    const different: [string, unknown][] = [
+      ["another value", plain("America/Chicago", 0, "Europe/Paris")],
+      ["the value in another case", plain("america/new_york", 0, "Europe/Paris")],
+      ["another preview value", plain("America/New_York", 0, "Europe/Berlin")],
+      ["no preview value", plain("America/New_York", 0)],
+      ["a secret of the same value", { kind: "secret", value: "America/New_York", expected_version: 0, preview: { mode: "different", value: "Europe/Paris" } }],
+    ];
+    for (const [what, body] of different) {
+      expect(refused(await set(r, "SHOP_TZ", body, r.owner, "ae-idem-1")), what).toEqual([422, "idempotency_mismatch"]);
+    }
+    // The same body under another name is a different request too.
+    expect(refused(await set(r, "SHOP_TY", plain("America/New_York", 0, "Europe/Paris"), r.owner, "ae-idem-1"))).toEqual([422, "idempotency_mismatch"]);
+    expect(await everything(r)).toBe(before);
+    const [record] = await kept(r, "ae-idem-1");
+    // The fingerprint is the method, the path and the body with each value, live and preview, a digest under its name.
+    const path = `${base(r)}/SHOP_TZ`;
+    const fingerprint = { expected_version: 0, kind: "plain", preview: { mode: "different", value: await digest("SHOP_TZ", "Europe/Paris") }, value: await digest("SHOP_TZ", "America/New_York") };
+    expect(record.request_hash).toBe(await sha256(`Put ${path} ${JSON.stringify(fingerprint)}`));
+    expect(record.request_hash).not.toBe(await sha256(`Put ${path} ${JSON.stringify({ expected_version: 0, kind: "plain", preview: { mode: "different", value: "Europe/Paris" }, value: "America/New_York" })}`));
+    // The plain values are in the stored answer, as the same person's read gives them.
+    expect(JSON.parse(record.response_json)).toEqual(first.body);
+  });
+
+  it("keeps nothing of a secret's request: no value, no digest, no record, and the key is still free", async () => {
+    const r = await room();
+    const CANARY = "canary-secret-5d1c";
+    const secret = { kind: "secret", value: CANARY, expected_version: 0, preview: { mode: "different", value: `${CANARY}-preview` } };
+    expect(refused(await set(r, "API_TOKEN", secret, r.owner, "ae-idem-secret"))).toEqual([409, "env_secrets_not_available"]);
+    // Asked again, refused again: never a stored answer.
+    expect(refused(await set(r, "API_TOKEN", secret, r.owner, "ae-idem-secret"))).toEqual([409, "env_secrets_not_available"]);
+    expect(await kept(r, "ae-idem-secret")).toEqual([]);
+    const everyRecord = JSON.stringify(await all(r.room, "SELECT * FROM idempotency"));
+    expect(everyRecord).not.toContain(CANARY);
+    expect(await everything(r)).not.toContain(CANARY);
+    // Nothing was kept under the key, so a plain set may use it.
+    const plainSet = await set(r, "API_TOKEN", plain("not-a-secret", 0), r.owner, "ae-idem-secret");
+    expect(plainSet.status, plainSet.text).toBe(200);
+    const [record] = await kept(r, "ae-idem-secret");
+    expect(record.request_hash).not.toContain(CANARY);
+    expect(record.response_json).not.toContain(CANARY);
   });
 });

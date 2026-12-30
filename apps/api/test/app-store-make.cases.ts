@@ -690,6 +690,19 @@ export function appCodeUploadCases() {
       }
     });
 
+    it("waits at the write itself when the key goes after the files were sent, writing no script and recording nothing", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      await setSecret(r, "API_KEY", "canary-late-7d3e");
+      // The key holds when the step starts, and is gone by the write's own transaction, which opens the secrets.
+      await beforeCheck(r.room, "CREATE TABLE test_app_env_keys (current TEXT, previous TEXT)", "INSERT INTO test_app_env_keys (current, previous) VALUES (NULL, NULL)");
+      expect(brief(await upload(r.room))).toEqual([200, "uploading", false, "secret_storage_unavailable", null]);
+      const seen = await providerState(r.script);
+      expect(seen.calls.map((call) => call.op)).not.toContain("script");
+      expect(seen.written).toBeNull();
+      expect(await envRecord(r)).toEqual([]);
+    });
+
     it("gives a static release none, whatever the room has, and records that it was given none", async () => {
       await github("/seed", repository(STATIC));
       const r = await uploading();

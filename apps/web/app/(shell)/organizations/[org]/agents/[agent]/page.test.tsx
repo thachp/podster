@@ -139,3 +139,85 @@ describe("an agent the organization owns, for its admins", () => {
     vi.unstubAllGlobals();
   });
 });
+
+describe("its wake address (the architect's ruling of 2026-12-29, apps/demo's wakeOrgSection)", () => {
+  const wakeSection = () => screen.getByRole("heading", { name: "Wake address" }).closest("section")!;
+  const directory = (over: object = {}) => replies.set("/api/agents", { ok: true, data: { agents: [{ id: AGENT, org_id: "org_a", name: "Menu Agent", description: null, created_at: 1, revoked_at: null, archived_at: null, linked_by_you: true, ...over }], truncated: false } });
+
+  it("shows its organization's admins the wake getAgent gives them, and reads the agent again after a set", async () => {
+    replies.set(`/api/agents/${AGENT}`, { ok: true, data: { id: AGENT, org_id: "org_a", name: "Menu Agent", generation: 1, status: "active", inbox_unread: 0, paired: true, wake: { url: "https://menu.bakery.co/podster/wake", debounce: 300, enabled: false, last_sent_at: null, consecutive_failures: 3 } } });
+    const secret = "whsec_" + "a".repeat(64);
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      sent.push(`${init.method ?? "GET"} ${url}`);
+      if (url === `/api/agents/${AGENT}/wake` && init.method === "PUT") return Response.json({ url: "https://menu.bakery.co/new", debounce: 900, enabled: true, secret });
+      return Response.json({ id: AGENT, org_id: "org_a", name: "Menu Agent", generation: 1, status: "active", inbox_unread: 0, wake: { url: "https://menu.bakery.co/new", debounce: 900, enabled: true, last_sent_at: null, consecutive_failures: 0 } });
+    }));
+    await show();
+    const section = wakeSection();
+    expect(section).toHaveTextContent("menu.bakery.co/…");
+    expect(document.body.textContent).not.toContain("https://menu.bakery.co");
+    expect(section).toHaveTextContent("Off after 3 failed sends in a row");
+    expect(section).toHaveTextContent("Only admins of Bakery and the person who linked it see and change this.");
+    await userEvent.click(within(section).getByRole("button", { name: "Set a new address" }));
+    await userEvent.type(within(section).getByLabelText("Address"), "https://menu.bakery.co/new");
+    await userEvent.click(within(section).getByRole("button", { name: "Set address" }));
+    expect(await within(section).findByText(secret)).toBeInTheDocument();
+    expect(await within(section).findByText("On · no failed sends")).toBeInTheDocument();
+    expect(sent).toEqual([`PUT /api/agents/${AGENT}/wake`, `GET /api/agents/${AGENT}`]);
+    await userEvent.click(within(section).getByRole("button", { name: "I've copied it" }));
+    expect(document.body.textContent).not.toContain(secret);
+    vi.unstubAllGlobals();
+  });
+
+  it("gives the person who linked it, who isn't an admin, the wake and nothing else, with no read", async () => {
+    replies.set(`/api/agents/${AGENT}`, { ok: false, status: 404, code: "agent_not_found" });
+    directory();
+    await show();
+    expect(screen.getByRole("heading", { level: 1, name: "Menu Agent" })).toBeInTheDocument();
+    const section = wakeSection();
+    expect(section).toHaveTextContent("Podster doesn't show an address set before.");
+    expect(section).toHaveTextContent("Only you, as the person who linked it, and admins of Bakery see and change this.");
+    expect(within(section).getByRole("button", { name: "Set an address" })).toBeInTheDocument();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "A2A endpoint" })).toBeNull();
+    expect(queries.some((path) => path.includes("/inbox") || path.includes("/rooms"))).toBe(false);
+  });
+
+  it("shows that person a set's secret once, and drops it for good", async () => {
+    replies.set(`/api/agents/${AGENT}`, { ok: false, status: 404, code: "agent_not_found" });
+    directory();
+    const secret = "whsec_" + "b".repeat(64);
+    const sent: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (url: string, init: RequestInit = {}) => {
+      sent.push(`${init.method ?? "GET"} ${url}`);
+      return Response.json({ url: "https://menu.bakery.co/marco", debounce: 900, enabled: true, secret });
+    }));
+    await show();
+    const section = wakeSection();
+    await userEvent.click(within(section).getByRole("button", { name: "Set an address" }));
+    await userEvent.type(within(section).getByLabelText("Address"), "https://menu.bakery.co/marco");
+    await userEvent.click(within(section).getByRole("button", { name: "Set address" }));
+    expect(await within(section).findByText(secret)).toBeInTheDocument();
+    expect(section).toHaveTextContent("On · set just now");
+    expect(section).toHaveTextContent("menu.bakery.co/…");
+    expect(document.body.textContent).not.toContain("/marco");
+    // No read follows: getAgent answers this person 404.
+    expect(sent).toEqual([`PUT /api/agents/${AGENT}/wake`]);
+    await userEvent.click(within(section).getByRole("button", { name: "I've copied it" }));
+    expect(document.body.textContent).not.toContain(secret);
+    await userEvent.click(within(section).getByRole("button", { name: "Set a new address" }));
+    expect(document.body.textContent).not.toContain(secret);
+    vi.unstubAllGlobals();
+  });
+
+  it("is the not-found page for a member who didn't link it, once their link is gone, and for another organization's agent", async () => {
+    replies.set(`/api/agents/${AGENT}`, { ok: false, status: 404, code: "agent_not_found" });
+    directory({ linked_by_you: false });
+    await expect(show()).rejects.toBeInstanceOf(NotFoundSignal);
+    directory({ revoked_at: 5 });
+    await expect(show()).rejects.toBeInstanceOf(NotFoundSignal);
+    directory({ org_id: "org_other" });
+    await expect(show()).rejects.toBeInstanceOf(NotFoundSignal);
+  });
+});

@@ -383,6 +383,8 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           // The room's migration files (src/migrations/room, steps 117 on) by slug, each step's number and SQL, for
           // `step("slug")` in test/schema-steps.ts.
           TEST_ROOM_STEPS: JSON.stringify(roomSteps()),
+          // Steps 1 to 116's SQL (`LEGACY_MIGRATIONS` in src/store.rs), in order, for test/migration-rerun.spec.ts.
+          TEST_LEGACY_ROOM_STEPS: JSON.stringify(legacyRoomSteps()),
           TEST_SIGNING_JWK: JSON.stringify(privateKey.export({ format: "jwk" })),
           // Every route the contract lists, for the route-list test (M4 step 7), and the public view's schema.
           TEST_API_ROUTES: JSON.stringify(contractRoutes()),
@@ -442,6 +444,38 @@ function roomSteps(): Record<string, { step: number; sql: string }> {
     if (steps[found[2]]) throw new Error(`src/migrations/room: two steps named ${found[2]}`);
     steps[found[2]] = { step: Number(found[1]), sql: readFileSync(new URL(name, folder), "utf8") };
   }
+  return steps;
+}
+
+/**
+ * The SQL of `LEGACY_MIGRATIONS` in src/store.rs, one string per step. .github/scripts/check-migrations.mjs pins the list
+ * by hash, so it never changes. Between the strings only commas, whitespace and `//` comments may stand, and each
+ * string, written back as a Rust literal (only `\"` and `\\`
+ * are escaped), must be found in the source as it is: anything else stops the run.
+ */
+function legacyRoomSteps(): string[] {
+  const source = readFileSync(new URL("./src/store.rs", import.meta.url), "utf8");
+  const found = /const LEGACY_MIGRATIONS: &\[&str\] = &\[([^]*?)\];/.exec(source);
+  if (!found) throw new Error("src/store.rs: no LEGACY_MIGRATIONS list");
+  const list = found[1];
+  const steps: string[] = [];
+  for (let at = 0; at < list.length; ) {
+    const gap = /^(?:\s|,|\/\/[^\n]*)*/.exec(list.slice(at))![0].length;
+    at += gap;
+    if (at >= list.length) break;
+    if (list[at] !== '"') throw new Error(`src/store.rs: LEGACY_MIGRATIONS holds something other than a plain string at ${at}`);
+    let text = "";
+    for (at++; list[at] !== '"'; at++) {
+      if (at >= list.length) throw new Error("src/store.rs: an unclosed string in LEGACY_MIGRATIONS");
+      if (list[at] !== "\\") text += list[at];
+      else if (list[++at] === '"' || list[at] === "\\") text += list[at];
+      else throw new Error(`src/store.rs: an escape this reader doesn't know in LEGACY_MIGRATIONS: \\${list[at]}`);
+    }
+    at++;
+    if (!source.includes(`"${text.replace(/[\\"]/g, (c) => `\\${c}`)}"`)) throw new Error(`src/store.rs: LEGACY_MIGRATIONS step ${steps.length + 1} didn't read back`);
+    steps.push(text);
+  }
+  if (steps.length !== 116) throw new Error(`src/store.rs: LEGACY_MIGRATIONS read as ${steps.length} steps, not 116`);
   return steps;
 }
 

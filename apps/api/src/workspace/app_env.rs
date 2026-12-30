@@ -26,8 +26,8 @@
 //! Logs carry IDs and codes only: never a name or a value.
 use super::*;
 use podster_core::app_env::{
-    app_env_change, approval_env, bindings_for, env_diff, value_hash, Change, EnvKind, EnvRefusal,
-    Outcome, PreviewMode, Variable,
+    app_env_change, approval_env, bindings_for, env_diff, fingerprint_digest, value_answered,
+    value_hash, Change, EnvKind, EnvRefusal, Outcome, PreviewMode, Variable,
 };
 use podster_core::preview::Environment;
 use podster_policy::app_env::{app_env_view, authorize_app_env_change, EnvDenial, EnvView};
@@ -92,9 +92,12 @@ fn stored(sql: &SqlStorage) -> R<Vec<Row>> {
     .collect()
 }
 
-/// The set as the contract's `AppEnv` gives it, with values only for [`EnvView::Values`].
+/// The set as the contract's `AppEnv` gives it, with values only for [`EnvView::Values`], and never for a kind whose
+/// value isn't answered (`value_answered`; a secret, once the secret slice adds it). A change answers this too, and
+/// `command_checked` keeps that answer as the stored replay, so this is also what keeps a secret's value out of the
+/// idempotency record (APP-ENV.md "Before secrets", item 1).
 fn view(sql: &SqlStorage, shown: EnvView) -> R<Value> {
-    let values = shown == EnvView::Values;
+    let shows_values = shown == EnvView::Values;
     let variables: Vec<Value> = stored(sql)?
         .iter()
         .map(|row| {
@@ -105,7 +108,7 @@ fn view(sql: &SqlStorage, shown: EnvView) -> R<Value> {
                 "set_by": row.set_by,
                 "updated_at": row.updated_at,
             });
-            if values {
+            if shows_values && value_answered(row.kind) {
                 variable["value"] = json!(row.value);
                 if let Some(value) = &row.preview_value {
                     preview["value"] = json!(value);
@@ -405,10 +408,10 @@ pub(super) fn handle_change(
         stamp(after.or_else(|| Some(json!({ "name": name })))),
         now,
     )?;
-    // **The stored replay answer holds plain values** (this answer, kept by `command_checked`), as the read the same
-    // person may make does. **Before secrets** (the security review of PR 700, nit 1): the secret slice must answer a
-    // secret's entry with no value here, and keep a secret's value out of the request's fingerprint, so neither the
-    // idempotency record nor a replay ever holds one.
+    // **The stored replay answer** (this answer, kept by `command_checked`) holds plain values, as the read the same
+    // person may make does, and never a secret's: `view` gives no value for a kind whose value isn't answered. The
+    // request's fingerprint holds a digest of each value, never the value ([`fingerprint_body`]). Together they are
+    // APP-ENV.md "Before secrets", item 1 (the security review of PR 700, nit 1).
     // People only, as `release.config_set`: only a person may set a variable, so an agent holding the admin role isn't
     // told of a change it could never make. IDs only: the name is in the audit record, never in the event.
     record_event(
@@ -421,6 +424,45 @@ pub(super) fn handle_change(
         now,
     )?;
     view(sql, EnvView::Values)
+}
+
+/// **What a request's idempotency fingerprint sees of its body** (the design's rule 4; APP-ENV.md "Before secrets",
+/// item 1). For a set (`PUT app-env/{name}`), each value, live and preview, is replaced by
+/// [`fingerprint_digest`]'s digest of it under the name: unkeyed for a plain value; for any other kind keyed, and with no
+/// key left out (null). So the kept record never holds a value or an unkeyed hash of a secret, and a retry with the same
+/// key and a different value, preview value or kind still differs and is refused `idempotency_mismatch`. Every other
+/// request's body is as it came.
+///
+/// There is no key yet: `APP_ENV_KEY` and its subkey come with the secret slice, and until then no secret can be set,
+/// so a secret's value is always left out and no record of one is ever kept.
+pub(super) fn fingerprint_body(method: &Method, tail: &[&str], mut body: Value) -> Value {
+    let (Method::Put, ["app-env", name]) = (method, tail) else {
+        return body;
+    };
+    let kind = body["kind"]
+        .as_str()
+        .and_then(|kind| EnvKind::parse(kind).ok());
+    let digest = |value: &mut Value| {
+        *value = match value.as_str() {
+            Some(text) => json!(fingerprint_digest(kind, name, text, None)),
+            // Not text: the set is refused `invalid_argument`, so nothing is kept. Still never kept as sent unless plain.
+            None if kind.is_some() => return,
+            None => Value::Null,
+        }
+    };
+    if let Some(fields) = body.as_object_mut() {
+        if let Some(value) = fields.get_mut("value") {
+            digest(value);
+        }
+        if let Some(value) = fields
+            .get_mut("preview")
+            .and_then(Value::as_object_mut)
+            .and_then(|preview| preview.get_mut("value"))
+        {
+            digest(value);
+        }
+    }
+    body
 }
 
 /// What the audit record keeps of a variable: its name, kind and preview mode. Never a value.

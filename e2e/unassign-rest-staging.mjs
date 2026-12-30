@@ -2,7 +2,10 @@
 // (unassign_task, ruling 132, docs/spec/TASK-UNASSIGN.md), plus PR 1421 (the web's "moved on" message) and PR 1422 (a
 // reassigned offer cancels the former agent's A2A remote task). The report is docs/unassign-rest-staging-report.md.
 //
-//   cd e2e && PODSTER_E2E_SIGNUP_SECRET="$(cat <the sign-up secret file>)" node unassign-rest-staging.mjs
+//   cd e2e && PODSTER_E2E_SIGNUP_SECRET="$(cat <the sign-up secret file>)" node unassign-rest-staging.mjs [--only RQ-01]
+//
+// `--only RQ-01` reruns just the requester case (RQ-01a and RQ-01b): two sign-ups and one agent G, with no remote agents,
+// no A2A test key and no log tail.
 //
 // People: two test sign-ups. A makes an organization (OA) and room R1, connects agents G and G2 (hosted MCP, members) and
 // two remote agents RA and RB (guests) whose A2A endpoints are the test server (e2e/a2a-test-server), their values sealed
@@ -32,8 +35,9 @@ import { fileURLToPath } from "node:url";
 
 const argv = process.argv.slice(2);
 if (argv.includes("--help") || argv.includes("-h")) {
-  console.log("usage: PODSTER_E2E_SIGNUP_SECRET=... node unassign-rest-staging.mjs [--wrangler <bin>]");
+  console.log("usage: PODSTER_E2E_SIGNUP_SECRET=... node unassign-rest-staging.mjs [--wrangler <bin>] [--only RQ-01]");
   console.log("Checks the rest of task unassign on staging (requester told, web edit credit, A2A cancel on unassign and reassign, moved on).");
+  console.log("--only RQ-01 runs just the requester case (one agent, no A2A test key, no log tail).");
   console.log("Two test sign-ups; a 429 stops the run with its reset time. Exits 1 when any check fails or a clean-up step fails.");
   process.exit(0);
 }
@@ -42,12 +46,18 @@ const opt = (name) => {
   return at === -1 ? undefined : argv[at + 1];
 };
 for (let i = 0; i < argv.length; i++) {
-  if (argv[i] === "--wrangler") i++;
+  if (argv[i] === "--wrangler" || argv[i] === "--only") i++;
   else {
     console.error(`unknown argument ${JSON.stringify(argv[i])}; try --help`);
     process.exit(2);
   }
 }
+const ONLY = opt("--only");
+if (ONLY !== undefined && ONLY !== "RQ-01") {
+  console.error(`--only takes RQ-01, not ${JSON.stringify(ONLY)}`);
+  process.exit(2);
+}
+const full = ONLY === undefined;
 const { Target, Person, McpAgent, key, linkedA2aToken, sleep } = await import("./lib.mjs");
 const { runKey, seal } = await import("./a2a-test-server/seal.mjs");
 const { openTail, tailFault, closeTails, ACCOUNT_ENV } = await import("./m5-tails.mjs");
@@ -61,13 +71,17 @@ if (!secret) {
   console.error("no sign-up secret: set PODSTER_E2E_SIGNUP_SECRET");
   process.exit(2);
 }
-const keyFile = process.env.PODSTER_A2A_TEST_KEY_FILE ?? join(homedir(), ".config/podster/a2a-test-run.key");
-if ((statSync(keyFile).mode & 0o077) !== 0) {
-  console.error(`${keyFile} must be readable by its owner only`);
-  process.exit(2);
+let keyHex = "";
+let runKeyValue = null;
+if (full) {
+  const keyFile = process.env.PODSTER_A2A_TEST_KEY_FILE ?? join(homedir(), ".config/podster/a2a-test-run.key");
+  if ((statSync(keyFile).mode & 0o077) !== 0) {
+    console.error(`${keyFile} must be readable by its owner only`);
+    process.exit(2);
+  }
+  keyHex = readFileSync(keyFile, "utf8").trim();
+  runKeyValue = await runKey(keyHex);
 }
-const keyHex = readFileSync(keyFile, "utf8").trim();
-const runKeyValue = await runKey(keyHex);
 
 // Everything printed, so the end can check no token, secret or sealed bearer is in it.
 const written = [];
@@ -144,7 +158,7 @@ async function newPerson(label) {
 // ---- the API's log tail ----
 const here = fileURLToPath(new URL(".", import.meta.url));
 let tail = null;
-{
+if (full) {
   const bin = opt("--wrangler") ?? join(here, "../apps/api/node_modules/.bin/wrangler");
   if (!process.env[ACCOUNT_ENV]) {
     const file = join(homedir(), ".podster/cloudflare-account-id.staging");
@@ -232,8 +246,10 @@ const remotes = [];
 let stopped = null;
 const pending = [];
 try {
-  const ready = await (await fetch(`${SERVER}/ready`)).json().catch(() => ({}));
-  if (ready.ready !== true) throw new Stop("the A2A test server isn't ready");
+  if (full) {
+    const ready = await (await fetch(`${SERVER}/ready`)).json().catch(() => ({}));
+    if (ready.ready !== true) throw new Stop("the A2A test server isn't ready");
+  }
   A = await newPerson("qaunr-owner");
   await A.useNewOrg(`qaunr ${stamp}`);
   OA = A.org;
@@ -246,10 +262,10 @@ try {
   R1.id = await A.createRoom(R1.name);
   const G = await McpAgent.connect(T, A, "qaunr G");
   agents.push(G);
-  const G2 = await McpAgent.connect(T, A, "qaunr G2");
-  agents.push(G2);
+  const G2 = full ? await McpAgent.connect(T, A, "qaunr G2") : null;
+  if (G2) agents.push(G2);
   await A.addAgent(R1.id, G, "member");
-  await A.addAgent(R1.id, G2, "member");
+  if (G2) await A.addAgent(R1.id, G2, "member");
   await A.must("POST", `/v1/workspaces/${R1.id}/members`, { principal_id: B.id, kind: "person", org_id: OA, role: "admin", policy_version: await A.policyVersion(R1.id) });
   const remote = async (label) => {
     const agent = await McpAgent.connect(T, A, label);
@@ -269,9 +285,9 @@ try {
     remotes.push(agent);
     return agent;
   };
-  const RA = await remote("qaunr RA");
-  const RB = await remote("qaunr RB");
-  Object.assign(ids, { org: OA, R1: R1.id, G: G.id, G2: G2.id, RA: RA.id, RB: RB.id });
+  const RA = full ? await remote("qaunr RA") : null;
+  const RB = full ? await remote("qaunr RB") : null;
+  Object.assign(ids, { org: OA, R1: R1.id, G: G.id, ...(full ? { G2: G2.id, RA: RA.id, RB: RB.id } : {}) });
   log("setup", JSON.stringify(ids));
 
   const W = `/v1/workspaces/${R1.id}`;
@@ -314,7 +330,7 @@ try {
   };
 
   // ================= (3) A2A, started first: each waits on the remote's reads =================
-  const a2aUnassign = step("A2A-01", "Unassign of accepted A2A work sends CancelTask", async () => {
+  const a2aUnassign = !full ? Promise.resolve() : step("A2A-01", "Unassign of accepted A2A work sends CancelTask", async () => {
     const t = await mkTask(A, "a1", { assignee: RA.id });
     ids.TA1 = t;
     const deadline = Date.now() + 5 * 60_000;
@@ -343,7 +359,7 @@ try {
       `status=${late.task.status} submissions=${(late.submissions ?? []).length} RA events after=${since.length}; RA read lines=${tail ? reads.length : "-"}`);
   });
 
-  const a2aReassign = step("A2A-02", "Reassigning an A2A offer cancels the old remote task and sends the new offer", async () => {
+  const a2aReassign = !full ? Promise.resolve() : step("A2A-02", "Reassigning an A2A offer cancels the old remote task and sends the new offer", async () => {
     const t = await mkTask(A, "a2", { assignee: RA.id });
     ids.TA2 = t;
     // The cancel needs RA's offer sent (a remote task ID). Reassign once it is, before read 1 accepts it (about a minute).
@@ -390,14 +406,16 @@ try {
     await browse(B, OA, async (page) => {
       await openTask(page, t);
       // The task's History is behind its Activity tab (run 2 looked on the Discussion tab and missed it).
-      await page.getByRole("tab", { name: "Activity", exact: true }).click().catch(() => {});
+      const tab = page.getByRole("tab", { name: "Activity", exact: true });
+      const clicked = await tab.click().then(() => true, () => false);
+      const selected = (await tab.getAttribute("aria-selected").catch(() => null)) === "true";
       const shown = await textShows(page, "took this task back from its assignee", 20_000);
       await shot(page, "rq01");
-      rec("RQ-01b", "B's task page History names the take-back", shown, `label shown=${shown}`);
+      rec("RQ-01b", "B's task page History names the take-back", shown, `activity tab clicked=${clicked} selected=${selected} label shown=${shown}`);
     });
   });
 
-  await step("RQ-02", "An agent requester is told when the owner takes back accepted work", async () => {
+  if (full) await step("RQ-02", "An agent requester is told when the owner takes back accepted work", async () => {
     const c = await G.call("create_task", { idempotency_key: key(), workspace_id: R1.id, title: mk("q2"), instructions: mk("q2i"), deliverable_types: ["note"], assignee: G2.id });
     if (!c.ok) throw new Error(`create_task ${codeOf(c)}`);
     const t = c.data.id ?? c.data.task?.id;
@@ -413,7 +431,7 @@ try {
   });
 
   // ================= (2) Edit credit through the web's Edit task form =================
-  await step("EW", "Edit credit through the web form", async () => {
+  if (full) await step("EW", "Edit credit through the web form", async () => {
     const t = await mkTask(A, "e1");
     ids.TE1 = t;
     const authorLine = async () =>
@@ -456,7 +474,7 @@ try {
   });
 
   // ================= (4) "Moved on" from a stale page (PR 1421) =================
-  await step("MO", "Moved on from a stale page", async () => {
+  if (full) await step("MO", "Moved on from a stale page", async () => {
     const t = await mkTask(A, "m1", { assignee: G.id });
     ids.TM1 = t;
     const a = await G.call("accept_task", { idempotency_key: key(), workspace_id: R1.id, task_id: t, version: await version(t) });
@@ -487,7 +505,7 @@ try {
   });
 
   await Promise.all([a2aUnassign, a2aReassign]);
-  rec("PT-01", "Paid-task lock (payment_locked)", null, "not covered: funding needs a payee onboarded at Stripe (Connect onboarding plus operator approval), which no existing staging flow does without an owner step");
+  if (full) rec("PT-01", "Paid-task lock (payment_locked)", null, "not covered: funding needs a payee onboarded at Stripe (Connect onboarding plus operator approval), which no existing staging flow does without an owner step");
 } catch (e) {
   if (e instanceof Stop) {
     stopped = e.message;
@@ -541,7 +559,7 @@ try {
     closeTails([tail]);
   }
   mkdirSync(new URL("./results/", import.meta.url), { recursive: true });
-  writeFileSync(new URL("./results/unassign-rest.json", import.meta.url), JSON.stringify({ ids, results, signUps, stopped }, null, 2));
+  writeFileSync(new URL(full ? "./results/unassign-rest.json" : "./results/unassign-rest-rq01.json", import.meta.url), JSON.stringify({ ids, results, signUps, stopped }, null, 2));
   const p = results.filter((r) => r.state === "pass").length;
   const f = results.filter((r) => r.state === "fail").length;
   const n = results.filter((r) => r.state === "not_run").length;

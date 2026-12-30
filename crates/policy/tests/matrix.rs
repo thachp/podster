@@ -1655,3 +1655,26 @@ fn an_agent_never_names_itself_as_assignee_and_people_name_anyone() {
         assert!(may_assign_to(&person, "per_Owner"), "{role:?}");
     }
 }
+
+#[test]
+fn the_lead_is_told_of_a_missing_requester_only_while_it_holds_the_coordinators_scope() {
+    let lead = Caller {
+        scopes: Scopes::COORDINATOR,
+        ..caller("lead", Agent, Role::Member)
+    };
+    assert!(lead_told_of_missing_requester(&lead));
+    // A lead whose access an owner narrowed since its claim couldn't take the task over, so it isn't told.
+    let narrowed = Caller {
+        scopes: Scopes::MEMBER,
+        ..lead.clone()
+    };
+    assert!(!lead_told_of_missing_requester(&narrowed));
+    // A guest never coordinates, whatever its grant, nor an agent stored as an admin.
+    for role in [Role::Guest, Role::Admin, Role::Owner, Role::None] {
+        let other = Caller {
+            role,
+            ..lead.clone()
+        };
+        assert!(!lead_told_of_missing_requester(&other), "{role:?}");
+    }
+}

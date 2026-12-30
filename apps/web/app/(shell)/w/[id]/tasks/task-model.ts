@@ -32,6 +32,12 @@ export type Task = {
   approved_submission_no?: number | null;
   needs_attention: boolean;
   /**
+   * Which side a flagged task needs (the architect's ruling Q-C, 2026-12-30): a new reviewer, a new requester, or both.
+   * `needs_attention` is either. Absent from a read made before them, and then the Sheet works it out from who has left.
+   */
+  needs_reviewer?: boolean;
+  needs_requester?: boolean;
+  /**
    * Whether the task's creator marked it no code (the owner's ruling of 2026-12-03): its work is a note or a design, so it's
    * submitted without a commit and never merged or released. Fixed at creation. Absent from a read made before it existed.
    */
@@ -349,45 +355,63 @@ const canReview = (member: Member, room: Pick<Room, "require_person_review">) =>
 /** Who can be named reviewer: the owner and every member who could review, never the assignee. The server checks again. */
 export const reviewerChoices = (room: Pick<Room, "owner" | "members" | "require_person_review" | "owner_left_at">, assignee: string) => [...new Set([...(room.owner_left_at ? [] : [room.owner]), ...(room.members ?? []).filter((member) => canReview(member, room)).map((member) => member.principal_id)])].filter((id) => id !== assignee);
 
+type Flags = Pick<Task, "needs_attention" | "needs_reviewer" | "needs_requester" | "requester" | "reviewer">;
+
+/** Whether the read says which side a flag needs (ruling Q-C). Every reader of the flag gets it, a guest included. */
+const readSays = (task: Flags) => typeof task.needs_reviewer === "boolean" && typeof task.needs_requester === "boolean";
+
 /**
- * What a flagged task needs. The API only says that it needs something, so this looks at who has left. A guest sees only
- * itself in `members`, and a departed owner stays listed, so this can come back with neither.
+ * Who named on a flagged task has left, as far as this read shows. A guest sees only itself in `members`, and a departed
+ * owner stays listed, so this can come back with neither.
  */
-export function flagged(task: Pick<Task, "needs_attention" | "requester" | "reviewer">, room: Pick<Room, "owner" | "members">, role: string | undefined) {
+function whoLeft(task: Flags, room: Pick<Room, "owner" | "members">, role: string | undefined) {
   if (!task.needs_attention || role === "guest") return { requester: false, reviewer: false };
   const present = new Set(whoIsHere(room));
   return { requester: !present.has(task.requester), reviewer: !present.has(task.reviewer) };
+}
+
+/** What a flagged task needs: what the read says, or, from a read made before it said, a guess from who has left. */
+export function flagged(task: Flags, room: Pick<Room, "owner" | "members">, role: string | undefined) {
+  if (!task.needs_attention) return { requester: false, reviewer: false };
+  if (readSays(task)) return { requester: task.needs_requester === true, reviewer: task.needs_reviewer === true };
+  return whoLeft(task, room, role);
 }
 
 /**
  * Who could become the reviewer or requester. Choosing the same one again is pointless, except on a flag nobody can place:
  * someone who left and came back still has the flag, and naming them again is what clears it.
  */
-function choicesFor(ids: string[], current: string, task: Pick<Task, "needs_attention" | "requester" | "reviewer">, room: Pick<Room, "owner" | "members">, role: string | undefined) {
+function choicesFor(ids: string[], current: string, side: "requester" | "reviewer", task: Flags, room: Pick<Room, "owner" | "members">, role: string | undefined) {
   const need = flagged(task, room, role);
-  const keepCurrent = task.needs_attention && !need.requester && !need.reviewer;
+  // When the read says this side is flagged, the current one is offered only if still here, as `ids` holds only those.
+  const keepCurrent = readSays(task) ? need[side] : task.needs_attention && !need.requester && !need.reviewer;
   return ids.filter((id) => keepCurrent || id !== current);
 }
-export const newReviewerChoices = (room: Pick<Room, "owner" | "members" | "require_person_review">, task: Pick<Task, "assignee" | "requester" | "reviewer" | "needs_attention">, role: string | undefined) => choicesFor(reviewerChoices(room, task.assignee ?? ""), task.reviewer, task, room, role);
-export const newRequesterChoices = (room: Pick<Room, "owner" | "members" | "owner_left_at">, task: Pick<Task, "requester" | "reviewer" | "needs_attention">, role: string | undefined) => choicesFor(whoIsHere(room), task.requester, task, room, role);
+export const newReviewerChoices = (room: Pick<Room, "owner" | "members" | "require_person_review">, task: Flags & Pick<Task, "assignee">, role: string | undefined) => choicesFor(reviewerChoices(room, task.assignee ?? ""), task.reviewer, "reviewer", task, room, role);
+export const newRequesterChoices = (room: Pick<Room, "owner" | "members" | "owner_left_at">, task: Flags, role: string | undefined) => choicesFor(whoIsHere(room), task.requester, "requester", task, room, role);
 
 /** The flag in words, including who can fix it, because that's often not the person reading. */
 export function flagText(task: Task, room: Pick<Room, "owner" | "members" | "status" | "require_person_review" | "owner_left_at">, me: string, role: string | undefined) {
   const can = viewerActions(task, me, role);
   const need = flagged(task, room, role);
+  const left = whoLeft(task, room, role);
   const whom = need.requester && need.reviewer ? "a new reviewer and a new requester" : need.requester ? "a new requester" : need.reviewer ? "a new reviewer" : "a new reviewer or requester";
   // A guest's read holds only itself, so it can't tell who left or why, and shouldn't be told a reason it can't know.
   const canTell = role !== undefined && role !== "guest";
   // Nobody named on it has left, so the flag came from what someone can do here, or from someone who left and came back.
-  const stillHere = !need.requester && !need.reviewer;
+  const stillHere = !left.requester && !left.reviewer;
   const reviewerIsAgent = task.reviewer.startsWith("agt_");
+  const said = readSays(task) && (need.requester || need.reviewer);
+  const why = need.requester && need.reviewer ? "Someone named on it left, and may have come back." : need.requester ? "Its requester left, and may have come back." : "Its reviewer may not be able to review here any more, or left and came back.";
   const opening = !canTell
-    ? "This task needs a new reviewer or requester."
+    ? `This task needs ${whom}.`
     : !stillHere
       ? `Someone left this workroom, so this task needs ${whom}.`
-      : room.require_person_review && reviewerIsAgent
+      : room.require_person_review && reviewerIsAgent && !need.requester
         ? "This workroom requires a person to review, so this task needs a new reviewer."
-        : "This task needs a new reviewer or requester. Its reviewer may not be able to review here any more, or someone named on it left, or left and came back.";
+        : said
+          ? `This task needs ${whom}. ${why}`
+          : "This task needs a new reviewer or requester. Its reviewer may not be able to review here any more, or someone named on it left, or left and came back.";
   if (isArchivedRoom(room)) return `${opening} It can be fixed once the workroom is back.`;
   const fixable = need.requester === need.reviewer ? can.setRequester || can.setReviewer : need.requester ? can.setRequester : can.setReviewer;
   // The choice is the row's own menu in the task's properties (task-people.tsx).

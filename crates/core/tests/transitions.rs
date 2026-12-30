@@ -1580,3 +1580,78 @@ fn an_agent_offered_work_by_another_accepts_it() {
         .task;
     assert_eq!(accepted.status, Accepted);
 }
+
+/// The reasons of a decision's `task.needs_attention` events, in order (ruling Q-C).
+fn attention_reasons(decision: &Decision) -> Vec<Option<String>> {
+    decision
+        .events
+        .iter()
+        .filter(|e| e.kind == EventKind::TaskNeedsAttention)
+        .map(|e| e.reason.clone())
+        .collect()
+}
+
+#[test]
+fn a_needs_attention_event_says_which_side_needs_a_person() {
+    let reviewer = Some("reviewer_missing".to_string());
+    let requester = Some("requester_missing".to_string());
+    // The reviewer left and the requester couldn't take review.
+    let flagged = apply_departure(&task(Submitted), "rev", false).unwrap();
+    assert!(flagged.task.needs_reviewer && !flagged.task.needs_requester);
+    assert_eq!(attention_reasons(&flagged), vec![reviewer.clone()]);
+    // The reviewer fell back to the requester: nothing is flagged.
+    assert!(attention_reasons(&apply_departure(&task(Submitted), "rev", true).unwrap()).is_empty());
+    // The requester left.
+    let orphan = apply_departure(&task(Accepted), "req", true).unwrap();
+    assert!(orphan.task.needs_requester && !orphan.task.needs_reviewer);
+    assert_eq!(attention_reasons(&orphan), vec![requester.clone()]);
+    // Requester and reviewer at once: two events, one for each side.
+    let both = Task {
+        reviewer: "req".into(),
+        ..task(Accepted)
+    };
+    let both = apply_departure(&both, "req", true).unwrap();
+    assert!(both.task.needs_reviewer && both.task.needs_requester);
+    assert_eq!(attention_reasons(&both), vec![reviewer.clone(), requester]);
+    // Review taken away from someone still here.
+    let ended = apply_review_ended(&task(Submitted), "rev", false).unwrap();
+    assert_eq!(attention_reasons(&ended), vec![reviewer]);
+    // Core names nobody: the room adds who handles it.
+    for decision in [&flagged, &orphan, &both, &ended] {
+        for e in &decision.events {
+            if e.kind == EventKind::TaskNeedsAttention {
+                assert!(e.recipients.is_empty());
+            }
+        }
+    }
+}
+
+#[test]
+fn an_attention_reason_is_read_only_from_a_needs_attention_event() {
+    let both = Task {
+        reviewer: "req".into(),
+        ..task(Accepted)
+    };
+    let both = apply_departure(&both, "req", true).unwrap();
+    let read: Vec<_> = both.events.iter().filter_map(AttentionReason::of).collect();
+    assert_eq!(
+        read,
+        vec![
+            AttentionReason::ReviewerMissing,
+            AttentionReason::RequesterMissing
+        ]
+    );
+    assert_eq!(AttentionReason::ReviewerMissing.code(), "reviewer_missing");
+    assert_eq!(
+        AttentionReason::RequesterMissing.code(),
+        "requester_missing"
+    );
+    // The same text on another kind of event isn't one.
+    let other = EventDraft {
+        kind: EventKind::TaskCanceled,
+        recipients: Default::default(),
+        reason: Some("requester_missing".into()),
+        changed_fields: None,
+    };
+    assert_eq!(AttentionReason::of(&other), None);
+}

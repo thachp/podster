@@ -436,6 +436,31 @@ describe("a rollback that can't switch back", () => {
     }
   });
 
+  // APP-ENV.md section 5 (ENV-08's secret half): a switch back to release 2's script is refused once a secret release 2
+  // was given has been replaced or removed, since a replaced secret is often a leaked one; a plain change, or a secret
+  // left alone, keeps the switch. Judged by the set's version at the secret's write, which needs no key.
+  it("starts as an upload once a secret release 2 was given is replaced or removed, and switches while it is untouched", async () => {
+    const SEAL = `v1:${"ab".repeat(8)}:${"00".repeat(28)}`;
+    for (const [why, written, switches] of [["untouched", 1, true], ["replaced since", 2, false], ["removed since", null, false]] as const) {
+      const r = await room();
+      const asked = await rollback(r);
+      await inRoom(r.room, (s) => {
+        s.exec("INSERT OR REPLACE INTO release_env (release_id, env_version, bindings_json) VALUES (?, 1, ?)", r.old, JSON.stringify([{ name: "API_KEY", kind: "secret", written: 1 }]));
+        if (written !== null) {
+          s.exec("INSERT INTO app_env (name, kind, preview_mode, change_no, set_by, updated_at) VALUES ('API_KEY', 'secret', 'same', 1, ?, 1)", r.owner.id);
+          s.exec("INSERT INTO app_env_sealed (name, sealed_value, written_version) VALUES ('API_KEY', ?, ?)", SEAL, written);
+        }
+      });
+      // The room has a variable now, so the approval names the set's version the rollback was asked under.
+      const approved = await switchedOn(() => api(r.owner, "POST", `/v1/workspaces/${r.room}/releases/${asked.body.id}/approve`, { env_version: 0 }));
+      expect(approved.body.state, `${why} ${JSON.stringify(approved.body)}`).toBe("queued");
+      expect((await pass(r.room)).outcome, why).toBe("next");
+      expect(await releaseOf(r, asked.body.id), why).toMatchObject(switches
+        ? { script_name: r.kept, script_release_id: r.old }
+        : { script_name: `${r.label}.${asked.body.id}`, script_release_id: asked.body.id });
+    }
+  });
+
   it("is uploaded again when the room's rows change before the switch, or a takedown finding is open against the script", async () => {
     for (const [why, change, code] of [
       ["the kept script queued for deletion", (r: Room) => inRoom(r.room, (s) => void s.exec("INSERT INTO script_delete (script_name, label, queued_at, next_attempt_at) VALUES (?, ?, 1, 1)", r.kept, r.label)), "rollback_script_deleting"],

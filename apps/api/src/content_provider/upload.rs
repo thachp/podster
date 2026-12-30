@@ -310,6 +310,9 @@ pub(crate) struct ScriptCode<'a> {
     /// The room's plain variables for the script's environment, each a name and its text, from the room's rows alone
     /// (decision 277): `podster_core::app_store::script_bindings_json` writes them after the store's.
     pub(crate) env: &'a [(String, String)],
+    /// The room's secrets for the script's environment, each a name and its text, opened from the room's seals for this
+    /// one write (APP-ENV.md section 4): written last, as `secret_text`. Never logged.
+    pub(crate) secrets: &'a [(String, String)],
     /// What separates the parts: drawn at random for each write, since a module's bytes are agent content and may hold
     /// any fixed text.
     pub(crate) boundary: &'a str,
@@ -323,7 +326,8 @@ pub(crate) struct ScriptCode<'a> {
 /// assets configuration, the compatibility date and no flag, and no module, no binding and no store.
 ///
 /// **A release that carries code** adds, in the metadata, `bindings` (none or the one store, then the room's service
-/// databases as `d1` (decision 279), then the room's plain variables as `plain_text`, by core; decision 277), and
+/// databases as `d1` (decision 279), then the room's plain variables as `plain_text` and its secrets as `secret_text`, by
+/// core; decision 277), and
 /// `main_module`; and after it, each module as its own part, named by its name, typed as a JavaScript module. Nothing
 /// else: no migration, no compatibility flag, no other binding, no placement, no limit. `None`, and nothing is sent,
 /// unless every module's name is of core's form, the entry module is one of them, the binding's ID is of its form, and
@@ -365,8 +369,17 @@ pub(crate) fn script_body(
         .iter()
         .map(|(name, id)| podster_core::app_services::ServiceBinding { name, id })
         .collect();
-    let bindings =
-        podster_core::app_store::script_bindings_with_services(code.binding, &services, &env)?;
+    let secrets: Vec<podster_core::app_env::EnvBinding<'_>> = code
+        .secrets
+        .iter()
+        .map(|(name, text)| podster_core::app_env::EnvBinding { name, text })
+        .collect();
+    let bindings = podster_core::app_store::script_bindings_with_secrets(
+        code.binding,
+        &services,
+        &env,
+        &secrets,
+    )?;
     let main = Value::from(code.main).to_string();
     let metadata = format!(
         "{{{assets},\"bindings\":{bindings},\"compatibility_date\":\"{COMPATIBILITY_DATE}\",\"compatibility_flags\":[],\"main_module\":{main}}}"

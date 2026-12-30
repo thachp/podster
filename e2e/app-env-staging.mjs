@@ -7,8 +7,10 @@
 // - ENV-04: a person member and a member agent with the Member preset read names, kinds and plain values; a member
 //   agent whose grant was narrowed from that preset reads names and kinds only; nobody's answer has a secret field. A
 //   guest person, a guest agent and a public-claim agent read nothing, and someone outside the room gets the room's 404.
-// - ENV-12, as built: `kind: "secret"` is refused 409 `env_secrets_not_available`, since secrets aren't built. The
-//   design's 503 `secret_storage_unavailable` belongs to the secret slice.
+// - ENV-12 with APP_ENV_KEY unset, as staging is until the owner runs scripts/wizards/app-env-secrets.sh: `kind: "secret"`
+//   is refused 503 `secret_storage_unavailable` and nothing is stored (the secret slice; the architect's ruling Q-B of
+//   2026-12-30). Once the key is set the owner's secret is stored instead, which this check then reports as a failure:
+//   ENV-02 and ENV-14's secret cases replace it.
 // - ENV-13, as built: a 33rd variable (`env_limit`), a 5 KiB value (`env_value_too_large`), `STORE` and `PODSTER_X`
 //   (`env_name_reserved`), a lower-case name, and a stale `expected_version` (`version_conflict`). Secret-to-plain and a
 //   preview secret equal to production's need secrets, so they aren't run.
@@ -442,12 +444,12 @@ try {
     rec("ENV-04", "Outside the room: the partner gets 404 workspace_not_found; P, not yet in the room, is refused", out.status === 404 && out.code === "workspace_not_found" && !pa.ok, `partner=${out.status} ${out.code ?? ""} P=${codeOf(pa)}`);
   });
 
-  // ---------------- ENV-12 as built: secrets aren't available ----------------
+  // ---------------- ENV-12 with APP_ENV_KEY unset: a secret is refused 503 ----------------
   await step("ENV-12", "secret refused", async () => {
     const before = await ver();
     const secret = await setVar(owner, "QA_SECRET", testValue("not-a-secret"), { kind: "secret", version: before });
     const after = await envRead();
-    rec("ENV-12", "API: the owner's kind secret (a test string, not a real secret) is refused 409 env_secrets_not_available, and nothing is stored", secret.status === 409 && secret.code === "env_secrets_not_available" && after.body?.version === before && !(after.body?.variables ?? []).some((v) => v.name === "QA_SECRET"), `${secret.status} ${secret.code ?? ""} version before=${before} after=${after.body?.version}`);
+    rec("ENV-12", "API: the owner's kind secret (a test string, not a real secret) is refused 503 secret_storage_unavailable while APP_ENV_KEY is unset, and nothing is stored", secret.status === 503 && secret.code === "secret_storage_unavailable" && after.body?.version === before && !(after.body?.variables ?? []).some((v) => v.name === "QA_SECRET"), `${secret.status} ${secret.code ?? ""} version before=${before} after=${after.body?.version}`);
     const secretToPlainMember = await setVar(member, "QA_SECRET", testValue("member-secret"), { kind: "secret", version: before });
     rec("ENV-12", "API: the person member's kind secret is refused 403 not_allowed (who is asked first)", secretToPlainMember.status === 403 && secretToPlainMember.code === "not_allowed", `${secretToPlainMember.status} ${secretToPlainMember.code ?? ""}`);
   });

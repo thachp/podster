@@ -141,10 +141,16 @@ fn each_refusal_has_its_own_code() {
         (EnvRefusal::RateLimited, "env_rate_limited", 429),
         (EnvRefusal::VersionConflict, "version_conflict", 409),
         (EnvRefusal::NotFound, "not_found", 404),
+        (EnvRefusal::SecretToPlain, "env_secret_to_plain", 409),
         (
-            EnvRefusal::SecretsNotAvailable,
-            "env_secrets_not_available",
+            EnvRefusal::PreviewMatchesProduction,
+            "env_preview_matches_production",
             409,
+        ),
+        (
+            EnvRefusal::SecretStorageUnavailable,
+            "secret_storage_unavailable",
+            503,
         ),
         (EnvRefusal::InvalidArgument, "invalid_argument", 400),
     ];
@@ -154,13 +160,14 @@ fn each_refusal_has_its_own_code() {
 }
 
 #[test]
-fn only_plain_is_a_kind_in_this_slice() {
+fn plain_and_secret_are_the_kinds() {
     assert_eq!(EnvKind::parse("plain"), Ok(EnvKind::Plain));
-    assert_eq!(
-        EnvKind::parse("secret"),
-        Err(EnvRefusal::SecretsNotAvailable)
-    );
+    assert_eq!(EnvKind::parse("secret"), Ok(EnvKind::Secret));
     assert_eq!(EnvKind::parse("Plain"), Err(EnvRefusal::InvalidArgument));
+    assert_eq!(EnvKind::parse("Secret"), Err(EnvRefusal::InvalidArgument));
+    assert_eq!(EnvKind::Secret.name(), "secret");
+    assert_eq!(EnvKind::Plain.default_preview(), PreviewMode::Same);
+    assert_eq!(EnvKind::Secret.default_preview(), PreviewMode::Placeholder);
 }
 
 #[test]
@@ -453,7 +460,7 @@ fn a_plain_binding_is_clean_only_when_its_release_recorded_that_name_and_value()
         judge(&[plain_read("TZ", Some("UTC"))], OwnEnv::Unreadable),
         Verdict::Unknown
     );
-    // But anything foreign beside it decides.
+    // But anything foreign beside it decides: here a secret under a name the release recorded as plain.
     let secret = ReadBinding {
         kind: Some("secret_text"),
         name: Some("TZ"),
@@ -461,10 +468,12 @@ fn a_plain_binding_is_clean_only_when_its_release_recorded_that_name_and_value()
     };
     assert_eq!(
         judge(&[plain_read("TZ", None), secret.clone()], env),
-        Verdict::Foreign(Foreign::Other)
+        Verdict::Foreign(Foreign::EnvUnrecorded)
     );
-    // A secret stays foreign until the secret slice records secrets.
-    assert_eq!(judge(&[secret], env), Verdict::Foreign(Foreign::Other));
+    assert_eq!(
+        judge(&[secret], env),
+        Verdict::Foreign(Foreign::EnvUnrecorded)
+    );
     for (foreign, code) in [
         (Foreign::EnvUnrecorded, "env_unrecorded"),
         (Foreign::EnvChanged, "env_changed"),
@@ -535,4 +544,387 @@ fn a_fingerprint_keeps_a_digest_of_each_value_never_the_value() {
 #[test]
 fn a_plain_value_is_answered() {
     assert!(value_answered(EnvKind::Plain));
+}
+
+// ---- Secrets (APP-ENV.md sections 2, 4, 5 and 6; the architect's ruling Q-B of 2026-12-30, option B1) ----
+
+fn secret<'a>(name: &'a str, value: &'a str) -> Variable<'a> {
+    Variable {
+        name,
+        kind: EnvKind::Secret,
+        value,
+        preview: PreviewMode::Placeholder,
+    }
+}
+
+#[test]
+fn a_secret_is_never_answered() {
+    assert!(!value_answered(EnvKind::Secret));
+}
+
+#[test]
+fn a_secret_set_needs_a_key_and_a_plain_one_never_does() {
+    let keys = podster_core::app_env_seal::EnvKeys::derive(&[9; 32]);
+    assert_eq!(
+        secret_set_allowed(EnvKind::Secret, None),
+        Err(EnvRefusal::SecretStorageUnavailable)
+    );
+    assert_eq!(secret_set_allowed(EnvKind::Secret, Some(&keys)), Ok(()));
+    assert_eq!(secret_set_allowed(EnvKind::Plain, None), Ok(()));
+    assert_eq!(secret_set_allowed(EnvKind::Plain, Some(&keys)), Ok(()));
+}
+
+#[test]
+fn a_secret_set_is_always_a_write_and_never_turns_plain() {
+    // Setting a secret again, whatever its value, is a Replace: its stored text isn't read here.
+    let stored = [secret("API_KEY", "xxxxxx")];
+    assert_eq!(
+        set(&stored, secret("API_KEY", "xxxxxx")),
+        Ok(Outcome::Changed)
+    );
+    assert_eq!(set(&[], secret("API_KEY", "v")), Ok(Outcome::Added));
+    // Secret to plain is refused; plain to secret takes the new value.
+    assert_eq!(
+        set(&stored, plain("API_KEY", "v")),
+        Err(EnvRefusal::SecretToPlain)
+    );
+    assert_eq!(
+        set(&[plain("API_KEY", "v")], secret("API_KEY", "v")),
+        Ok(Outcome::Changed)
+    );
+    // Removing a secret is as removing anything.
+    assert_eq!(
+        app_env_change(&stored, 3, 3, &[], NOW, &Change::Remove("API_KEY")),
+        Ok(Outcome::Removed)
+    );
+    // The version is still asked first.
+    assert_eq!(
+        app_env_change(&stored, 3, 2, &[], NOW, &Change::Set(plain("API_KEY", "v"))),
+        Err(EnvRefusal::VersionConflict)
+    );
+}
+
+#[test]
+fn each_kind_takes_only_its_own_preview_modes() {
+    for v in [
+        Variable {
+            preview: PreviewMode::Same,
+            ..secret("API_KEY", "v")
+        },
+        Variable {
+            preview: PreviewMode::Placeholder,
+            ..plain("TZ", "v")
+        },
+    ] {
+        assert_eq!(set(&[], v), Err(EnvRefusal::InvalidArgument), "{v:?}");
+    }
+    assert_eq!(set(&[], secret("API_KEY", "v")), Ok(Outcome::Added));
+    assert_eq!(
+        set(
+            &[],
+            Variable {
+                preview: PreviewMode::Different("test"),
+                ..secret("API_KEY", "live")
+            }
+        ),
+        Ok(Outcome::Added)
+    );
+    assert_eq!(PreviewMode::Placeholder.name(), "placeholder");
+}
+
+#[test]
+fn a_preview_secret_may_not_equal_production() {
+    let same = Variable {
+        preview: PreviewMode::Different("sk_live_1"),
+        ..secret("API_KEY", "sk_live_1")
+    };
+    assert_eq!(set(&[], same), Err(EnvRefusal::PreviewMatchesProduction));
+    let differs = Variable {
+        preview: PreviewMode::Different("sk_live_2"),
+        ..secret("API_KEY", "sk_live_1")
+    };
+    assert_eq!(set(&[], differs), Ok(Outcome::Added));
+    // A plain variable may share its value with previews.
+    let plain_same = Variable {
+        preview: PreviewMode::Different("UTC"),
+        ..plain("TZ", "UTC")
+    };
+    assert_eq!(set(&[], plain_same), Ok(Outcome::Added));
+    assert!(podster_core::app_env_seal::same_value("abc", "abc"));
+    assert!(!podster_core::app_env_seal::same_value("abc", "abd"));
+    assert!(!podster_core::app_env_seal::same_value("abc", "abcd"));
+}
+
+#[test]
+fn a_secrets_bytes_count_toward_the_limits() {
+    let big = "x".repeat(MAX_VALUE_BYTES);
+    let names: Vec<String> = (0..16).map(|i| format!("S{i:02}")).collect();
+    let full: Vec<Variable<'_>> = names.iter().map(|n| secret(n, &big)).collect();
+    assert_eq!(set(&full, plain("ONE", "x")), Err(EnvRefusal::Limit));
+    assert_eq!(set(&full[1..], plain("ONE", "x")), Ok(Outcome::Added));
+}
+
+#[test]
+fn plain_bindings_never_carry_a_secret_and_previews_never_get_production() {
+    let vars = [plain("TZ", "UTC"), secret("API_KEY", "filler")];
+    for environment in Environment::ALL {
+        assert_eq!(
+            bindings_for(&vars, environment),
+            [EnvBinding {
+                name: "TZ",
+                text: "UTC"
+            }]
+        );
+    }
+    assert_eq!(
+        production_secret_bindings(&[
+            ProductionSecret {
+                name: "Z_KEY",
+                value: "z"
+            },
+            ProductionSecret {
+                name: "A_KEY",
+                value: "a"
+            }
+        ]),
+        [
+            EnvBinding {
+                name: "A_KEY",
+                text: "a"
+            },
+            EnvBinding {
+                name: "Z_KEY",
+                text: "z"
+            }
+        ]
+    );
+    assert_eq!(
+        preview_secret_bindings(&[
+            PreviewSecret::Own {
+                name: "Z_KEY",
+                value: "test-z"
+            },
+            PreviewSecret::Placeholder("A_KEY"),
+        ]),
+        [
+            EnvBinding {
+                name: "A_KEY",
+                text: PREVIEW_PLACEHOLDER
+            },
+            EnvBinding {
+                name: "Z_KEY",
+                text: "test-z"
+            }
+        ]
+    );
+    assert_eq!(PREVIEW_PLACEHOLDER, "podster-preview-placeholder");
+}
+
+#[test]
+fn the_metadata_writes_secrets_last_as_secret_text_under_the_same_limits() {
+    use podster_core::app_store::script_bindings_with_secrets;
+    let plain_env = [EnvBinding {
+        name: "TZ",
+        text: "UTC",
+    }];
+    let secrets = [EnvBinding {
+        name: "API_KEY",
+        text: "s\"k",
+    }];
+    assert_eq!(
+        script_bindings_with_secrets(None, &[], &plain_env, &secrets).as_deref(),
+        Some(
+            r#"[{"type":"plain_text","name":"TZ","text":"UTC"},{"type":"secret_text","name":"API_KEY","text":"s\"k"}]"#
+        )
+    );
+    // A name bound as plain and as a secret is refused.
+    let twice = [EnvBinding {
+        name: "TZ",
+        text: "x",
+    }];
+    assert_eq!(
+        script_bindings_with_secrets(None, &[], &plain_env, &twice),
+        None
+    );
+    // 32 variables and 64 KiB across plain and secret together.
+    let names: Vec<String> = (0..33).map(|i| format!("V{i:02}")).collect();
+    let many: Vec<EnvBinding<'_>> = names
+        .iter()
+        .map(|n| EnvBinding { name: n, text: "x" })
+        .collect();
+    assert!(script_bindings_with_secrets(None, &[], &many[..16], &many[16..32]).is_some());
+    assert_eq!(
+        script_bindings_with_secrets(None, &[], &many[..16], &many[16..33]),
+        None
+    );
+    let full = "x".repeat(MAX_VALUE_BYTES);
+    let big: Vec<EnvBinding<'_>> = names[..17]
+        .iter()
+        .map(|n| EnvBinding {
+            name: n,
+            text: &full,
+        })
+        .collect();
+    assert!(script_bindings_with_secrets(None, &[], &big[..8], &big[8..16]).is_some());
+    assert_eq!(
+        script_bindings_with_secrets(None, &[], &big[..8], &big[8..17]),
+        None
+    );
+    // Nothing a secret can't be goes into the bytes.
+    let nul = [EnvBinding {
+        name: "API_KEY",
+        text: "\0",
+    }];
+    assert_eq!(script_bindings_with_secrets(None, &[], &[], &nul), None);
+}
+
+#[test]
+fn a_release_records_a_secret_by_its_write_never_its_value() {
+    assert_eq!(secret_print(7), "secret:7");
+    assert_eq!(secret_written("secret:7"), Some(7));
+    for not in [
+        "secret:",
+        "secret:x",
+        "secret:-1",
+        "7",
+        &value_hash(REL, "K", "v"),
+    ] {
+        assert_eq!(secret_written(not), None, "{not}");
+    }
+    // The approval's diff names a replaced secret as changed, and an untouched one not at all.
+    let diff = env_diff(
+        &[("API_KEY", "secret:3"), ("OLD", "secret:2")],
+        &[("API_KEY", "secret:5"), ("OLD", "secret:2")],
+    );
+    assert_eq!(diff.changed, ["API_KEY"]);
+}
+
+#[test]
+fn a_secret_replaced_or_removed_since_holds_a_rollback_to_its_upload() {
+    let plain_hash = value_hash(REL, "TZ", "UTC");
+    let recorded = [("API_KEY", "secret:3"), ("TZ", plain_hash.as_str())];
+    // Untouched: the switch may go on, whatever plain variables did.
+    assert!(!secret_replaced_since(&recorded, &[("API_KEY", 3)]));
+    // Replaced (written later), removed, or made plain since (gone from the secrets): held.
+    assert!(secret_replaced_since(&recorded, &[("API_KEY", 4)]));
+    assert!(secret_replaced_since(&recorded, &[]));
+    assert!(secret_replaced_since(&recorded, &[("OTHER", 3)]));
+    // A secret added since never was in the kept script.
+    assert!(!secret_replaced_since(
+        &recorded,
+        &[("API_KEY", 3), ("NEW", 9)]
+    ));
+    // A release that recorded no secret, as every release before this slice, is never held by this rule.
+    assert!(!secret_replaced_since(&[("TZ", plain_hash.as_str())], &[]));
+    assert!(!secret_replaced_since(&[], &[("API_KEY", 3)]));
+}
+
+#[test]
+fn a_secret_binding_is_clean_only_when_its_release_recorded_that_name_as_a_secret() {
+    let hash = value_hash(REL, "TZ", "UTC");
+    let recorded = [
+        RecordedEnv {
+            name: "TZ",
+            hash: &hash,
+        },
+        RecordedEnv {
+            name: "API_KEY",
+            hash: "secret:4",
+        },
+    ];
+    let env = OwnEnv::Recorded {
+        release_id: REL,
+        variables: &recorded,
+    };
+    let secret_read = |name| ReadBinding {
+        kind: Some("secret_text"),
+        name: Some(name),
+        ..ReadBinding::default()
+    };
+    let judge =
+        |list: &[ReadBinding<'_>], env| check_with_env(Read::List(list), OwnStore::None, None, env);
+    // No text is ever read back for a secret; its name and type are what is judged.
+    assert_eq!(
+        judge(
+            &[plain_read("TZ", Some("UTC")), secret_read("API_KEY")],
+            env
+        ),
+        Verdict::Clean
+    );
+    assert_eq!(
+        judge(&[secret_read("OTHER")], env),
+        Verdict::Foreign(Foreign::EnvUnrecorded)
+    );
+    // A recorded secret read back as plain text is foreign: its print is never a value's hash.
+    assert_eq!(
+        judge(&[plain_read("API_KEY", Some("anything"))], env),
+        Verdict::Foreign(Foreign::EnvChanged)
+    );
+    assert_eq!(
+        judge(&[secret_read("API_KEY"), secret_read("API_KEY")], env),
+        Verdict::Foreign(Foreign::EnvTwice)
+    );
+    // With nothing recorded, as every release before this slice, a secret is foreign.
+    assert_eq!(
+        check(Read::List(&[secret_read("API_KEY")]), OwnStore::None, None),
+        Verdict::Foreign(Foreign::EnvUnrecorded)
+    );
+    // An unreadable record leaves it unknown, and a nameless entry can't be judged.
+    assert_eq!(
+        judge(&[secret_read("API_KEY")], OwnEnv::Unreadable),
+        Verdict::Unknown
+    );
+    let nameless = ReadBinding {
+        kind: Some("secret_text"),
+        ..ReadBinding::default()
+    };
+    assert_eq!(judge(&[nameless], env), Verdict::Unknown);
+}
+
+#[test]
+fn a_secret_fingerprint_is_keyed_by_the_derived_subkey() {
+    use podster_core::app_env_seal::EnvKeys;
+    let keys = EnvKeys::derive(&[0x6b; 32]);
+    let keyed = fingerprint_digest(
+        Some(EnvKind::Secret),
+        "API_KEY",
+        "canary-1",
+        Some(keys.fingerprint_key()),
+    )
+    .unwrap();
+    assert!(!keyed.contains("canary"));
+    // The same as any non-plain value under that subkey, and never the plain digest.
+    assert_eq!(
+        Some(keyed.clone()),
+        fingerprint_digest(None, "API_KEY", "canary-1", Some(keys.fingerprint_key()))
+    );
+    assert_ne!(
+        Some(keyed.clone()),
+        fingerprint_digest(Some(EnvKind::Plain), "API_KEY", "canary-1", None)
+    );
+    assert_ne!(
+        Some(keyed.clone()),
+        fingerprint_digest(
+            Some(EnvKind::Secret),
+            "API_KEY",
+            "canary-2",
+            Some(keys.fingerprint_key())
+        )
+    );
+    // Another key, another digest: a record made under one never replays under another.
+    let other = EnvKeys::derive(&[0x6c; 32]);
+    assert_ne!(
+        Some(keyed),
+        fingerprint_digest(
+            Some(EnvKind::Secret),
+            "API_KEY",
+            "canary-1",
+            Some(other.fingerprint_key())
+        )
+    );
+    // With no key, a secret's value is left out, never hashed unkeyed.
+    assert_eq!(
+        fingerprint_digest(Some(EnvKind::Secret), "API_KEY", "canary-1", None),
+        None
+    );
 }

@@ -28,10 +28,12 @@ import { alarmQuiet, manualAlarms } from "./alarm";
 //   ENV-11 deletion with the room: `app_env::forget` is ready for room deletion, which isn't on main yet.
 //   ENV-13 (plain part) a 33rd variable, a 5 KiB value, STORE, PODSTER_X: here. Secret to plain and a preview secret
 //          equal to production are the secret slice's.
-//   ENV-14 (what this slice can show) the idempotency record: a retry with another value under the same key is refused,
-//          the fingerprint keeps a digest of each value, and a secret's request keeps nothing: here. A stored secret's
-//          replay needs the secret slice, which is the first that can accept one.
-//   Left for the secret slice: ENV-02, ENV-12, ENV-14's secret replay, ENV-15.
+//   ENV-14 the idempotency record: a retry with another value under the same key is refused, the fingerprint keeps a
+//          digest of each value (a secret's keyed), and a secret's replay answers the same body and holds no value: here.
+//   Secrets (the architect's ruling Q-B of 2026-12-30): ENV-02's canary in no row, read or answer: here, and through the
+//          upload in `app-store-make.cases.ts`; ENV-12 with no key and a malformed one: here; ENV-13's secret to plain and
+//          a preview secret equal to production: here; ENV-08's secret half (no switch after a Replace):
+//          `release-rollback.spec.ts`. ENV-07's secret preview, ENV-10 and ENV-15 need a provider: staging only.
 
 const BINDINGS = env as any;
 let key: any;
@@ -130,6 +132,18 @@ const refused = (answer: { status: number; code?: string }) => [answer.status, a
 /** Everything a change writes, so a refusal can be shown to have written nothing. */
 const everything = (r: Room) => inRoom(r.room, (sql) => JSON.stringify(["app_env", "app_env_state", "app_env_change", "audit_event", "event", "outbox"].map((t) => sql.exec(`SELECT * FROM ${t}`).toArray())));
 
+/** Gives one room its own sealing keys for app secrets, or none (`null`), in place of the test Worker's `APP_ENV_KEY`. */
+const roomKeys = (r: Room, current: string | null, previous: string | null = null) => inRoom(r.room, (sql) => {
+  sql.exec("CREATE TABLE IF NOT EXISTS test_app_env_keys (current TEXT, previous TEXT)");
+  sql.exec("DELETE FROM test_app_env_keys");
+  sql.exec("INSERT INTO test_app_env_keys (current, previous) VALUES (?, ?)", current, previous);
+});
+/** Every row of every table in the room, as text: what a canary must never appear in. */
+const everyRow = (r: Room) => inRoom(r.room, (sql) => {
+  const tables = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").toArray().map((t: any) => t.name as string);
+  return JSON.stringify(Object.fromEntries(tables.map((t: string) => [t, sql.exec(`SELECT * FROM "${t}"`).toArray()])));
+});
+
 afterEach(async () => {
   for (const id of made.splice(0)) await alarmQuiet(stub(id));
 });
@@ -162,8 +176,9 @@ describe("the switch", () => {
     expect(Object.keys(config.vars ?? {})).not.toContain("APP_ENV");
     for (const [name, environment] of Object.entries(config.env) as [string, any][]) if (name !== "staging") expect(Object.keys(environment.vars ?? {}), name).not.toContain("APP_ENV");
     expect(wrangler.match(/"APP_ENV"\s*:/g)).toHaveLength(1);
-    // The sealing key is a secret, never a variable, and isn't set while the secrets slice isn't built.
+    // The sealing key is a Worker secret the owner sets, never a variable in the configuration.
     expect(wrangler).not.toMatch(/"APP_ENV_KEY"\s*:/);
+    expect(wrangler).not.toMatch(/"APP_ENV_KEY_PREVIOUS"\s*:/);
   });
 });
 
@@ -255,7 +270,10 @@ describe("what a change may be", () => {
       ["NUL", plain("a\u0000b", 1), 400, "invalid_argument"],
       ["SHOP_TZ", plain("x", 0), 409, "version_conflict"],
       ["SHOP_TZ", plain("UTC", 0), 409, "version_conflict"],
-      ["KEY", { kind: "secret", value: "x", expected_version: 1 }, 409, "env_secrets_not_available"],
+      ["SHOP_TZ", { kind: "secret", value: "x", expected_version: 1, preview: { mode: "same" } }, 400, "invalid_argument"],
+      ["KEY", { kind: "plain", value: "x", expected_version: 1, preview: { mode: "placeholder" } }, 400, "invalid_argument"],
+      ["KEY", { kind: "secret", value: "x", expected_version: 1, preview: { mode: "placeholder", value: "y" } }, 400, "invalid_argument"],
+      ["KEY", { kind: "secret", value: "same-key", expected_version: 1, preview: { mode: "different", value: "same-key" } }, 409, "env_preview_matches_production"],
       ["KEY", { kind: "public", value: "x", expected_version: 1 }, 400, "invalid_argument"],
       ["KEY", { kind: "plain", value: "x", expected_version: 1, extra: 1 }, 400, "invalid_argument"],
       ["KEY", { kind: "plain", value: "x", expected_version: 1, preview: { mode: "different" } }, 400, "invalid_argument"],
@@ -385,13 +403,14 @@ describe("the idempotency record", () => {
     expect(JSON.parse(record.response_json)).toEqual(first.body);
   });
 
-  it("keeps nothing of a secret's request: no value, no digest, no record, and the key is still free", async () => {
+  it("keeps nothing of a secret's request while no key is set: refused 503 before any record, and the key is still free", async () => {
     const r = await room();
+    await roomKeys(r, null);
     const CANARY = "canary-secret-5d1c";
     const secret = { kind: "secret", value: CANARY, expected_version: 0, preview: { mode: "different", value: `${CANARY}-preview` } };
-    expect(refused(await set(r, "API_TOKEN", secret, r.owner, "ae-idem-secret"))).toEqual([409, "env_secrets_not_available"]);
+    expect(refused(await set(r, "API_TOKEN", secret, r.owner, "ae-idem-secret"))).toEqual([503, "secret_storage_unavailable"]);
     // Asked again, refused again: never a stored answer.
-    expect(refused(await set(r, "API_TOKEN", secret, r.owner, "ae-idem-secret"))).toEqual([409, "env_secrets_not_available"]);
+    expect(refused(await set(r, "API_TOKEN", secret, r.owner, "ae-idem-secret"))).toEqual([503, "secret_storage_unavailable"]);
     expect(await kept(r, "ae-idem-secret")).toEqual([]);
     const everyRecord = JSON.stringify(await all(r.room, "SELECT * FROM idempotency"));
     expect(everyRecord).not.toContain(CANARY);
@@ -402,5 +421,121 @@ describe("the idempotency record", () => {
     const [record] = await kept(r, "ae-idem-secret");
     expect(record.request_hash).not.toContain(CANARY);
     expect(record.response_json).not.toContain(CANARY);
+  });
+});
+
+// Secrets (APP-ENV.md section 4; the architect's ruling Q-B of 2026-12-30, option B1): sealed under a subkey of
+// APP_ENV_KEY, write-only, refused before anything is kept while no key is set, and never in any row but their seal.
+describe("secrets", () => {
+  const secret = (value: string, expected_version: number, preview?: string) =>
+    ({ kind: "secret", value, expected_version, ...(preview === undefined ? {} : { preview: { mode: "different", value: preview } }) });
+  const sealedRows = (r: Room) => all(r.room, "SELECT name, sealed_value, preview_sealed, written_version FROM app_env_sealed ORDER BY name");
+  const SEALED = /^v1:[0-9a-f]{16}:[0-9a-f]+$/;
+
+  it("is refused 503 secret_storage_unavailable before anything is stored while the key is unset or malformed, and plain ones still work", async () => {
+    for (const current of [null, "not-a-key", "6b".repeat(31), `${"6b".repeat(31)}zz`]) {
+      const r = await room();
+      await roomKeys(r, current);
+      await set(r, "SHOP_TZ", plain("UTC", 0));
+      const before = await everything(r);
+      const idempotency = JSON.stringify(await all(r.room, "SELECT * FROM idempotency"));
+      const CANARY = `canary-nokey-${String(current).slice(0, 6)}`;
+      const refusedSet = await set(r, "API_TOKEN", secret(CANARY, 1), r.owner, "ae-nokey");
+      expect(refused(refusedSet), String(current)).toEqual([503, "secret_storage_unavailable"]);
+      expect(refusedSet.text).not.toContain(CANARY);
+      // Who is still asked first: a member learns nothing of the key.
+      expect(refused(await set(r, "API_TOKEN", secret(CANARY, 1), r.member))).toEqual([403, "not_allowed"]);
+      // Nothing written: no row, no seal, no version, no event, no audit, no idempotency record.
+      expect(await everything(r)).toBe(before);
+      expect(await sealedRows(r)).toEqual([]);
+      expect(JSON.stringify(await all(r.room, "SELECT * FROM idempotency"))).toBe(idempotency);
+      expect(await everyRow(r)).not.toContain(CANARY);
+      // Plain variables work as before, and so does removing.
+      expect((await set(r, "SHOP_TZ", plain("Europe/Paris", 1))).status).toBe(200);
+      expect((await remove(r, "SHOP_TZ", { expected_version: 2 })).status).toBe(200);
+      // Refused before the command is run at all: before the archived room's own refusal, which comes from inside it.
+      await inRoom(r.room, (sql) => void sql.exec("UPDATE workspace SET status = 'archived'"));
+      expect(refused(await set(r, "API_TOKEN", secret(CANARY, 3))), String(current)).toEqual([503, "secret_storage_unavailable"]);
+      expect(refused(await set(r, "SHOP_TZ", plain("x", 3))), String(current)).toEqual([409, "workspace_archived"]);
+    }
+  });
+
+  it("round-trips sealed: never in an answer, a read or any row of the room, ciphertext included", async () => {
+    const r = await room();
+    const CANARY = "canary-secret-a91f";
+    const PREVIEW = "canary-preview-b72e";
+    const added = await set(r, "API_TOKEN", secret(CANARY, 0, PREVIEW));
+    expect(added.status, added.text).toBe(200);
+    // The answer, and so the stored replay, names it and its kind, never a value.
+    expect(added.body).toEqual({ version: 1, variables: [
+      { name: "API_TOKEN", kind: "secret", preview: { mode: "different" }, set_by: r.owner.id, updated_at: expect.any(Number) },
+    ] });
+    expect(added.text).not.toContain("canary");
+    // Every reader who sees the set sees no value, the owner included.
+    for (const who of [r.owner, r.admin, r.member, agents.member, agents.coordinator, agents.narrowed, agents.admin]) {
+      const answer = await read(r, who);
+      expect(answer.status, who.id).toBe(200);
+      expect(answer.body.variables, who.id).toEqual([{ name: "API_TOKEN", kind: "secret", preview: { mode: "different" }, set_by: r.owner.id, updated_at: expect.any(Number) }]);
+      expect(answer.text, who.id).not.toContain("canary");
+    }
+    // Sealed: the room holds only the seals, under the test key's ID, and the write's version.
+    const [row] = await sealedRows(r);
+    expect(row).toMatchObject({ name: "API_TOKEN", written_version: 1 });
+    expect(row.sealed_value).toMatch(SEALED);
+    expect(row.preview_sealed).toMatch(SEALED);
+    expect(row.sealed_value).not.toBe(row.preview_sealed);
+    expect(await all(r.room, "SELECT name, kind, plain_value, preview_mode, preview_plain FROM app_env")).toEqual([
+      { name: "API_TOKEN", kind: "secret", plain_value: null, preview_mode: "different", preview_plain: null },
+    ]);
+    // ENV-02: the canaries are in no row of any table: not the variable's, the audit, events, the outbox, the idempotency
+    // record or anything else. The seals are ciphertext.
+    const rowsNow = await everyRow(r);
+    expect(rowsNow).not.toContain(CANARY);
+    expect(rowsNow).not.toContain(PREVIEW);
+    expect(rowsNow).not.toContain([...new TextEncoder().encode(CANARY)].map((b) => b.toString(16).padStart(2, "0")).join(""));
+    // The audit names the variable, its kind and preview mode; the event, IDs only.
+    const audited = await all(r.room, "SELECT new_json FROM audit_event WHERE action = 'app_env.set'");
+    expect(audited.map((a: any) => JSON.parse(a.new_json))).toEqual([{ name: "API_TOKEN", kind: "secret", preview_mode: "different", version: 1 }]);
+    // Replacing it writes a new seal under a new version, and its placeholder needs no seal.
+    const replaced = await set(r, "API_TOKEN", { kind: "secret", value: `${CANARY}-2`, expected_version: 1 });
+    expect(replaced.body.variables).toEqual([{ name: "API_TOKEN", kind: "secret", preview: { mode: "placeholder" }, set_by: r.owner.id, updated_at: expect.any(Number) }]);
+    const [again] = await sealedRows(r);
+    expect(again).toMatchObject({ written_version: 2, preview_sealed: null });
+    expect(again.sealed_value).not.toBe(row.sealed_value);
+    // A secret is never made plain; plain to secret is, with the new value.
+    expect(refused(await set(r, "API_TOKEN", plain("shown", 2)))).toEqual([409, "env_secret_to_plain"]);
+    await set(r, "SHOP_TZ", plain("UTC", 2));
+    const toSecret = await set(r, "SHOP_TZ", secret("now-hidden", 3));
+    expect(toSecret.body.variables.find((v: any) => v.name === "SHOP_TZ")).toEqual({ name: "SHOP_TZ", kind: "secret", preview: { mode: "placeholder" }, set_by: r.owner.id, updated_at: expect.any(Number) });
+    expect(await everyRow(r)).not.toContain("now-hidden");
+    // Removing one removes its seal with it.
+    expect((await remove(r, "API_TOKEN", { expected_version: 4 })).status).toBe(200);
+    expect((await sealedRows(r)).map((x: any) => x.name)).toEqual(["SHOP_TZ"]);
+    expect(await everyRow(r)).not.toContain("canary");
+  });
+
+  it("replays the same secret under the same key, and refuses another secret under it, keeping no value", async () => {
+    const r = await room();
+    const CANARY = "canary-replay-3c0d";
+    const first = await set(r, "API_TOKEN", secret(CANARY, 0), r.owner, "ae-secret-replay");
+    expect(first.status, first.text).toBe(200);
+    const before = await everything(r);
+    const sealedBefore = await sealedRows(r);
+    const again = await set(r, "API_TOKEN", secret(CANARY, 0), r.owner, "ae-secret-replay");
+    expect([again.status, again.body]).toEqual([200, first.body]);
+    expect(await everything(r)).toBe(before);
+    expect(await sealedRows(r)).toEqual(sealedBefore);
+    // ENV-14: another secret under the key is a different request, and nothing is written.
+    for (const body of [secret(`${CANARY}-x`, 0), secret(CANARY, 0, "a-preview"), plain(CANARY, 0)]) {
+      expect(refused(await set(r, "API_TOKEN", body, r.owner, "ae-secret-replay")), JSON.stringify(body).slice(0, 50)).toEqual([422, "idempotency_mismatch"]);
+    }
+    expect(await everything(r)).toBe(before);
+    // The record holds a keyed digest, never the value, and the replay answer holds none.
+    const [record] = await all(r.room, "SELECT request_hash, response_json FROM idempotency WHERE key = ?", "ae-secret-replay");
+    expect(record.response_json).not.toContain(CANARY);
+    expect(await everyRow(r)).not.toContain(CANARY);
+    // A record made under one key answers a retry made under another as a different request, never a replay.
+    await roomKeys(r, "5a".repeat(32));
+    expect(refused(await set(r, "API_TOKEN", secret(CANARY, 0), r.owner, "ae-secret-replay"))).toEqual([422, "idempotency_mismatch"]);
   });
 });

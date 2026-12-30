@@ -290,6 +290,10 @@ const pool = (partition: ContentPartition, github: GithubFake = "shared", stripe
           TEST_SETTING_OPERATOR_LIST: ["per_operator_one"],
           // A test value only. The real key is the owner's to set (decision 122).
           A2A_TOKEN_KEY: "0f".repeat(32),
+          // A test sealing key for app secrets (APP-ENV.md section 4; ruling Q-B). A test value only: no deployment binds
+          // it, and the real one is the owner's to set through scripts/wizards/app-env-secrets.sh. A test gives one room no
+          // key, a malformed one or another one through the room's `test_app_env_keys` table.
+          APP_ENV_KEY: "6b".repeat(32),
           EXPLORE_CURSOR_KEY: "a5".repeat(32),
           // Provisioning's configuration (M5 step 4), pointing at the fake. The real values and the key are the owner's to set.
           GITHUB_ORG_LOGIN: FAKE_GITHUB.orgLogin,

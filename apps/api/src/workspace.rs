@@ -6185,8 +6185,18 @@ impl Workspace {
         // Hashing the parsed body means a retry with reordered keys is still the same request. A person invitation's
         // address isn't part of it, so the kept record can't confirm one, and an app variable's value is there only as a
         // digest (APP-ENV.md rule 4).
-        let fingerprint =
-            app_env::fingerprint_body(&method, tail, person_invitations::fingerprint_body(&body));
+        // The app variables' keys, read only for their own route: the fingerprint's subkey, and a secret's sealing.
+        let env_keys = if matches!(tail, ["app-env", _]) {
+            crate::app_env::keys(&self.env, &sql)
+        } else {
+            None
+        };
+        let fingerprint = app_env::fingerprint_body(
+            &method,
+            tail,
+            env_keys.as_ref().map(|keys| keys.current.fingerprint_key()),
+            person_invitations::fingerprint_body(&body),
+        );
         let hash = format!(
             "{:x}",
             Sha256::digest(format!("{method:?} {path} {fingerprint}").as_bytes())
@@ -7730,6 +7740,8 @@ impl Workspace {
             {
                 app_env::may_change(&who)?;
                 let remove = matches!(env_method, Method::Delete);
+                // A secret with no key is refused here, before `command_checked` keeps anything.
+                let secret = app_env::secret_set_ready(&body, remove, env_keys)?;
                 let reads = self.config_reads(&identity.id, false).await?;
                 let name = (*name).to_owned();
                 let caller_id = identity.id.clone();
@@ -7742,7 +7754,7 @@ impl Workspace {
                     |_: &SqlStorage, who: &Participant| app_env::may_change(who),
                     move |sql, who, now| {
                         let holds = release_config::caller_holds(sql, &reads, &caller_id)?;
-                        app_env::handle_change(sql, who, &name, &body, remove, holds, now)
+                        app_env::handle_change(sql, who, &name, &body, remove, holds, &secret, now)
                     },
                 )
             }

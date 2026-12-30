@@ -631,6 +631,65 @@ export function appCodeUploadCases() {
       expect(recorded.bindings_json).not.toContain("desk");
     });
 
+    // APP-ENV.md section 4 (the architect's ruling Q-B of 2026-12-30): a secret, set through the route and so sealed under
+    // the test key, opened in the write's own transaction and written as secret_text, recorded by its write, never a hash.
+    const setSecret = async (r: Room, name: string, value: string) => {
+      await BINDINGS.DB.prepare("CREATE TABLE IF NOT EXISTS test_app_env_on (x INTEGER)").run();
+      try {
+        const answer = await switchedOn(() => api(OWNER, "PUT", `/v1/workspaces/${r.room}/app-env/${name}`, { kind: "secret", value, expected_version: 0 }));
+        expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+      } finally {
+        await BINDINGS.DB.prepare("DROP TABLE IF EXISTS test_app_env_on").run();
+      }
+      // The release was asked under version 0: put the set's version back, as if the secret had been set before it.
+      await inRoom(r.room, (sql) => void sql.exec("UPDATE app_env_state SET version = 0"));
+    };
+    const everyRow = (r: Room) => inRoom(r.room, (sql) => {
+      const tables = sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE '_cf_%'").toArray().map((t: any) => t.name as string);
+      return JSON.stringify(Object.fromEntries(tables.map((t: string) => [t, sql.exec(`SELECT * FROM "${t}"`).toArray()])));
+    });
+    const roomKeys = (r: Room, current: string | null) => inRoom(r.room, (sql) => {
+      sql.exec("CREATE TABLE IF NOT EXISTS test_app_env_keys (current TEXT, previous TEXT)");
+      sql.exec("DELETE FROM test_app_env_keys");
+      sql.exec("INSERT INTO test_app_env_keys (current, previous) VALUES (?, NULL)", current);
+    });
+
+    it("binds a sealed secret as secret_text after the plain variables, opened for the write alone, and records its write, never its value", async () => {
+      await github("/seed", repository(codeApp(false)));
+      const r = await uploading();
+      const CANARY = "canary-upload-e40b";
+      await setSecret(r, "API_KEY", CANARY);
+      await envVar(r, "A_TZ", "UTC");
+      expect(await everyRow(r)).not.toContain(CANARY);
+      expect(brief(await upload(r.room))).toEqual([200, "uploading", true, null, null]);
+      const written = (await providerState(r.script)).written!;
+      // The value reaches the script's metadata, and only there.
+      expect(written.metadataText).toBe(codeMetadata(written.metadata.assets.jwt,
+        `[{"type":"plain_text","name":"A_TZ","text":"UTC"},{"type":"secret_text","name":"API_KEY","text":"${CANARY}"}]`));
+      const [recorded] = await envRecord(r);
+      expect(JSON.parse(recorded.bindings_json)).toEqual([
+        { name: "A_TZ", kind: "plain", hash: await valueHash(REL, "A_TZ", "UTC") },
+        { name: "API_KEY", kind: "secret", written: 1 },
+      ]);
+      expect(await everyRow(r)).not.toContain(CANARY);
+    });
+
+    it("waits, writing nothing, while no key opens the room's secrets: secret_storage_unavailable with none, env_unsealable with another", async () => {
+      for (const [current, code] of [[null, "secret_storage_unavailable"], ["5a".repeat(32), "env_unsealable"]] as const) {
+        await github("/reset", {});
+        await github("/seed", repository(codeApp(false)));
+        const r = await uploading();
+        await setSecret(r, "API_KEY", "canary-wait-1f2a");
+        await roomKeys(r, current);
+        const answer = await upload(r.room);
+        expect(brief(answer), code).toEqual([200, "uploading", false, code, null]);
+        const seen = await providerState(r.script);
+        expect(seen.calls.map((call) => call.op), code).not.toContain("script");
+        expect(seen.written, code).toBeNull();
+        expect(await envRecord(r), code).toEqual([]);
+      }
+    });
+
     it("gives a static release none, whatever the room has, and records that it was given none", async () => {
       await github("/seed", repository(STATIC));
       const r = await uploading();

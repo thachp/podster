@@ -74,6 +74,9 @@ pub struct KeptFacts<'a> {
     /// Every service database the kept script's release was bound to is still bound the same way now
     /// (`crate::app_services::kept_services_hold`; issue 892, slice 2).
     pub services_hold: bool,
+    /// No secret the kept script's release was given has been replaced or removed since
+    /// (`crate::app_env::secret_replaced_since`; APP-ENV.md section 5). A replaced secret is often a leaked one.
+    pub secrets_hold: bool,
 }
 
 /// Why a rollback isn't switched back to the kept script, by the room's own facts.
@@ -90,6 +93,10 @@ pub enum KeptRefusal {
     /// `rollback_services_changed`: a service the kept script is bound to has since been disconnected, renamed or given
     /// another database (the managed services design's section 4). The rollback uploads that commit again.
     ServicesChanged,
+    /// `rollback_secret_replaced`: a secret the kept script was given has since been replaced or removed (APP-ENV.md
+    /// section 5), so switching back would quietly put an old, perhaps leaked, value back. The rollback uploads that
+    /// commit again with the room's values now.
+    SecretReplaced,
 }
 
 impl KeptRefusal {
@@ -101,6 +108,7 @@ impl KeptRefusal {
             KeptRefusal::Suspended => "rollback_suspended",
             KeptRefusal::Deleting => "rollback_script_deleting",
             KeptRefusal::ServicesChanged => "rollback_services_changed",
+            KeptRefusal::SecretReplaced => "rollback_secret_replaced",
         }
     }
 }
@@ -125,6 +133,9 @@ pub fn aims_at_kept<'a>(f: &KeptFacts<'a>) -> Result<&'a str, KeptRefusal> {
     }
     if !f.services_hold {
         return Err(KeptRefusal::ServicesChanged);
+    }
+    if !f.secrets_hold {
+        return Err(KeptRefusal::SecretReplaced);
     }
     Ok(kept)
 }

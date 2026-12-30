@@ -149,15 +149,17 @@ struct CodeParts {
 /// What the room said just before the script's write.
 enum WriteReady {
     /// Write it, bound to this store, or to none, to these service databases (decision 279, issue 892 slice 2), each a
-    /// binding name and D1's ID, and to these plain variables (decision 277), each a name and its text. The lists live
-    /// for this one write and are never logged.
+    /// binding name and D1's ID, and to these plain variables and secrets (decision 277), each a name and its text. The
+    /// lists live for this one write and are never logged.
     Go(
         Option<Binding>,
         Vec<(String, String)>,
-        Vec<(String, String)>,
+        super::app_env::EnvUpload,
     ),
     /// The command ends with this answer: the recheck ended the release, it is no longer uploading, or it failed here.
     Answer(Value),
+    /// Nothing is written and the release waits by this code: its secrets can't be opened now (APP-ENV.md section 4).
+    Wait(&'static str),
 }
 
 /// Every file of the plan fetched in batches, in order, each checked against the tree as it arrives. `take` is given
@@ -629,6 +631,7 @@ impl Workspace {
         let slot = found.clone();
         let (id, label, script) = (release_id.to_owned(), label.to_owned(), script.to_owned());
         let (kind, wants_store) = form;
+        let keys = crate::app_env::keys(&self.env, &self.state.storage().sql());
         self.release_transaction(move |sql| {
             let now = release_now(sql);
             let ready = match upload_ready(sql, &id, &reads, true, now)? {
@@ -658,11 +661,16 @@ impl Workspace {
                             kind == HostKind::Code,
                         )? {
                             Err(code) => WriteReady::Answer(upload_failed(sql, &id, code, now)?),
-                            Ok(services) => WriteReady::Go(
-                                binding,
-                                services,
-                                super::app_env::upload_bindings(sql, &id, kind == HostKind::Code)?,
-                            ),
+                            // Secrets that can't be opened now hold the write: the release waits by the code.
+                            Ok(services) => match super::app_env::upload_bindings(
+                                sql,
+                                &id,
+                                kind == HostKind::Code,
+                                keys.as_ref(),
+                            )? {
+                                Err(code) => WriteReady::Wait(code),
+                                Ok(env) => WriteReady::Go(binding, services, env),
+                            },
                         },
                     }
                 }
@@ -787,6 +795,15 @@ impl Workspace {
         let go_on = || release_driver::may_go_on(&sql, lease);
         if !go_on() {
             return self.upload_waiting(&release_id, release_driver::LEASE_LOST, None);
+        }
+        // A room with secrets and no key to open them waits before anything is read or sent (APP-ENV.md section 4): the
+        // write would wait anyway, and every attempt would spend the deployment's read budget for nothing.
+        if super::app_env::has_secrets(&sql)? && crate::app_env::keys(&self.env, &sql).is_none() {
+            return self.upload_waiting(
+                &release_id,
+                super::app_env::SECRET_STORAGE_UNAVAILABLE,
+                None,
+            );
         }
         let reads = self.release_reads(&release_id).await?;
         let (script, repo_id, commit_sha) =
@@ -946,6 +963,7 @@ impl Workspace {
             .await?
         {
             WriteReady::Answer(answer) => return Ok(answer),
+            WriteReady::Wait(code) => return self.upload_waiting(&release_id, code, None),
             WriteReady::Go(binding, services, env) => (binding, services, env),
         };
         #[cfg(feature = "failpoints")]
@@ -971,7 +989,8 @@ impl Workspace {
             modules: &code.modules,
             binding: binding.as_ref(),
             services: &services,
-            env: &env,
+            env: &env.plain,
+            secrets: &env.secrets,
             boundary: &boundary,
         });
         let written = script_write_outcome(

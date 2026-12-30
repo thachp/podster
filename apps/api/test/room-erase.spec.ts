@@ -190,6 +190,9 @@ const SEEDS = [
   `INSERT INTO upstream_check (link_id, checked_at) VALUES ('rl_er_1', 1)`,
   // F-6's backfill record (ruling 130): names the link, so the erasure empties it first.
   `INSERT INTO repo_link_branch_rules (link_id, branch_rules_at, failed_passes) VALUES ('rl_er_1', NULL, 2)`,
+  // A secret (APP-ENV.md section 4): its sealed row names its variable, so the erasure empties it first.
+  `INSERT INTO app_env (name, kind, preview_mode, change_no, set_by, updated_at) VALUES ('ER_SECRET', 'secret', 'same', 1, '${P}', 1)`,
+  `INSERT INTO app_env_sealed (name, sealed_value, written_version) VALUES ('ER_SECRET', 'v1:${hex("a", 16)}:${hex("0", 56)}', 1)`,
   `INSERT INTO invitation (id, role, token_hash, expires_at, status, created_by, created_at) VALUES ('inv_er_agent', 'member', '${hex("1", 64)}', 9, 'revoked', '${P}', 1)`,
   `INSERT INTO invitation_agent (invitation_id, agent_id) VALUES ('inv_er_agent', '${A}')`,
   `INSERT INTO invitation_decline (invitation_id, org_id) VALUES ('inv_er_agent', '${ORG}')`,

@@ -234,6 +234,26 @@ pub fn script_bindings_with_services(
     services: &[crate::app_services::ServiceBinding<'_>],
     env: &[crate::app_env::EnvBinding<'_>],
 ) -> Option<String> {
+    script_bindings_with_secrets(binding, services, env, &[])
+}
+
+/// [`script_bindings_with_services`] with the room's secrets for the script's environment (decision 277; APP-ENV.md
+/// section 4), written last as `secret_text` (`crate::app_env::secret_entries_json`). `None`, and nothing is sent, unless
+/// each part is of its form, no name is bound twice across all of them, and the plain variables and secrets together are
+/// at most `crate::app_env::MAX_VARIABLES` and `crate::app_env::MAX_TOTAL_BYTES`. The answer holds the secrets' values:
+/// it lives for one write and is never stored or logged.
+pub fn script_bindings_with_secrets(
+    binding: Option<&Binding>,
+    services: &[crate::app_services::ServiceBinding<'_>],
+    env: &[crate::app_env::EnvBinding<'_>],
+    secrets: &[crate::app_env::EnvBinding<'_>],
+) -> Option<String> {
+    let variables = env.iter().chain(secrets);
+    if env.len() + secrets.len() > crate::app_env::MAX_VARIABLES
+        || variables.map(|v| v.text.len()).sum::<usize>() > crate::app_env::MAX_TOTAL_BYTES
+    {
+        return None;
+    }
     let store = bindings_json(binding)?;
     let mut names: Vec<&str> = binding
         .map(|_| crate::app_code::STORE_BINDING_NAME)
@@ -242,7 +262,7 @@ pub fn script_bindings_with_services(
     for name in services
         .iter()
         .map(|s| s.name)
-        .chain(env.iter().map(|e| e.name))
+        .chain(env.iter().chain(secrets).map(|e| e.name))
     {
         if names.contains(&name) {
             return None;
@@ -254,7 +274,7 @@ pub fn script_bindings_with_services(
             return None;
         }
     }
-    let mut parts: Vec<String> = Vec::with_capacity(3);
+    let mut parts: Vec<String> = Vec::with_capacity(4);
     let inner = store.trim_start_matches('[').trim_end_matches(']');
     if !inner.is_empty() {
         parts.push(inner.to_owned());
@@ -264,6 +284,9 @@ pub fn script_bindings_with_services(
     }
     if !env.is_empty() {
         parts.push(crate::app_env::plain_entries_json(env)?);
+    }
+    if !secrets.is_empty() {
+        parts.push(crate::app_env::secret_entries_json(secrets)?);
     }
     Some(format!("[{}]", parts.join(",")))
 }

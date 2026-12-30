@@ -1,4 +1,4 @@
-//! The room's app environment variables, **stage 1: plain variables only** (`getAppEnv`, `setAppEnvVar`,
+//! The room's app environment variables, **plain variables and secrets** (`getAppEnv`, `setAppEnvVar`,
 //! `removeAppEnvVar`; `docs/spec/APP-ENV.md`, decision 277).
 //!
 //! **Who** is `podster_policy::app_env`: the room's owner and admins, as people whose place still holds, add, change and
@@ -14,31 +14,53 @@
 //! **Releases** (the design's section 5): a release or preview records the set's version it was asked under
 //! ([`record_asked`]); the recheck fails it `release_env_changed` once the version moves; the approval names the
 //! version ([`approval_check`]); and at the upload, in the transaction just before the script is written, the room's
-//! rows give the script its `plain_text` bindings and the release records their names and hashes, never a value
-//! ([`upload_bindings`]). A static release is given none. Rule 3(b)'s check reads that record ([`own_env`]).
+//! rows give the script its `plain_text` and `secret_text` bindings and the release records their names, kinds and, for a
+//! plain value, its hash, for a secret the set's version at its last write, never a value ([`upload_bindings`]). A static
+//! release is given none. Rule 3(b)'s check reads that record (`script_bindings`).
 //!
 //! **Switched** by `APP_ENV` (`crate::app_env`) and `RELEASES` both; off, the routes answer as unknown routes. Rows
 //! already made still bind at upload while it is off, so a switch never changes what an approved release is given.
 //!
-//! **Secrets are the next slice**: no sealing key, no `secret_text`, and `kind: "secret"` is
-//! `env_secrets_not_available` (409).
+//! **Secrets** (section 4; the architect's ruling Q-B of 2026-12-30, option B1). A secret's value is sealed under
+//! `APP_ENV_KEY`'s sealing subkey (`podster_core::app_env_seal`) into `app_env_sealed`, bound to the room, the name, the
+//! environment and the set's version at its write, and is never answered: not by a read, a change's answer (and so not by
+//! the stored replay), an error, an event, the audit, the outbox or a log. With no key, or a malformed one, a secret set
+//! is refused 503 `secret_storage_unavailable` **before `command_checked`**, so nothing is kept, not even the idempotency
+//! record ([`secret_set_ready`]); plain variables work as before. At upload each secret is opened for that one call
+//! and written as `secret_text`; a preview gets the placeholder or its own value, opened from its own seal, never
+//! production's. A rollback doesn't switch back to a kept script once a secret it was given has been replaced or removed
+//! ([`kept_secrets_hold`]).
 //!
 //! Logs carry IDs and codes only: never a name or a value.
 use super::*;
+use crate::app_env::KeyRing;
 use podster_core::app_env::{
-    app_env_change, approval_env, bindings_for, env_diff, fingerprint_digest, value_answered,
-    value_hash, Change, EnvKind, EnvRefusal, Outcome, PreviewMode, Variable,
+    app_env_change, approval_env, bindings_for, env_diff, fingerprint_digest,
+    preview_secret_bindings, production_secret_bindings, secret_print, secret_replaced_since,
+    secret_set_allowed, value_answered, value_hash, Change, EnvKind, EnvRefusal, Outcome,
+    PreviewMode, PreviewSecret, ProductionSecret, Variable,
 };
+use podster_core::app_env_seal::{open, seal, sealed_len, Bound, OpenError, NONCE_BYTES};
 use podster_core::preview::Environment;
 use podster_policy::app_env::{app_env_view, authorize_app_env_change, EnvDenial, EnvView};
 use podster_policy::release::{authorize_release_list, lists_release};
 
-/// One variable as the room's row holds it.
+/// A secret's sealed values and the set's version at its last write (`app_env_sealed`).
+pub(super) struct Sealed {
+    value: String,
+    preview: Option<String>,
+    written: u64,
+}
+
+/// One variable as the room's row holds it. **For a secret, `value` and `preview_value` are never the secret:** they are
+/// text of the sealed values' lengths, so core's limits count a secret's bytes without opening it, and the seals are in
+/// `sealed`. Nothing answers, binds or hashes them (`view`, `upload_bindings` and [`print_of`] each go by the kind).
 pub(super) struct Row {
     name: String,
     kind: EnvKind,
     value: String,
     preview_value: Option<String>,
+    sealed: Option<Sealed>,
     set_by: Option<String>,
     updated_at: i64,
 }
@@ -49,11 +71,21 @@ impl Row {
             name: &self.name,
             kind: self.kind,
             value: &self.value,
-            preview: match &self.preview_value {
-                Some(value) => PreviewMode::Different(value),
-                None => PreviewMode::Same,
+            preview: match (&self.preview_value, self.kind) {
+                (Some(value), _) => PreviewMode::Different(value),
+                (None, kind) => kind.default_preview(),
             },
         }
+    }
+}
+
+/// What a release records of a variable it would be given now, for comparing with what a release recorded: a plain
+/// value's hash under that release's ID, or a secret's print (the set's version at its last write), never anything of
+/// a secret's value. Needs no key.
+fn print_of(release_id: &str, row: &Row) -> String {
+    match &row.sealed {
+        Some(sealed) => secret_print(sealed.written),
+        None => value_hash(release_id, &row.name, &row.value),
     }
 }
 
@@ -64,11 +96,20 @@ pub(super) fn version(sql: &SqlStorage) -> R<u64> {
         .map_or(0, |row| int(&row["version"]).max(0) as u64))
 }
 
-/// Every variable, by name.
+/// Text standing in for a sealed value in core's limits: as many bytes as the value it seals, and nothing of it.
+fn length_of(sealed: &str) -> R<String> {
+    sealed_len(sealed)
+        .map(|len| "*".repeat(len))
+        .ok_or_else(|| ApiError::internal("an app secret sealed out of form"))
+}
+
+/// Every variable, by name. A secret with no sealed row, or a plain one with one, is the room's fault, never guessed at.
 fn stored(sql: &SqlStorage) -> R<Vec<Row>> {
     rows(
         sql,
-        "SELECT name, kind, plain_value, preview_mode, preview_plain, set_by, updated_at FROM app_env ORDER BY name",
+        "SELECT e.name, e.kind, e.plain_value, e.preview_mode, e.preview_plain, e.set_by, e.updated_at,
+                s.sealed_value, s.preview_sealed, s.written_version
+           FROM app_env e LEFT JOIN app_env_sealed s ON s.name = e.name ORDER BY e.name",
         vec![],
     )?
     .iter()
@@ -77,14 +118,36 @@ fn stored(sql: &SqlStorage) -> R<Vec<Row>> {
             .as_str()
             .and_then(|kind| EnvKind::parse(kind).ok())
             .ok_or_else(|| ApiError::internal("an app variable of no kind"))?;
+        let different = row["preview_mode"].as_str() == Some("different");
+        let sealed = match (kind, text(&row["sealed_value"])) {
+            (EnvKind::Secret, Some(value)) => Some(Sealed {
+                value,
+                preview: text(&row["preview_sealed"]),
+                written: int(&row["written_version"]).max(0) as u64,
+            }),
+            (EnvKind::Plain, None) => None,
+            _ => return Err(ApiError::internal("an app variable whose seal doesn't match its kind")),
+        };
+        let (value, preview_value) = match &sealed {
+            None => (
+                text(&row["plain_value"]).unwrap_or_default(),
+                if different { text(&row["preview_plain"]) } else { None },
+            ),
+            Some(sealed) => (
+                length_of(&sealed.value)?,
+                match (different, &sealed.preview) {
+                    (true, Some(preview)) => Some(length_of(preview)?),
+                    (false, None) => None,
+                    _ => return Err(ApiError::internal("an app secret whose preview seal doesn't match its mode")),
+                },
+            ),
+        };
         Ok(Row {
             name: text(&row["name"]).unwrap_or_default(),
             kind,
-            value: text(&row["plain_value"]).unwrap_or_default(),
-            preview_value: match row["preview_mode"].as_str() {
-                Some("different") => text(&row["preview_plain"]),
-                _ => None,
-            },
+            value,
+            preview_value,
+            sealed,
             set_by: text(&row["set_by"]),
             updated_at: int(&row["updated_at"]),
         })
@@ -92,8 +155,21 @@ fn stored(sql: &SqlStorage) -> R<Vec<Row>> {
     .collect()
 }
 
+/// Whether the room has any secret now.
+pub(super) fn has_secrets(sql: &SqlStorage) -> R<bool> {
+    Ok(!rows(sql, "SELECT 1 AS one FROM app_env_sealed LIMIT 1", vec![])?.is_empty())
+}
+
+/// The room's ID, which every seal is bound to.
+fn room_id(sql: &SqlStorage) -> R<String> {
+    rows(sql, "SELECT id FROM workspace", vec![])?
+        .first()
+        .and_then(|row| text(&row["id"]))
+        .ok_or_else(|| ApiError::internal("a room with no ID"))
+}
+
 /// The set as the contract's `AppEnv` gives it, with values only for [`EnvView::Values`], and never for a kind whose
-/// value isn't answered (`value_answered`; a secret, once the secret slice adds it). A change answers this too, and
+/// value isn't answered (`value_answered`: a secret's never is, to anyone). A change answers this too, and
 /// `command_checked` keeps that answer as the stored replay, so this is also what keeps a secret's value out of the
 /// idempotency record (APP-ENV.md "Before secrets", item 1).
 fn view(sql: &SqlStorage, shown: EnvView) -> R<Value> {
@@ -190,17 +266,13 @@ fn no_changes() -> Value {
 }
 
 /// What `rows_now` would give a release that differs from what `release_id` recorded it was given, by that release's own
-/// hash of each value: added, changed and removed names. `None` when its record can't be read.
+/// hash of each plain value and each secret's print ([`print_of`]): added, changed and removed names, a replaced secret
+/// among the changed. `None` when its record can't be read. Needs no key.
 fn changes_since(sql: &SqlStorage, release_id: &str, rows_now: &[Row]) -> R<Option<Value>> {
     Ok(recorded(sql, release_id)?.map(|before| {
         let after: Vec<(String, String)> = rows_now
             .iter()
-            .map(|row| {
-                (
-                    row.name.clone(),
-                    value_hash(release_id, &row.name, &row.value),
-                )
-            })
+            .map(|row| (row.name.clone(), print_of(release_id, row)))
             .collect();
         let before: Vec<(&str, &str)> = before
             .iter()
@@ -224,7 +296,7 @@ fn denial(denial: EnvDenial) -> ApiError {
 }
 
 fn refused(refusal: EnvRefusal) -> ApiError {
-    // error-codes: env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, version_conflict, not_found, env_secrets_not_available, invalid_argument
+    // error-codes: env_name_invalid, env_name_reserved, env_value_too_large, env_limit, env_rate_limited, version_conflict, not_found, env_secret_to_plain, env_preview_matches_production, secret_storage_unavailable, invalid_argument
     ApiError::api(refusal.status(), refusal.code())
 }
 
@@ -234,7 +306,9 @@ pub(super) fn may_change(who: &Participant) -> R<()> {
     authorize_app_env_change(&who.caller, true).map_err(denial)
 }
 
-/// What a set asks: `{ kind, value, preview?: { mode, value? }, expected_version }` and nothing else.
+/// What a set asks: `{ kind, value, preview?: { mode, value? }, expected_version }` and nothing else. A preview's mode is
+/// `same` or `different` for a plain variable and `placeholder` or `different` for a secret, exactly a `value` with
+/// `different`; left out, the kind's default (core checks which modes a kind takes).
 fn parse_set<'a>(name: &'a str, body: &'a Value) -> R<(Variable<'a>, u64)> {
     let fields = body.as_object().ok_or_else(ApiError::invalid_argument)?;
     if fields.keys().any(|key| {
@@ -253,7 +327,7 @@ fn parse_set<'a>(name: &'a str, body: &'a Value) -> R<(Variable<'a>, u64)> {
         .as_str()
         .ok_or_else(ApiError::invalid_argument)?;
     let preview = match fields.get("preview") {
-        None => PreviewMode::Same,
+        None => kind.default_preview(),
         Some(preview) => {
             let inner = preview.as_object().ok_or_else(ApiError::invalid_argument)?;
             if inner.keys().any(|key| key != "mode" && key != "value") {
@@ -261,6 +335,7 @@ fn parse_set<'a>(name: &'a str, body: &'a Value) -> R<(Variable<'a>, u64)> {
             }
             match (preview["mode"].as_str(), inner.get("value")) {
                 (Some("same"), None) => PreviewMode::Same,
+                (Some("placeholder"), None) => PreviewMode::Placeholder,
                 (Some("different"), Some(Value::String(value))) => PreviewMode::Different(value),
                 _ => return Err(ApiError::invalid_argument()),
             }
@@ -305,8 +380,45 @@ fn changes_this_hour(sql: &SqlStorage, now: i64) -> R<Vec<i64>> {
         .collect())
 }
 
+/// What a change brings to seal a secret with, drawn before the room's transaction: the keys, if set, and fresh nonces
+/// for production's value and a preview's own. Unused by a plain change or a replay.
+#[derive(Clone)]
+pub(super) struct SecretWrite {
+    pub(super) keys: Option<KeyRing>,
+    pub(super) nonces: [[u8; NONCE_BYTES]; 2],
+}
+
+/// **Before `command_checked`** (APP-ENV.md "Before secrets", item 1; PR 1445's hard rule): a set whose body asks for a
+/// secret while no key is set is refused 503 `secret_storage_unavailable`, after who is asking and before anything is
+/// kept, the idempotency record included, since with no key every secret's fingerprint would be the same. A body that
+/// isn't a secret set goes on to be judged in the transaction as before. Then the nonces, drawn here, outside it.
+pub(super) fn secret_set_ready(
+    body: &Value,
+    remove: bool,
+    keys: Option<KeyRing>,
+) -> R<SecretWrite> {
+    let secret = !remove && body["kind"].as_str() == Some(EnvKind::Secret.name());
+    if secret {
+        secret_set_allowed(EnvKind::Secret, keys.as_ref().map(|k| &k.current)).map_err(refused)?;
+    }
+    let drawn = if secret {
+        super::hostname::random_32()?
+    } else {
+        [0; 32]
+    };
+    let mut nonces = [[0u8; NONCE_BYTES]; 2];
+    for (i, nonce) in nonces.iter_mut().enumerate() {
+        if let Some(bytes) = drawn.get(i * NONCE_BYTES..(i + 1) * NONCE_BYTES) {
+            nonce.copy_from_slice(bytes);
+        }
+    }
+    Ok(SecretWrite { keys, nonces })
+}
+
 /// `PUT app-env/{name}` and `DELETE app-env/{name}`, in the room's transaction. `holds` is whether the caller's place
-/// still stands, by their own `Principal`'s answer about whoever the room's rows name now.
+/// still stands, by their own `Principal`'s answer about whoever the room's rows name now. `secret` seals a secret's
+/// values, with the room's ID, the name, the environment and the set's version after this change bound in.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn handle_change(
     sql: &SqlStorage,
     who: &Participant,
@@ -314,6 +426,7 @@ pub(super) fn handle_change(
     body: &Value,
     remove: bool,
     holds: bool,
+    secret: &SecretWrite,
     now: i64,
 ) -> R<Value> {
     let caller = &who.caller;
@@ -328,6 +441,11 @@ pub(super) fn handle_change(
         (Change::Set(variable), expected)
     };
     authorize_app_env_change(caller, holds).map_err(denial)?;
+    // Checked before `command_checked` too ([`secret_set_ready`]); here again, so no path stores a secret unsealed.
+    if let Change::Set(variable) = &change {
+        secret_set_allowed(variable.kind, secret.keys.as_ref().map(|k| &k.current))
+            .map_err(refused)?;
+    }
     let rows_now = stored(sql)?;
     let variables: Vec<Variable<'_>> = rows_now.iter().map(Row::variable).collect();
     let version_now = version(sql)?;
@@ -346,11 +464,82 @@ pub(super) fn handle_change(
         }
     }
     let prior = variables.iter().find(|v| v.name == name).map(record_of);
+    // The set's version after this change: bound into a secret's seals, and recorded as its write.
+    let written = version_now + 1;
+    // A sealed row names its variable, so it goes first, and is written again only for a secret.
+    exec(
+        sql,
+        "DELETE FROM app_env_sealed WHERE name = ?",
+        vec![name.into()],
+    )?;
     match change {
         Change::Remove(_) => exec(sql, "DELETE FROM app_env WHERE name = ?", vec![name.into()])?,
+        Change::Set(variable) if variable.kind == EnvKind::Secret => {
+            let keys = secret
+                .keys
+                .as_ref()
+                .ok_or_else(|| refused(EnvRefusal::SecretStorageUnavailable))?;
+            let room = room_id(sql)?;
+            let bound = |environment| Bound {
+                room: &room,
+                name,
+                environment,
+                written,
+            };
+            let [value_nonce, preview_nonce] = &secret.nonces;
+            let sealed = seal(
+                &keys.current,
+                value_nonce,
+                &bound(Environment::Production),
+                variable.value,
+            )
+            .ok_or_else(|| refused(EnvRefusal::SecretStorageUnavailable))?;
+            let preview_sealed = match variable.preview {
+                PreviewMode::Different(value) => Some(
+                    seal(
+                        &keys.current,
+                        preview_nonce,
+                        &bound(Environment::Preview),
+                        value,
+                    )
+                    .ok_or_else(|| refused(EnvRefusal::SecretStorageUnavailable))?,
+                ),
+                _ => None,
+            };
+            // `same` is the placeholder for a secret: its preview never gets production's value.
+            let mode = if preview_sealed.is_some() {
+                "different"
+            } else {
+                "same"
+            };
+            exec(
+                sql,
+                "INSERT INTO app_env (name, kind, plain_value, preview_mode, preview_plain, change_no, set_by, updated_at)
+                   VALUES (?, 'secret', NULL, ?, NULL, 1, ?, ?)
+                 ON CONFLICT (name) DO UPDATE SET kind = excluded.kind, plain_value = NULL,
+                   preview_mode = excluded.preview_mode, preview_plain = NULL,
+                   change_no = app_env.change_no + 1, set_by = excluded.set_by, updated_at = excluded.updated_at",
+                vec![
+                    name.into(),
+                    mode.into(),
+                    caller.id.as_str().into(),
+                    now.into(),
+                ],
+            )?;
+            exec(
+                sql,
+                "INSERT INTO app_env_sealed (name, sealed_value, preview_sealed, written_version) VALUES (?, ?, ?, ?)",
+                vec![
+                    name.into(),
+                    sealed.into(),
+                    preview_sealed.map_or(V::Null, V::from),
+                    (written as i64).into(),
+                ],
+            )?;
+        }
         Change::Set(variable) => {
             let (mode, preview) = match variable.preview {
-                PreviewMode::Same => ("same", V::Null),
+                PreviewMode::Same | PreviewMode::Placeholder => ("same", V::Null),
                 PreviewMode::Different(value) => ("different", V::from(value)),
             };
             exec(
@@ -384,6 +573,11 @@ pub(super) fn handle_change(
         vec![now.into()],
     )?;
     let version_after = version(sql)?;
+    if version_after != written {
+        return Err(ApiError::internal(
+            "an app variable change whose version moved twice",
+        ));
+    }
     let after = match change {
         Change::Remove(_) => None,
         Change::Set(variable) => Some(record_of(&variable)),
@@ -428,14 +622,21 @@ pub(super) fn handle_change(
 
 /// **What a request's idempotency fingerprint sees of its body** (the design's rule 4; APP-ENV.md "Before secrets",
 /// item 1). For a set (`PUT app-env/{name}`), each value, live and preview, is replaced by
-/// [`fingerprint_digest`]'s digest of it under the name: unkeyed for a plain value; for any other kind keyed, and with no
-/// key left out (null). So the kept record never holds a value or an unkeyed hash of a secret, and a retry with the same
-/// key and a different value, preview value or kind still differs and is refused `idempotency_mismatch`. Every other
-/// request's body is as it came.
+/// [`fingerprint_digest`]'s digest of it under the name: unkeyed for a plain value; for any other kind an HMAC under `key`,
+/// `APP_ENV_KEY`'s fingerprint subkey (`podster_core::app_env_seal::FINGERPRINT_LABEL`), and with no key left out (null).
+/// So the kept record never holds a value or an unkeyed hash of a secret, and a retry with the same key and a different
+/// value, preview value or kind still differs and is refused `idempotency_mismatch`. Every other request's body is as it
+/// came.
 ///
-/// There is no key yet: `APP_ENV_KEY` and its subkey come with the secret slice, and until then no secret can be set,
-/// so a secret's value is always left out and no record of one is ever kept.
-pub(super) fn fingerprint_body(method: &Method, tail: &[&str], mut body: Value) -> Value {
+/// With no key a secret's value is left out, so every secret set would share one fingerprint: that is safe only because
+/// such a set is refused before `command_checked` keeps anything ([`secret_set_ready`]). A record made under one key
+/// answers `idempotency_mismatch`, never a replay, to a retry made after a rotation.
+pub(super) fn fingerprint_body(
+    method: &Method,
+    tail: &[&str],
+    key: Option<&[u8; podster_core::app_env::FINGERPRINT_KEY_BYTES]>,
+    mut body: Value,
+) -> Value {
     let (Method::Put, ["app-env", name]) = (method, tail) else {
         return body;
     };
@@ -444,7 +645,7 @@ pub(super) fn fingerprint_body(method: &Method, tail: &[&str], mut body: Value) 
         .and_then(|kind| EnvKind::parse(kind).ok());
     let digest = |value: &mut Value| {
         *value = match value.as_str() {
-            Some(text) => json!(fingerprint_digest(kind, name, text, None)),
+            Some(text) => json!(fingerprint_digest(kind, name, text, key)),
             // Not text: the set is refused `invalid_argument`, so nothing is kept. Still never kept as sent unless plain.
             None if kind.is_some() => return,
             None => Value::Null,
@@ -512,25 +713,134 @@ pub(super) fn approval_check(sql: &SqlStorage, release_id: &str, sent: Option<u6
     })
 }
 
+/// Why an upload can't be given its secrets now, as the release's waiting code: no key is set
+/// (`secret_storage_unavailable`), or a secret opens under neither key (`env_unsealable`; APP-ENV.md section 4,
+/// "Rotation"). Nothing is written, and nothing guesses.
+pub(super) const SECRET_STORAGE_UNAVAILABLE: &str = "secret_storage_unavailable";
+pub(super) const ENV_UNSEALABLE: &str = "env_unsealable";
+
+/// What a script is given of the room's variables for one write: plain ones, then secrets, each a name and its text.
+/// Lives for that one write; never stored, logged or retried from memory.
+pub(crate) struct EnvUpload {
+    pub(crate) plain: Vec<(String, String)>,
+    pub(crate) secrets: Vec<(String, String)>,
+}
+
+/// Opens a sealed value with the current key, then the previous one for a value sealed under its ID. `None` if neither.
+fn opened(keys: &KeyRing, bound: &Bound<'_>, stored: &str) -> Option<String> {
+    match open(&keys.current, bound, stored) {
+        Ok(value) => Some(value),
+        Err(OpenError::OtherKey) => keys
+            .previous
+            .as_ref()
+            .and_then(|previous| open(previous, bound, stored).ok()),
+        Err(OpenError::NotOpenable) => None,
+    }
+}
+
+/// Each secret for `environment`, opened for one write: production's own values for production, and for a preview the
+/// placeholder or the preview's own value, opened under `preview`'s associated data, so production's can't reach it.
+/// `Err` with the waiting code when a key is missing or a value won't open.
+fn opened_secrets(
+    sql: &SqlStorage,
+    rows_now: &[Row],
+    environment: Environment,
+    keys: Option<&KeyRing>,
+) -> R<std::result::Result<Vec<(String, String)>, &'static str>> {
+    let secrets: Vec<(&Row, &Sealed)> = rows_now
+        .iter()
+        .filter_map(|row| row.sealed.as_ref().map(|sealed| (row, sealed)))
+        .collect();
+    if secrets.is_empty() {
+        return Ok(Ok(vec![]));
+    }
+    let Some(keys) = keys else {
+        return Ok(Err(SECRET_STORAGE_UNAVAILABLE));
+    };
+    let room = room_id(sql)?;
+    let mut values: Vec<(&str, Option<String>)> = Vec::with_capacity(secrets.len());
+    for (row, sealed) in &secrets {
+        let bound = Bound {
+            room: &room,
+            name: &row.name,
+            environment,
+            written: sealed.written,
+        };
+        let stored = match environment {
+            Environment::Production => Some(sealed.value.as_str()),
+            Environment::Preview => sealed.preview.as_deref(),
+        };
+        let value = match stored {
+            Some(stored) => match opened(keys, &bound, stored) {
+                Some(value) => Some(value),
+                None => return Ok(Err(ENV_UNSEALABLE)),
+            },
+            None => None,
+        };
+        values.push((&row.name, value));
+    }
+    let bindings = match environment {
+        Environment::Production => {
+            let list: Vec<ProductionSecret<'_>> = values
+                .iter()
+                .filter_map(|(name, value)| {
+                    value
+                        .as_deref()
+                        .map(|value| ProductionSecret { name, value })
+                })
+                .collect();
+            if list.len() != values.len() {
+                return Ok(Err(ENV_UNSEALABLE));
+            }
+            production_secret_bindings(&list)
+                .iter()
+                .map(|b| (b.name.to_owned(), b.text.to_owned()))
+                .collect()
+        }
+        Environment::Preview => {
+            let list: Vec<PreviewSecret<'_>> = values
+                .iter()
+                .map(|(name, value)| match value.as_deref() {
+                    Some(value) => PreviewSecret::Own { name, value },
+                    None => PreviewSecret::Placeholder(name),
+                })
+                .collect();
+            preview_secret_bindings(&list)
+                .iter()
+                .map(|b| (b.name.to_owned(), b.text.to_owned()))
+                .collect()
+        }
+    };
+    Ok(Ok(bindings))
+}
+
 /// **What the script is given,** in the transaction just before it is written (the upload's step 5): for a release that
 /// carries code, every variable for its environment, from the room's rows now, which the recheck in the same
-/// transaction has just held to the version the release was asked under; for a static one, none. The release records
-/// the names, kinds and hashes it was given, never a value, for rule 3(b) and the approval's diff. Asked again, the
-/// record is written again from the same rows. The answer lives for one write and is never stored or logged.
+/// transaction has just held to the version the release was asked under; for a static one, none. Secrets are opened
+/// here for this one write ([`opened_secrets`]); with no key, or one that won't open them, the answer is the waiting
+/// code and nothing is recorded or written. The release records the names and kinds it was given, and for a plain value
+/// its hash, for a secret the set's version at its last write, never a value or a hash of a secret, for rule 3(b), the
+/// approval's diff and the rollback rule. Asked again, the record is written again from the same rows. The answer lives
+/// for one write and is never stored or logged.
 pub(super) fn upload_bindings(
     sql: &SqlStorage,
     release_id: &str,
     carries_code: bool,
-) -> R<Vec<(String, String)>> {
+    keys: Option<&KeyRing>,
+) -> R<std::result::Result<EnvUpload, &'static str>> {
     let environment = if super::preview::is_preview(sql, release_id)? {
         Environment::Preview
     } else {
         Environment::Production
     };
     let rows_now = if carries_code { stored(sql)? } else { vec![] };
+    let secrets = match opened_secrets(sql, &rows_now, environment, keys)? {
+        Ok(secrets) => secrets,
+        Err(code) => return Ok(Err(code)),
+    };
     let variables: Vec<Variable<'_>> = rows_now.iter().map(Row::variable).collect();
     let bindings = bindings_for(&variables, environment);
-    let recorded: Vec<Value> = bindings
+    let mut recorded: Vec<Value> = bindings
         .iter()
         .map(|b| {
             json!({
@@ -540,6 +850,15 @@ pub(super) fn upload_bindings(
             })
         })
         .collect();
+    recorded.extend(rows_now.iter().filter_map(|row| {
+        row.sealed.as_ref().map(|sealed| {
+            json!({
+                "name": row.name,
+                "kind": EnvKind::Secret.name(),
+                "written": sealed.written,
+            })
+        })
+    }));
     exec(
         sql,
         "INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, ?, ?)
@@ -550,14 +869,19 @@ pub(super) fn upload_bindings(
             Value::Array(recorded).to_string().into(),
         ],
     )?;
-    Ok(bindings
-        .iter()
-        .map(|b| (b.name.to_owned(), b.text.to_owned()))
-        .collect())
+    Ok(Ok(EnvUpload {
+        plain: bindings
+            .iter()
+            .map(|b| (b.name.to_owned(), b.text.to_owned()))
+            .collect(),
+        secrets,
+    }))
 }
 
-/// What a release recorded it was given, as `(name, hash)`: empty for one that recorded nothing, as every release before
-/// stage 1 and every static one; `None` for a record not of the form the room writes.
+/// What a release recorded it was given, as `(name, print)`: a plain value's hash, or a secret's print
+/// (`podster_core::app_env::secret_print`). Empty for one that recorded nothing, as every release before stage 1 and every
+/// static one; `None` for a record not of the form the room writes. Every release recorded before secrets reads exactly
+/// as before.
 pub(super) fn recorded(sql: &SqlStorage, release_id: &str) -> R<Option<Vec<(String, String)>>> {
     let found = rows(
         sql,
@@ -572,8 +896,31 @@ pub(super) fn recorded(sql: &SqlStorage, release_id: &str) -> R<Option<Vec<(Stri
     };
     Ok(list
         .iter()
-        .map(|entry| Some((text(&entry["name"])?, text(&entry["hash"])?)))
+        .map(|entry| {
+            let name = text(&entry["name"])?;
+            match entry["kind"].as_str() {
+                Some("secret") => Some((name, secret_print(entry["written"].as_u64()?))),
+                _ => Some((name, text(&entry["hash"])?)),
+            }
+        })
         .collect())
+}
+
+/// **The rollback rule for secrets** (APP-ENV.md section 5): whether the kept script named after release `of` may still
+/// be switched back to, judged on what `of` recorded and the room's secrets now: no secret it was given has been
+/// replaced or removed since (`podster_core::app_env::secret_replaced_since`). A record that can't be read holds nothing
+/// (fail closed: the rollback uploads again). Needs no key; plain changes never hold it.
+pub(super) fn kept_secrets_hold(sql: &SqlStorage, of: &str) -> R<bool> {
+    let Some(kept) = recorded(sql, of)? else {
+        return Ok(false);
+    };
+    let rows_now = stored(sql)?;
+    let secrets_now: Vec<(&str, u64)> = rows_now
+        .iter()
+        .filter_map(|row| row.sealed.as_ref().map(|s| (row.name.as_str(), s.written)))
+        .collect();
+    let kept: Vec<(&str, &str)> = kept.iter().map(|(n, p)| (n.as_str(), p.as_str())).collect();
+    Ok(!secret_replaced_since(&kept, &secrets_now))
 }
 
 /// The kind of script a release was written as, `static` or `code`, if the room recorded one.
@@ -653,7 +1000,7 @@ pub(super) fn approval_view(sql: &SqlStorage, release_id: &str) -> R<Value> {
                 for (name, hash) in &kept {
                     match rows_now.iter().find(|row| &row.name == name) {
                         None => removed_since.push(name.clone()),
-                        Some(row) if &value_hash(target, name, &row.value) != hash => {
+                        Some(row) if &print_of(target, row) != hash => {
                             changed_since.push(name.clone())
                         }
                         Some(_) => {}
@@ -706,7 +1053,13 @@ fn live_release(sql: &SqlStorage) -> R<Option<String>> {
 }
 
 /// The tables [`forget`] empties, in order.
-pub(super) const ERASED: &[&str] = &["app_env", "app_env_state", "app_env_change", "release_env"];
+pub(super) const ERASED: &[&str] = &[
+    "app_env_sealed",
+    "app_env",
+    "app_env_state",
+    "app_env_change",
+    "release_env",
+];
 
 /// Every variable and every release's record of them, gone: at a deleted room's erasure (the design's section 9;
 /// `room_delete::erase_if_due`), in its transaction, so a restore within the 7 days brings them back with the room. The

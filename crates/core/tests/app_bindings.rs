@@ -200,7 +200,7 @@ fn every_other_kind_is_foreign() {
         ..ReadBinding::default()
     };
     assert_eq!(
-        verdict(&[plain.clone()]),
+        verdict(std::slice::from_ref(&plain)),
         Verdict::Foreign(Foreign::EnvUnrecorded)
     );
     // So has a secret, since the secret slice (APP-ENV.md section 4): foreign unless its release recorded it as one.

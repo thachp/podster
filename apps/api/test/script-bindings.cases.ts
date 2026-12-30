@@ -146,11 +146,42 @@ export function scriptBindingsCases(h: Helpers) {
       ["env_changed", [storeBinding(OWN_ID), plainBinding("SHOP_TZ", "UTC+1")], true],
       ["env_unrecorded", [storeBinding(OWN_ID), plainBinding("SHOP_TZ", "UTC")], false],
       ["env_twice", [plainBinding("SHOP_TZ", "UTC"), plainBinding("SHOP_TZ", "UTC")], true],
-      ["other_binding", [storeBinding(OWN_ID), { type: "secret_text", name: "SHOP_TZ" }], true],
     ] as const) {
       it(`suspends the app for a plain variable its release didn't record as it is: ${code}`, async () => {
         const a = await bound(list);
         if (recorded) await recordEnv(a, "SHOP_TZ", "UTC");
+        expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 1 });
+        expect(await labelRow(a)).toMatchObject({ suspended: 1, suspension_reason: "other" });
+        expect(await lines("script_binding_")).toEqual([`script_binding_foreign ${a.served} ${code}`]);
+      });
+    }
+
+    // APP-ENV.md section 4 (the architect's ruling Q-B, option B1): a secret_text binding is the app's own only when the
+    // script's release recorded that name as a secret, by its write, never a hash; Cloudflare reads back no text.
+    const secretBinding = (name: string) => ({ type: "secret_text", name });
+    async function recordSecret(a: App, name: string) {
+      const release = a.served.split(".")[1];
+      await h.inRoom(a.room, (sql) => sql.exec("INSERT INTO release_env (release_id, env_version, bindings_json) VALUES (?, 1, ?)", release, JSON.stringify([{ name, kind: "secret", written: 1 }])));
+    }
+
+    it("leaves an app alone whose script holds a secret its release recorded as one", async () => {
+      const a = await bound([storeBinding(OWN_ID), secretBinding("API_KEY")]);
+      await recordSecret(a, "API_KEY");
+      expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 0, findings: 0 });
+      expect(await labelRow(a)).toMatchObject({ suspended: 0 });
+      expect(await h.found()).toEqual([]);
+    });
+
+    for (const [why, list, record, code] of [
+      ["a secret under a name recorded as plain", [storeBinding(OWN_ID), secretBinding("SHOP_TZ")], "plain", "env_unrecorded"],
+      ["a secret its release didn't record", [storeBinding(OWN_ID), secretBinding("API_KEY")], "none", "env_unrecorded"],
+      ["a recorded secret read back as plain text", [storeBinding(OWN_ID), plainBinding("API_KEY", "x")], "secret", "env_changed"],
+      ["a recorded secret bound twice", [secretBinding("API_KEY"), secretBinding("API_KEY")], "secret", "env_twice"],
+    ] as const) {
+      it(`suspends the app for ${why}: ${code}`, async () => {
+        const a = await bound(list);
+        if (record === "plain") await recordEnv(a, "SHOP_TZ", "UTC");
+        if (record === "secret") await recordSecret(a, "API_KEY");
         expect(await h.reconcile("scripts")).toMatchObject({ code: "ok", changed: 1 });
         expect(await labelRow(a)).toMatchObject({ suspended: 1, suspension_reason: "other" });
         expect(await lines("script_binding_")).toEqual([`script_binding_foreign ${a.served} ${code}`]);

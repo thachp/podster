@@ -127,6 +127,7 @@ struct KeptRows {
     app_suspended: bool,
     queued_for_delete: bool,
     services_hold: bool,
+    secrets_hold: bool,
 }
 
 impl KeptRows {
@@ -155,11 +156,13 @@ impl KeptRows {
         };
         // The release the target's script is named after, whose record says what that script is bound to. One that can't
         // be named holds nothing (fail closed); core refuses such a script as not kept before it asks about services.
-        let services_hold = match target_script.as_deref().map(script_owner) {
-            Some(ScriptOwner::Podster { release_id: of, .. }) => {
-                super::app_services::kept_hold(sql, of)?
-            }
-            _ => false,
+        let (services_hold, secrets_hold) = match target_script.as_deref().map(script_owner) {
+            Some(ScriptOwner::Podster { release_id: of, .. }) => (
+                super::app_services::kept_hold(sql, of)?,
+                // APP-ENV.md section 5: no secret that release was given has been replaced or removed since.
+                super::app_env::kept_secrets_hold(sql, of)?,
+            ),
+            _ => (false, false),
         };
         Ok(KeptRows {
             kept,
@@ -171,6 +174,7 @@ impl KeptRows {
             // record of the release that script is named after: the target's own, or, for a target that was itself a
             // rollback that switched back (and so uploaded and recorded nothing), the release whose script it switched to.
             services_hold,
+            secrets_hold,
         })
     }
 
@@ -183,6 +187,7 @@ impl KeptRows {
             app_suspended: self.app_suspended,
             queued_for_delete: self.queued_for_delete,
             services_hold: self.services_hold,
+            secrets_hold: self.secrets_hold,
         }
     }
 }

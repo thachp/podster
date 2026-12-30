@@ -947,8 +947,8 @@ fn reserve(sql: &SqlStorage, now: i64) -> R<(i64, i64)> {
 
 /// Whether core reads the script's bindings as foreign whatever the room's record of its store says: oversized, a
 /// binding of another kind, or naming the write counter. A list whose only store bindings are under `STORE`, or whose
-/// others are plain variables or D1 databases under other names (a managed service's, issue 892 slice 2), can't be told
-/// without the room's record.
+/// others are plain variables, secrets or D1 databases under other names (a managed service's, issue 892 slice 2), can't
+/// be told without the room's record.
 fn foreign_whatever_recorded(bindings: &Value, oversized: bool, serve_entries: &str) -> bool {
     if oversized {
         return true;

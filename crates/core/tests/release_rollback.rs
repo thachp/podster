@@ -39,6 +39,7 @@ fn kept_facts<'a>(kept: &'a str, target: &'a str) -> KeptFacts<'a> {
         app_suspended: false,
         queued_for_delete: false,
         services_hold: true,
+        secrets_hold: true,
     }
 }
 
@@ -76,7 +77,7 @@ fn aims_at_the_kept_script_only_when_every_room_fact_holds() {
     let k = script(A);
     assert_eq!(aims_at_kept(&kept_facts(&k, &k)), Ok(k.as_str()));
     let other = script(B);
-    let cases: [(&str, KeptFacts, KeptRefusal); 8] = [
+    let cases: [(&str, KeptFacts, KeptRefusal); 9] = [
         (
             "nothing kept",
             KeptFacts {
@@ -137,6 +138,14 @@ fn aims_at_the_kept_script_only_when_every_room_fact_holds() {
                 ..kept_facts(&k, &k)
             },
             KeptRefusal::ServicesChanged,
+        ),
+        (
+            "a secret the kept script was given was replaced or removed since (APP-ENV.md section 5)",
+            KeptFacts {
+                secrets_hold: false,
+                ..kept_facts(&k, &k)
+            },
+            KeptRefusal::SecretReplaced,
         ),
     ];
     for (why, facts, want) in cases {
@@ -263,6 +272,13 @@ fn switches_only_on_a_fresh_read_that_says_the_kept_script_exists_and_no_finding
                 ..room
             },
             "rollback_services_changed",
+        ),
+        (
+            KeptFacts {
+                secrets_hold: false,
+                ..room
+            },
+            "rollback_secret_replaced",
         ),
     ] {
         let nothing = SwitchReads {

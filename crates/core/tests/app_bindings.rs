@@ -179,15 +179,7 @@ fn the_serve_entries_namespace_is_told_apart_from_any_other_kv() {
 
 #[test]
 fn every_other_kind_is_foreign() {
-    for kind in [
-        "service",
-        "secret_text",
-        "r2_bucket",
-        "assets",
-        "queue",
-        "D1",
-        "d1 ",
-    ] {
+    for kind in ["service", "r2_bucket", "assets", "queue", "D1", "d1 "] {
         let binding = ReadBinding {
             kind: Some(kind),
             name: Some("STORE"),
@@ -207,7 +199,16 @@ fn every_other_kind_is_foreign() {
         id: Some(OWN),
         ..ReadBinding::default()
     };
-    assert_eq!(verdict(&[plain]), Verdict::Foreign(Foreign::EnvUnrecorded));
+    assert_eq!(
+        verdict(std::slice::from_ref(&plain)),
+        Verdict::Foreign(Foreign::EnvUnrecorded)
+    );
+    // So has a secret, since the secret slice (APP-ENV.md section 4): foreign unless its release recorded it as one.
+    let secret = ReadBinding {
+        kind: Some("secret_text"),
+        ..plain
+    };
+    assert_eq!(verdict(&[secret]), Verdict::Foreign(Foreign::EnvUnrecorded));
     let durable = ReadBinding {
         kind: Some("durable_object_namespace"),
         name: None,

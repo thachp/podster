@@ -20,3 +20,9 @@ sha2 = "0.10"
 # The keyed digest of a secret's value in a request's idempotency fingerprint (`app_env::fingerprint_digest`, APP-ENV.md
 # rule 4). Pure arithmetic, already in the lockfile through crates/egress.
 hmac = "0.12"
+# A secret's sealing (`app_env_seal`, APP-ENV.md section 4; ruling Q-B, 2026-12-30): its subkeys derived from APP_ENV_KEY
+# with HKDF-SHA256 (RFC 5869), and its value sealed with AES-256-GCM. Pure arithmetic: the key and the nonce are
+# arguments. `aes-gcm` is already in the lockfile through crates/egress, pinned the same; `hkdf` is pure RustCrypto on the
+# same `hmac` and `sha2`.
+aes-gcm = { version = "=0.10.3", default-features = false, features = ["aes", "alloc"] }
+hkdf = "0.12"

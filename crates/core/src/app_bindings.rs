@@ -21,7 +21,11 @@
 //! `plain_text` binding is the app's own only when the script's own release recorded that name, once, and its text
 //! hashes to what was recorded; a name it didn't record is [`Foreign::EnvUnrecorded`], a text that doesn't match is
 //! [`Foreign::EnvChanged`], a name bound twice is [`Foreign::EnvTwice`], and a `plain_text` binding with no text read
-//! back can't be judged. **A `secret_text` binding stays [`Foreign::Other`]** until the secret slice records secrets.
+//! back can't be judged. **A `secret_text` binding** is the app's own only when the script's own release recorded that
+//! name as a secret (`crate::app_env::secret_print`; the architect's ruling Q-B, option B1), once; Cloudflare never reads a
+//! secret's text back, so its name and type are all that is judged, and nothing here needs `APP_ENV_KEY`. A secret name
+//! the release didn't record, or recorded as plain, is [`Foreign::EnvUnrecorded`]; a name it recorded as a secret but read
+//! back as `plain_text` is [`Foreign::EnvChanged`], since its hash can never match.
 //!
 //! **Widened exactly for an app's managed services** (`docs/spec/MANAGED-SERVICES.md` section 5, decision 279, question
 //! 3; issue 892, slice 2; [`check_with_services`]). A release records each service database it was bound to, by binding
@@ -39,7 +43,9 @@
 //! an object, no `type`, a store binding with no name or an ID not of D1's form, or a room record not of the room's
 //! form) makes it unknown only when nothing foreign was read.
 use crate::app_code::STORE_BINDING_NAME;
-use crate::app_env::{value_hash, PLAIN_TEXT_BINDING_TYPE};
+use crate::app_env::{
+    secret_written, value_hash, PLAIN_TEXT_BINDING_TYPE, SECRET_TEXT_BINDING_TYPE,
+};
 use crate::app_services::ServiceBinding;
 use crate::app_store::{
     d1_id_form, is_store_name, store_id_form, StoreKind, StoreRecord, D1_BINDING_TYPE,
@@ -92,8 +98,8 @@ pub struct ReadBinding<'a> {
     pub text: Option<&'a str>,
 }
 
-/// One plain variable a release recorded it was given: its name and the hash of its value
-/// (`crate::app_env::value_hash`).
+/// One variable a release recorded it was given: its name and, for a plain one, the hash of its value
+/// (`crate::app_env::value_hash`), or for a secret its print (`crate::app_env::secret_print`), never a hash of it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecordedEnv<'a> {
     pub name: &'a str,
@@ -206,11 +212,12 @@ pub enum Foreign {
     Other,
     /// The read's answer was longer than any list Podster writes.
     Oversized,
-    /// A `plain_text` binding whose name the script's release didn't record.
+    /// A `plain_text` binding whose name the script's release didn't record, or a `secret_text` binding whose name it
+    /// didn't record as a secret.
     EnvUnrecorded,
-    /// A `plain_text` binding whose text isn't the value the release recorded.
+    /// A `plain_text` binding whose text isn't the value the release recorded, or a name it recorded as a secret.
     EnvChanged,
-    /// One name bound as `plain_text` more than once.
+    /// One name bound as `plain_text` or `secret_text` more than once.
     EnvTwice,
     /// A `d1` binding under a service name the release recorded, with another ID; or a recorded service's ID under
     /// another name (issue 892, slice 2).
@@ -354,6 +361,24 @@ fn judge_plain<'a>(binding: &ReadBinding<'a>, env: OwnEnv<'_>) -> Result<&'a str
     }
 }
 
+/// A `secret_text` entry, judged alone against what the script's release recorded: `Ok(name)` for one of its own, which
+/// is exactly a name the release recorded as a secret. Its text is never read back, and never needed.
+fn judge_secret<'a>(
+    binding: &ReadBinding<'a>,
+    env: OwnEnv<'_>,
+) -> Result<&'a str, Option<Foreign>> {
+    let Some(name) = binding.name else {
+        return Err(None);
+    };
+    let OwnEnv::Recorded { variables, .. } = env else {
+        return Err(None);
+    };
+    match variables.iter().find(|v| v.name == name) {
+        Some(recorded) if secret_written(recorded.hash).is_some() => Ok(name),
+        _ => Err(Some(Foreign::EnvUnrecorded)),
+    }
+}
+
 /// **Rule 3(b).** What a script's bindings say, given the room's record of its label's store and the ID of Podster's
 /// serve-entry namespace, if known, for a script whose release recorded no variable. See the module's note.
 pub fn check(read: Read<'_>, own: OwnStore<'_>, serve_entries: Option<&str>) -> Verdict {
@@ -396,6 +421,17 @@ pub fn check_with_services(
             && binding.class_name != Some(WRITE_COUNTER_CLASS)
         {
             match judge_plain(binding, env) {
+                Ok(name) if env_bound.contains(&name) => found(Foreign::EnvTwice),
+                Ok(name) => env_bound.push(name),
+                Err(Some(seen)) => found(seen),
+                Err(None) => unknown = true,
+            }
+            continue;
+        }
+        if binding.kind == Some(SECRET_TEXT_BINDING_TYPE)
+            && binding.class_name != Some(WRITE_COUNTER_CLASS)
+        {
+            match judge_secret(binding, env) {
                 Ok(name) if env_bound.contains(&name) => found(Foreign::EnvTwice),
                 Ok(name) => env_bound.push(name),
                 Err(Some(seen)) => found(seen),

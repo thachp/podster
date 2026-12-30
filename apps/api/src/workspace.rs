@@ -6189,8 +6189,10 @@ impl Workspace {
             serde_json::from_str(&raw).map_err(|_| ApiError::invalid_argument())?
         };
         // Hashing the parsed body means a retry with reordered keys is still the same request. A person invitation's
-        // address isn't part of it, so the kept record can't confirm one.
-        let fingerprint = person_invitations::fingerprint_body(&body);
+        // address isn't part of it, so the kept record can't confirm one, and an app variable's value is there only as a
+        // digest (APP-ENV.md rule 4).
+        let fingerprint =
+            app_env::fingerprint_body(&method, tail, person_invitations::fingerprint_body(&body));
         let hash = format!(
             "{:x}",
             Sha256::digest(format!("{method:?} {path} {fingerprint}").as_bytes())

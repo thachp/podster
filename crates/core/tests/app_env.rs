@@ -473,3 +473,66 @@ fn a_plain_binding_is_clean_only_when_its_release_recorded_that_name_and_value()
         assert_eq!(foreign.code(), code);
     }
 }
+
+/// APP-ENV.md "Before secrets", item 1, and rule 4: a request's idempotency fingerprint keeps a digest of each value,
+/// never the value; a plain one unkeyed, anything else only keyed, and with no key nothing at all.
+#[test]
+fn a_fingerprint_keeps_a_digest_of_each_value_never_the_value() {
+    let digest = |kind, name, value, key| fingerprint_digest(kind, name, value, key).unwrap();
+    // A plain value: a SHA-256 over the format, the name and the value, each ended by NUL.
+    let plain = digest(Some(EnvKind::Plain), "SHOP_TZ", "UTC", None);
+    assert_eq!(
+        plain,
+        "0ef036180040460617e9843c81f80f9402ab51a8b7a632e7b3d05b5f42398c00"
+    );
+    assert!(!plain.contains("UTC"));
+    // A key changes nothing for a plain value, and the same body always gives the same digest.
+    assert_eq!(
+        digest(Some(EnvKind::Plain), "SHOP_TZ", "UTC", Some(&[7; 32])),
+        plain
+    );
+    // A different value or name is a different request.
+    assert_ne!(digest(Some(EnvKind::Plain), "SHOP_TZ", "utc", None), plain);
+    assert_ne!(digest(Some(EnvKind::Plain), "SHOP_TY", "UTC", None), plain);
+    assert_ne!(
+        digest(Some(EnvKind::Plain), "SHOP_TZ\0", "UTC", None),
+        plain
+    );
+
+    // Anything not plain is never hashed unkeyed: with no key, no digest at all.
+    assert_eq!(
+        fingerprint_digest(None, "API_TOKEN", "canary-secret-1", None),
+        None
+    );
+    // Under a key: an HMAC-SHA256 over the same text.
+    let key: [u8; 32] = std::array::from_fn(|i| i as u8);
+    let keyed = digest(None, "API_TOKEN", "canary-secret-1", Some(&key));
+    assert_eq!(
+        keyed,
+        "999c157037fa9062b7fb85b90258c400dd899c53fce4e7fcc595c3715558d72e"
+    );
+    assert!(!keyed.contains("canary"));
+    assert_ne!(
+        keyed,
+        digest(Some(EnvKind::Plain), "API_TOKEN", "canary-secret-1", None)
+    );
+    // A different value, name or key gives a different digest, so a retry with another value is told apart.
+    assert_ne!(
+        digest(None, "API_TOKEN", "canary-secret-2", Some(&key)),
+        keyed
+    );
+    assert_ne!(
+        digest(None, "API_TOKEM", "canary-secret-1", Some(&key)),
+        keyed
+    );
+    assert_ne!(
+        digest(None, "API_TOKEN", "canary-secret-1", Some(&[0; 32])),
+        keyed
+    );
+}
+
+/// APP-ENV.md "Before secrets", item 1: only a kind whose value is answered may appear with one in the stored replay.
+#[test]
+fn a_plain_value_is_answered() {
+    assert!(value_answered(EnvKind::Plain));
+}

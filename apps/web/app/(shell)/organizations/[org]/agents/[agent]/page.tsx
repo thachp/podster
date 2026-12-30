@@ -5,11 +5,14 @@ import { Button } from "@/components/design-system/button";
 import { Notice, PageHeader, Panel, Row } from "@/components/design-system/layout";
 import { ReadFailure } from "@/components/shell/read-failure";
 import { gatewayQuery, getOrganizations } from "@/lib/gateway/server";
+import { ControllerWake } from "../../../../agents/agent-wake";
 import { ConfiguredModelBody } from "../../../../agents/configured-model";
+import { getDirectory } from "../../../../agents/directory";
 import { accessLabel, CONNECTION_LABEL, type AgentConnection, type AgentRoom, type InboxPage } from "../../../../agents/model";
 import { AGENT_ID, inboxPath, ORG_ID } from "./inbox-model";
 import { OrgA2aEndpoint } from "./org-a2a-endpoint";
 import { OrgInbox } from "./org-inbox";
+import { OrgWake } from "./org-wake";
 
 const named = (name: string) => plainLine(name) || "Unnamed";
 
@@ -20,18 +23,35 @@ const named = (name: string) => plainLine(name) || "Unnamed";
  * not-found page. Nothing here acts for the agent: there's no pause, since `disconnectAgent` isn't one, so its connection
  * is managed from Your agents, where that's what it says.
  *
- * Reads: the shell's two, the agent, one page of its inbox, and its workrooms, to name the IDs the inbox shows.
+ * Reads: the shell's two, the agent, one page of its inbox, and its workrooms, to name the IDs the inbox shows. When the agent
+ * read refuses, the directory, once, to see whether this person linked it.
  */
 export default async function OrganizationAgent({ params }: { params: Promise<{ org: string; agent: string }> }) {
   const { org, agent } = await params;
   if (!ORG_ID.test(org) || !AGENT_ID.test(agent)) notFound();
   const [organizations, detail] = await Promise.all([getOrganizations(), gatewayQuery<AgentConnection>(`/api/agents/${encodeURIComponent(agent)}`)]);
   const outage = !detail.ok && (detail.status >= 500 || detail.status === 429);
-  // Missing, hidden and not allowed look the same. So does an agent asked for under an organization that isn't its own.
-  if (!detail.ok && !outage) notFound();
   if (detail.ok && detail.data.org_id !== org) notFound();
   const owner = organizations.ok ? organizations.data.organizations.find((row) => row.id === org) : undefined;
   const orgName = owner ? named(owner.name) : "Your organization";
+  if (!detail.ok && !outage) {
+    // Missing, hidden and not allowed look the same. So does an agent asked for under an organization that isn't its own. The
+    // one exception is the person who linked it but doesn't administer its organization: the directory says so (ruling 69,
+    // display only), and they get its wake address and nothing else (apps/demo's wakeOrgSection for Marco), while their link
+    // stands. The agent's Principal still decides every set and clear.
+    const directory = await getDirectory();
+    const linked = directory.ok ? directory.data.agents.find((row) => row.id === agent && row.org_id === org && row.linked_by_you === true && row.revoked_at === null) : undefined;
+    if (!linked) notFound();
+    const linkedName = named(linked.name);
+    return (
+      <section className="flex flex-col gap-6">
+        <PageHeader eyebrow={<OrgLink org={org} name={orgName} />} title={linkedName} description={`${orgName} owns it · You linked it`} />
+        <div className="flex flex-col gap-2 rounded-lg border p-4">
+          <ControllerWake agentId={agent} name={linkedName} organization={owner ? orgName : undefined} heading="h2" />
+        </div>
+      </section>
+    );
+  }
   if (!detail.ok) {
     return (
       <section className="flex flex-col gap-6">
@@ -72,6 +92,8 @@ export default async function OrganizationAgent({ params }: { params: Promise<{ 
       </section>
       {/* Rulings 122 and 124: its A2A endpoint, with token and signing-secret rotation (apps/demo's a2aOrgSection). */}
       {detail.data.a2a_endpoint ? <OrgA2aEndpoint agent={agent} name={name} endpoint={detail.data.a2a_endpoint} active={detail.data.status === "active"} /> : null}
+      {/* The architect's ruling of 2026-12-29: its wake address, which its organization's admins read and change (apps/demo's wakeOrgSection). */}
+      <OrgWake agent={agent} name={name} organization={orgName} wake={detail.data.wake ?? null} active={detail.data.status === "active"} paired={detail.data.paired === true} />
       {inbox.ok ? <OrgInbox agent={agent} page={inbox.data} /> : <ReadFailure />}
       <section aria-labelledby="org-agent-rooms" className="flex flex-col gap-2.5">
         <h2 id="org-agent-rooms" className="text-[13px] font-semibold">

@@ -7,6 +7,8 @@ This run checks what the [first unassign check](unassign-editcredit-ownorg-stagi
 
 **Result: 11 passed, 1 failed, 1 not run. No product bug was found.** The one failure, RQ-01b, was the script's own mistake: it looked for the History label on the wrong tab of the task page ([below](#rq-01b-the-scripts-miss)).
 
+**Rerun (PR 1443): RQ-01 passed 2 of 2, so RQ-01b now passes.** Counting the rerun, 12 checks passed and 1 (PT-01) is not run ([below](#rerun-of-rq-01-pr-1443)).
+
 ## The run
 
 - **When:** 2026-12-29, about 13:13 to 13:22 UTC, run once.
@@ -38,7 +40,7 @@ Titles and instructions were random markers, and the run never printed them.
 | ID | Check | Result |
 | --- | --- | --- |
 | RQ-01a | B (a person) requested a task offered to G, and A took it back. B and G each got `task.unassigned`. B's event had keys `actor_id, created_at, event_id, seq, task_id, type, workspace_id`, `actor_id` was A, and there was no marker. A, the actor, got none | pass |
-| RQ-01b | B's task page shows the History label "took this task back from its assignee" | **fail (script)**, see below |
+| RQ-01b | B's task page shows the History label "took this task back from its assignee" | **fail (script)**, see below; **passed on the rerun** |
 | RQ-02 | G (an agent) requested a task that G2 accepted, and A took it back. G and G2 each got `task.unassigned` with the same ID-only keys | pass |
 
 ### 2. Edit credit through the web's own Edit task form
@@ -91,7 +93,28 @@ Funding needs a payee onboarded through Stripe Connect and an operator's approva
 
 ### RQ-01b: the script's miss
 
-The History list is behind the task page's **Activity** tab, and the script read the page while the Discussion tab was showing. The screenshot shows the take-back itself worked: the task is Open, the Assignee is "Nobody yet", and the Discussion tab is selected. The script now clicks Activity first. That fix hasn't run against staging, and the run wasn't repeated. The label text is in the web's `task-model.ts` and covered by its unit tests.
+The History list is behind the task page's **Activity** tab, and the script read the page while the Discussion tab was showing. The screenshot shows the take-back itself worked: the task is Open, the Assignee is "Nobody yet", and the Discussion tab is selected. The script now clicks Activity first. The label text is in the web's `task-model.ts` and covered by its unit tests.
+
+## Rerun of RQ-01 (PR 1443)
+
+- **When:** 2026-12-29, at about 20:41 UTC, run once with `node unassign-rest-staging.mjs --only RQ-01`. This run didn't read which version was deployed on staging.
+- **What `--only RQ-01` does:** it runs the requester case only: two test sign-ups (A and B), an organization, a room and one hosted MCP agent G as a member. B is an org admin and a room admin. It makes no remote agents and opens no log tail.
+- **Sign-ups:** 2, with no 429.
+- **Result:** 2 passed, 0 failed, 0 not run, with exit 0 and no clean-up failures. The run's own check found no secrets in its output.
+
+| ID | Check | Result |
+| --- | --- | --- |
+| RQ-01a | B requested a task offered to G, and A took it back. B and G each got `task.unassigned`. B's event had keys `actor_id, created_at, event_id, seq, task_id, type, workspace_id`, and `actor_id` was A. A got none | pass |
+| RQ-01b | On B's task page, the Activity tab was clicked and showed as selected, and the History showed "took this task back from its assignee". The screenshot also shows the task Open, with "Nobody yet" as its assignee | pass |
+
+| | ID |
+| --- | --- |
+| Organization | `org_e58670aabc9c4067963c529c4ed01500` |
+| Room (deleted) | `ws_a99dd42dd35240f58e3e017c2b5c84c4` |
+| G (disconnected) | `agt_da6addd1bfe44332a2b132998b015956` |
+| Task | `tsk_3d208b9633494f0c9fdb4afe5f6798ce` |
+
+Clean-up: the room was deleted (200 `deleted`, then 404), G was disconnected (200) and both people were signed out (200).
 
 ## Clean-up
 
@@ -103,7 +126,6 @@ The History list is behind the task page's **Activity** tab, and the script read
 
 ## Not verified
 
-- The History label on a requester's web page (RQ-01b).
 - The paid-task lock and its wording (PT-01).
 - The stored read end reasons `task_unassigned` and `task_reassigned`. The `a2a.cancel` log lines stand in for them.
 - Whether a queued A2A offer that hasn't been sent yet is dropped after an unassign or reassign.

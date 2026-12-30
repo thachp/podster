@@ -107,11 +107,15 @@ export function revokeLabel(org: Pick<RoomOrganization, "label">, rows: Pick<Roo
 /**
  * Where a revoked organization stands with invitations, from the room's invitation list (owner and human admins read it):
  * `invited_again` when a pending invitation names it, made after the revoke (older ones were withdrawn, and can't bring
- * it back); `revoked` when the complete list has none; `unknown` when the list wasn't read or was cut short. Display only.
+ * it back) and not yet expired at `now`; `revoked` when the complete list has none; `unknown` when the list wasn't read or
+ * was cut short. Display only.
+ * An invitation still marked pending past its `expiresAt` can't bring anyone in, so it doesn't count. It has expired once
+ * `expiresAt <= now`, the API's own boundary: it treats an invitation as live only while `expires_at > now`. `now` is the
+ * page's clock (`Date.now()` where it renders), as Team's repository-grant expiry already uses.
  */
-export function revokedInvitationState(org: Pick<RoomOrganization, "id" | "revokedAt">, invitations: { pending: PendingInvitation[]; complete: boolean } | null): "invited_again" | "revoked" | "unknown" {
+export function revokedInvitationState(org: Pick<RoomOrganization, "id" | "revokedAt">, invitations: { pending: PendingInvitation[]; complete: boolean } | null, now: number): "invited_again" | "revoked" | "unknown" {
   const at = org.revokedAt;
-  if (at !== null && invitations?.pending.some((invitation) => invitation.invitedOrg === org.id && !invitation.declined && invitation.createdAt > at)) return "invited_again";
+  if (at !== null && invitations?.pending.some((invitation) => invitation.invitedOrg === org.id && !invitation.declined && invitation.createdAt > at && invitation.expiresAt > now)) return "invited_again";
   return invitations?.complete ? "revoked" : "unknown";
 }
 

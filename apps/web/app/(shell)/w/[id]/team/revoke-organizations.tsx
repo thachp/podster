@@ -28,10 +28,10 @@ const initials = (name: string) =>
  * Rust decides all of it either way.
  * A revoked organization (the read's `org_revocations`, while no one from it is here) says "Revoked · {time}" and has no
  * button, as the demo has it. Where a new invitation names it, it says "· Invited again" and keeps the button, since
- * revoking again withdraws that invitation; and where the invitation list wasn't read whole, it keeps the button too, as a
- * second revoke is harmless (architect, PR 1442 review). It keeps, for this page view, the name its revoke's notice used, so
- * the row and the notice agree after the re-read; a name made from people who have just left becomes a neutral one first
- * (`revokeLabel`, `keepRevokedLabels`).
+ * revoking again withdraws that invitation (one past its expiry doesn't count); and where the invitation list wasn't read
+ * whole, it keeps the button too, as a second revoke is harmless (architect, PR 1442 review). It keeps, for this page
+ * view, the name its revoke's notice used, so the row and the notice agree after the re-read; a name made from people who
+ * have just left becomes a neutral one first (`revokeLabel`, `keepRevokedLabels`).
  * Never optimistic: after a success, a refusal or a version conflict the page reads the room again, so who left, the
  * Removed rows and their times are the server's.
  */
@@ -40,6 +40,8 @@ export function RevokeOrganizations({ organizations, invitations, ownOrg, isOwne
   const owner = ownerName === UNNAMED_PERSON ? "the owner" : ownerName;
   const [kept, setKept] = useState<Record<string, string>>({});
   const rows = keepRevokedLabels(organizations, kept);
+  // One clock reading per render, so an invitation past its expiry stops counting as "Invited again".
+  const now = Date.now();
   return (
     <section aria-labelledby="room-organizations" className="space-y-3" data-organizations="list">
       <h2 id="room-organizations" className="text-[15px] font-semibold">
@@ -59,9 +61,10 @@ export function RevokeOrganizations({ organizations, invitations, ownOrg, isOwne
           {rows.map((org) => {
             const here = org.here.map((member) => label(member.id));
             const isRevoked = org.revokedAt !== null;
-            const invitedAgain = isRevoked && revokedInvitationState(org, invitations) === "invited_again";
+            const invitationState = isRevoked ? revokedInvitationState(org, invitations, now) : null;
+            const invitedAgain = invitationState === "invited_again";
             // Only a revoked organization nothing can bring back, by the whole invitation list, loses the button.
-            const settled = isRevoked && revokedInvitationState(org, invitations) === "revoked";
+            const settled = invitationState === "revoked";
             const ownerOnly = org.hasAdmin && !isOwner;
             const why = ownerOnly ? "owner_only" : null;
             const nameId = `organization-${org.id}`;

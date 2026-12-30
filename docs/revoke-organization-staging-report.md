@@ -66,3 +66,51 @@ After a revoke, OB's row still offers **Revoke organization**, because the room 
 - The refusals' wording: `not_allowed` for an admin's stale click, and `invalid_argument` for the room's own organization. The UI never offers either of these, so a real click can't produce them.
 - Pending invitations to OB being withdrawn by the revoke. No pending invitation was left at the time of the revoke.
 - Mobile widths and accessibility. CI's a11y job covers the page with fixtures, not this flow.
+
+## PR 1442: `org_revocations` and the Revoked row (`--revoked-state`)
+
+This is the first staging check of PR 1442, deployed at `1e8f1328` according to the brief. The PR adds `org_revocations` to the managers' room read and a "Revoked" state to the web's Team › Organizations. This run didn't read the deployed version itself.
+
+The result is **11 passed, 1 failed, 0 skipped**, from one run at about 21:31 UTC on 2026-12-29. The failure, RS-02b, was in the harness, not the PR. The screenshot shows both the notice and the row reading "Another organization 1", which is what RS-02b checks for. See [RS-02b](#rs-02b-a-harness-failure).
+
+- **Driven by:** `node revoke-organization-staging.mjs --revoked-state`. Setup used the public gateway. The rows and both revokes were driven in the web app with Playwright Chromium (`{ env: childEnv() }`), then checked against the room read and the audit log.
+- **People:** three test sign-ups, with no 429.
+  - A made organization OA and room R1.
+  - M is a plain member of OA and R1.
+  - A's agent GA (hosted MCP) is a member of R1.
+  - P, from P's personal organization OB, joined R1 through a person invitation.
+- **Clean-up:** the room was deleted (it then read 404), GA was disconnected and all three people signed out. There were no clean-up failures and no secrets in the output.
+
+| | ID |
+| --- | --- |
+| Organization OA | `org_d0ccd8d7a9e7499d83754b91300f8a51` |
+| Organization OB | `org_2ae336972c7b4b7db14ee0d58b81f706` |
+| Room R1 (deleted) | `ws_ac04018378424b949edc230d8374d938` |
+| Agent GA (disconnected) | `agt_130ae9b4d9ab4c55bfdf2f2f2dec1a3a` |
+
+| ID | Check | Result |
+| --- | --- | --- |
+| setup | R1 holds M, GA and P | pass |
+| RS-00 | Before any revoke, the owner's read has `org_revocations` as an empty list | pass |
+| RS-01a | After the revoke, the owner's read has exactly one entry for OB, with keys `org_id, revoked_at` and a numeric time | pass |
+| RS-01b | M's room read and GA's `get_workspace` have no `org_revocations` key | pass |
+| RS-02a | OB's row says "· Revoked" and "Revoked · {time}. Its agents are under Removed: …", with no button and no "Invited" | pass |
+| RS-02b | The notice and the row use the same label, a neutral "Another organization n". Before the revoke the row's label was "Organization of {P}" | **fail (harness)** |
+| RS-02c | A fresh load still shows the row as Revoked, with a neutral label and no button | pass |
+| RS-03 | After an unaccepted organization invitation to OB, made after the revoke, the row says "Revoked · … · Invited again" and keeps an enabled Revoke organization | pass |
+| RS-04a | A second revoke, done in the web, moves `revoked_at` forward, and there is still one entry | pass |
+| RS-04b | That invitation is no longer in the pending list, and the audit log has exactly one `invitation.withdrawn` for it | pass |
+| RS-04c | The second notice names no one, and the row goes back to Revoked with no button and no "Invited again" | pass |
+| RS-05 | After P is let back by accepting a new person invitation, the row says "· Invited" and "… is here.", has the button and doesn't say Revoked. The read still lists OB's revocation, as the PR says it should | pass |
+
+### RS-02b, a harness failure
+
+The harness read the notice's label from the first element `getByText(/ revoked\./)` matched, and that element wasn't the notice. It recorded different labels and a notice that named no one who left. The screenshot taken at that moment shows the notice reading "Another organization 1 revoked. {P} left." above OB's row, which is labelled "Another organization 1". No "Organization of …" label is on the page.
+
+So the behaviour RS-02b checks for was there, but it's judged from the screenshot, not by a passing run. The script now reads the label from the row once the page settles. It looks for "{row label} revoked." in the page text, and checks that no "Organization of" label shows anywhere. That fix hasn't run yet: a rerun needs three more sign-ups, and the brief allowed four.
+
+### Not covered
+
+- An organization known only from its revocation (nobody from it ever in the read's `removed`) being listed. Every run's OB had a leaver.
+- An admin's view of the Revoked row.
+- The rule that a truncated or unread invitation list keeps the button on every revoked row.

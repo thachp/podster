@@ -15,6 +15,9 @@
 // - from the operator's side (M6-CX1): the app's store, a D1 database in the content account, is deleted once the
 //   unpublish retired its label. Read with a read-only token on that account, by GETs of its D1 list only; skipped,
 //   naming the two secrets it needs, until the workflow's environment holds them.
+// - the app env phase (app-env-release-phase.mjs), run during M6-CX1's wait: APP-ENV.md section 12's cases that need a
+//   release, ENV-01, ENV-05, ENV-06, ENV-08's plain case, ENV-09 and ENV-11 where readable, in two rooms of its own. Its
+//   tally is its own line, "ENV: n passed, m failed, k not run", so a failure among the M6 checks never hides it.
 //
 //   node m6-code-app-staging.mjs --base-url https://gateway-staging.podster.dev [--dry-run]
 //
@@ -33,11 +36,12 @@
 // agent, made under the owner, takes none; it asks for the release with a deploy grant, and the admin, who doesn't
 // control it, merges its task and approves the release. A sign-up is never sent twice.
 //
-// Uploads: one release, one of the room's 2 upload attempts an hour. The write budget is shown at its deployed figure,
+// Uploads: one release, one of the room's 2 upload attempts an hour. The env phase's rooms have their own: E1 uploads
+// twice (its rollback switches back with no upload), E2 once. The write budget is shown at its deployed figure,
 // 300 writes a 10-minute window, by about 300 small JSON writes sent one at a time to the app's own host: each a few
 // hundred bytes, none in parallel. The run waits for a fresh window when less than 2 minutes of the current one is left.
 //
-// GitHub: one public repository in podsterdev, made by Podster. The coding agent pushes with its short-lived token
+// GitHub: one public repository in podsterdev, made by Podster, and one for each env room, so three. The coding agent pushes with its short-lived token
 // through `git`, a child process with child-env.mjs's environment (m6-release-run.mjs). No browser is used.
 //
 // Output carries IDs, statuses and reason codes only. Every credential it handles is scrubbed from it, the two people's
@@ -55,6 +59,7 @@ import {
   afterHeadersLine, afterHeadersProblem, appFiles, appStoreOf, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, budgetRefusalProblem, burstPlan, BURST_SPARE, codeHeaderProblems, CONTENT_DOMAIN, contentNotFoundProblem, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, EXIT, MANIFEST, markerBody, MARKER_PATH, moduleAnswer, outboundProblems, parseArgs, PLAN,
   preflightProblem, Results, resultUrlProblem, runOutcome, secretProblem, SIGN_UPS, slowestLine, spinProblem, STAGING, STAGING_ORG, unknownLabel, USAGE, windowStart, WRITE_CAP,
 } from "./m6-code-app-staging-lib.mjs";
+import { ENV_PLAN, envOutcome, EnvResults } from "./app-env-release-phase-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -91,6 +96,8 @@ const grantProblem = deployGrantProblem(contractText);
   if (options.dryRun) {
     console.log(`\nThe ${PLAN.length} checks, in order:`);
     for (const entry of PLAN) console.log(`  ${entry.id.padEnd(7)} ${entry.title}${entry.outOfScope ? ` [out of scope: ${entry.outOfScope}]` : ""}${entry.recordOnly ? ` [recorded, not judged: ${entry.recordOnly}]` : ""}${entry.needs ? ` [needs: ${entry.needs.join(" and ")}]` : ""}`);
+    console.log(`\nThe app env phase's ${ENV_PLAN.length} cases, run during M6-CX1's wait, with their own tally:`);
+    for (const entry of ENV_PLAN) console.log(`  ${entry.id.padEnd(7)} ${entry.title}${entry.notRunHere ? ` [not run here: ${entry.notRunHere}]` : ""}`);
   }
   console.log(`\nThe store's deletion (M6-CX1): ${storeList.config ? "checked from the content account's D1 list, read-only" : storeList.needs ? `skipped, ${storeList.needs}` : `fails: ${storeList.problem}`}.`);
   const problem = secretProblem(signupSecret);
@@ -111,6 +118,7 @@ const grantProblem = deployGrantProblem(contractText);
 // The clients come with the e2e packages, which a dry run doesn't need.
 const { eq, ok, sleep } = await import("./lib.mjs");
 const { cause, Halt, NotOn, refusedAs, releaseRun } = await import("./m6-release-run.mjs");
+const { envPhase } = await import("./app-env-release-phase.mjs");
 
 const RUN = `M6 code app ${new Date().toISOString().slice(0, 16)}`;
 const TAG = `e2e-${randomBytes(6).toString("hex")}`;
@@ -121,6 +129,10 @@ if (storeList.config) {
   run.secret(storeList.config.accountId);
 }
 const results = new Results(PLAN, say);
+const envResults = new EnvResults(ENV_PLAN, say);
+/** The env phase, once started: clean-up asks it to switch release off in its rooms. */
+let env = null;
+const started = Date.now();
 
 // ---- checks ----
 
@@ -421,9 +433,10 @@ async function main() {
     return `the host answered not found ${down} s after release was switched off`;
   });
 
-  say("\n## the store's deletion, from the operator's side");
-  if (storeList.needs) results.add("M6-CX1", "skipped", storeList.needs);
-  else
+  say("\n## the store's deletion, from the operator's side, and the app env phase during its wait");
+  env = envPhase({ run, owner, admin, coder, team, publisher, options, runName: RUN, tag: TAG, results: envResults, startedMs: started });
+  const storeDeletion = async () => {
+    if (storeList.needs) return results.add("M6-CX1", "skipped", storeList.needs);
     await check("M6-CX1", async () => {
       ok(!storeList.problem, storeList.problem);
       after("M6-C01", "M6-C10");
@@ -441,6 +454,12 @@ async function main() {
       }
       throw new Error(last.problem ? `the last read failed: ${last.problem}` : `the app's store was still listed ${Math.round((Date.now() - offAt) / 1000)} s after release was switched off`);
     });
+  };
+  // Side by side: CX1 only reads the content account every 30 s, and the env phase works in rooms of its own.
+  const done = await Promise.allSettled([storeDeletion(), env.run()]);
+  say(`\n${envResults.tally()}`);
+  const stopped = done.find((d) => d.status === "rejected");
+  if (stopped) throw stopped.reason;
 
   say("\n## the room made private again");
   await check("M6-C11", async () => {
@@ -455,6 +474,7 @@ async function main() {
 
 async function cleanUp() {
   const said = [];
+  if (env) said.push(...(await env.cleanUp().catch(() => ["the env phase's rooms could NOT be read to switch release off: their owner checks them"])));
   // Read first and changed only if it still needs it.
   if (releaseOn && room) {
     const who = admin ?? owner;
@@ -469,7 +489,6 @@ async function cleanUp() {
   return said;
 }
 
-const started = Date.now();
 try {
   await run.preflight();
 } catch (error) {
@@ -513,6 +532,7 @@ try {
     else if (entry.needs && storeList.needs) results.add(entry.id, "skipped", storeList.needs);
     else results.add(entry.id, "fail", notRun);
   }
+  for (const entry of ENV_PLAN) if (!envResults.has(entry.id)) envResults.add(entry.id, "notRun", entry.notRunHere ?? notRun);
   cleanupLines = await cleanUp();
 }
 say("\n## clean-up");
@@ -520,15 +540,19 @@ for (const line of cleanupLines) say(`  - ${line}`);
 for (const { full } of run.repos.values()) say(`  - the repository ${full} stays on GitHub: the owner archives or deletes it`);
 if (notOn) {
   say(`\nRelease isn't on with a provider on staging: ${notOn}. Sign-ups taken: ${run.signUpsAsked}.`);
+  say(envResults.tally());
   say(`Left behind on staging: ${run.leftBehind.join("; ") || "nothing"}. Every test session was signed out.`);
   say(slowestLine(run.requests));
   process.exit(EXIT.releaseNotOn);
 }
 const outcome = runOutcome(results, PLAN);
+const envOut = envOutcome(envResults, ENV_PLAN);
 say(`\n${results.summary()}, in ${Math.round((Date.now() - started) / 1000)} s. Sign-ups asked for: ${run.signUpsAsked}.`);
+say(`${envResults.tally()}.${envOut.unshown.length ? ` Not shown: ${envOut.unshown.join(", ")}.` : ""}`);
 if (run.signUpUnknown) say("A sign-up's answer was lost in transport: whether staging took it is unknown, and it wasn't asked again.");
 if (outcome.unshown.length) say(`Not shown, so the run doesn't count as passed: ${outcome.unshown.join(", ")}.`);
 if (outcome.skipped.length) say(`Skipped, for want of the secrets they need: ${outcome.skipped.join(", ")}. The exit code doesn't count them.`);
 say(`Left behind on staging: ${run.leftBehind.join("; ") || "nothing"}. Every test session was signed out.`);
 say(slowestLine(run.requests));
-process.exit(outcome.code);
+// The env phase's cases count toward the exit code as the M6 checks do: either side not shown is exit 1.
+process.exit(outcome.code || envOut.code);

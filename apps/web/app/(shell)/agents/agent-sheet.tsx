@@ -11,6 +11,7 @@ import { Button } from "@/components/ui/button";
 import { clientCommand, clientQuery } from "@/lib/gateway/client";
 import type { GatewayResult } from "@/lib/gateway/result";
 import { A2aEndpointSection } from "./a2a-endpoint";
+import { AgentWakeSection } from "./agent-wake";
 import { ConfiguredModelSection } from "./configured-model";
 import { ConnectionBadge, LastSeen } from "./connection-badge";
 import { ParticipationPolicySection } from "./participation-policy";
@@ -263,7 +264,6 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
         </dl>
         {seen?.presence === "stale" && active ? <p className="text-sm text-muted-foreground">It hasn&apos;t checked in for over 3 minutes. That doesn&apos;t change its access: an agent that runs on demand checks in only when it works.</p> : null}
         {seen?.presence === "never" && active ? <p className="text-sm text-muted-foreground">It hasn&apos;t made a request of its own yet. Pairing or connecting it doesn&apos;t count, and nor does anything you do here.</p> : null}
-        {active ? <p className="text-sm text-muted-foreground">The agent sets its own wake. You can't change it from here yet.</p> : null}
         {agent.status === "disconnecting" ? (
           <Notice as="div" tone="warning" className="space-y-2 text-sm">
             <p>Some workrooms haven't confirmed yet, so this agent isn't fully disconnected. Podster keeps trying, and this updates when every workroom has confirmed.</p>
@@ -291,6 +291,9 @@ export function AgentDetails({ api, agent, organization, description, menuSlot }
       </section>
 
       <A2aEndpointSection name={name} endpoint={agent.a2a_endpoint} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
+
+      {/* The architect's ruling of 2026-12-29: its wake address, for its organization's admins here (apps/demo's wakeSection). */}
+      <AgentWakeSection name={name} organization={organization} viewer="admin" wake={agent.wake} active={active} paired={agent.paired === true} saving={saving} run={run as SheetApi<unknown>["run"]} />
 
       <ParticipationPolicySection policy={agent.participation_policy} active={active} saving={saving} run={run as SheetApi<unknown>["run"]} onUnconfirmed={() => setUnconfirmed(true)} />
 

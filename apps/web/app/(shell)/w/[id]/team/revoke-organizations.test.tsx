@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { routerCalls, setUrl } from "@/test/next-navigation";
 import { TeamScreen, type TeamProps } from "./team-screen";
 import type { Member } from "./model";
-import { explainRevokeOrganizationRefusal, keepRevokedLabels, orgRevocationsOf, removedOrgIdsOf, revokedLine, revokeLabel, roomOrganizationsOf } from "./organizations-model";
+import { explainRevokeOrganizationRefusal, keepRevokedLabels, orgRevocationsOf, removedOrgIdsOf, revokedInvitationState, revokedLine, revokeLabel, roomOrganizationsOf } from "./organizations-model";
 
 const AT = Date.UTC(2026, 11, 21, 15, 30);
 
@@ -56,7 +56,10 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const row = (id: string) => document.querySelector(`[data-organization-row="${id}"]`) as HTMLElement;
 const revoke = (id: string) => within(row(id)).queryByRole("button", { name: "Revoke organization" });
@@ -254,6 +257,8 @@ describe("Team › Organizations", () => {
   it("says Invited again and keeps the button while a new invitation names a revoked organization", async () => {
     const pending = (createdAt: number, extra: object = {}) => ({ id: `inv_${createdAt}`, role: "guest", invitedOrg: "org_o", createdBy: "per_owner", createdAt, expiresAt: AT + 1e9, workRole: null, ...extra });
     const revokedRows = roomOrganizationsOf(members, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, names, { org_o: AT });
+    // The page's clock, pinned so the invitation above stays unexpired whatever day the suite runs.
+    vi.spyOn(Date, "now").mockReturnValue(AT + 2);
     reply = { status: 200, body: { org_id: "org_o", revoked: [] } };
     const { rerender } = render(<TeamScreen {...props} organizations={revokedRows} invitations={{ pending: [pending(AT + 1)], complete: true }} />);
     expect(row("org_o")).toHaveTextContent("Oak Studio · Revoked");
@@ -271,6 +276,39 @@ describe("Team › Organizations", () => {
       expect(row("org_o")).not.toHaveTextContent("Invited again");
       expect(revoke("org_o")).toBeNull();
     }
+  });
+
+  it("doesn't count an invitation past its expiry as Invited again: it has expired once expiresAt <= now, as the API has it", () => {
+    const org = { id: "org_o", revokedAt: AT };
+    const NOW = AT + 5_000;
+    const invite = (expiresAt: number) => ({ id: "inv_1", role: "guest", invitedOrg: "org_o", createdBy: "per_owner", createdAt: AT + 1, expiresAt, workRole: null });
+    expect(revokedInvitationState(org, { pending: [invite(NOW + 1)], complete: true }, NOW)).toBe("invited_again");
+    // Exactly at now is expired: the API treats an invitation as live only while expires_at > now.
+    expect(revokedInvitationState(org, { pending: [invite(NOW)], complete: true }, NOW)).toBe("revoked");
+    expect(revokedInvitationState(org, { pending: [invite(NOW - 1)], complete: true }, NOW)).toBe("revoked");
+    // An expired one beside a live one doesn't hide the live one.
+    expect(revokedInvitationState(org, { pending: [invite(NOW - 1), invite(NOW + 1)], complete: true }, NOW)).toBe("invited_again");
+    // A list cut short or not read still keeps the button, expired rows or not.
+    expect(revokedInvitationState(org, { pending: [invite(NOW - 1)], complete: false }, NOW)).toBe("unknown");
+    expect(revokedInvitationState(org, null, NOW)).toBe("unknown");
+  });
+
+  it("drops Invited again and the button once the only new invitation has expired by the page's clock", () => {
+    const revokedRows = roomOrganizationsOf(members, removedOrgIdsOf({ removed: removedRead }), "org_a", viewer, orgNames, names, { org_o: AT });
+    const invitation = { id: "inv_1", role: "guest", invitedOrg: "org_o", createdBy: "per_owner", createdAt: AT + 1, expiresAt: AT + 10_000, workRole: null };
+    const now = vi.spyOn(Date, "now").mockReturnValue(AT + 9_999);
+    const { rerender } = render(<TeamScreen {...props} organizations={revokedRows} invitations={{ pending: [invitation], complete: true }} />);
+    expect(row("org_o")).toHaveTextContent("Invited again");
+    expect(revoke("org_o")).toBeEnabled();
+    now.mockReturnValue(AT + 10_000);
+    rerender(<TeamScreen {...props} organizations={revokedRows} invitations={{ pending: [invitation], complete: true }} />);
+    expect(row("org_o")).toHaveTextContent("Oak Studio · Revoked");
+    expect(row("org_o")).not.toHaveTextContent("Invited again");
+    expect(revoke("org_o")).toBeNull();
+    // Cut short, the same expired invitation still leaves the button, without the words.
+    rerender(<TeamScreen {...props} organizations={revokedRows} invitations={{ pending: [invitation], complete: false }} />);
+    expect(row("org_o")).not.toHaveTextContent("Invited again");
+    expect(revoke("org_o")).toBeEnabled();
   });
 
   it("keeps the button on a revoked organization when the invitation list wasn't read whole, since a second revoke is harmless", () => {

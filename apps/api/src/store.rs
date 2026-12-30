@@ -2648,8 +2648,12 @@ pub fn room_admins(sql: &SqlStorage) -> R<Vec<String>> {
 /// The holder of the room's open lead opening, told of a task whose requester left (the architect's ruling Q-C, 2026-12-30),
 /// while it's still here and holds the Coordinator's scope, as policy decides from its current access. No one else.
 fn lead_to_tell(sql: &SqlStorage) -> R<Option<String>> {
-    let held = rows(sql, "SELECT c.principal_id FROM role_claim c JOIN work_role r ON r.id = c.role_id
-      WHERE r.is_lead = 1 AND r.closed_at IS NULL AND c.status = 'active'", vec![])?;
+    let held = rows(
+        sql,
+        "SELECT c.principal_id FROM role_claim c JOIN work_role r ON r.id = c.role_id
+      WHERE r.is_lead = 1 AND r.closed_at IS NULL AND c.status = 'active'",
+        vec![],
+    )?;
     let Some(lead) = held.first().and_then(|r| text(&r["principal_id"])) else {
         return Ok(None);
     };
@@ -2657,8 +2661,16 @@ fn lead_to_tell(sql: &SqlStorage) -> R<Option<String>> {
         return Ok(None);
     };
     let caller = Caller {
-        kind: if kind == "person" { PrincipalKind::Person } else { PrincipalKind::Agent },
-        role: if role == "member" { Role::Member } else { Role::None },
+        kind: if kind == "person" {
+            PrincipalKind::Person
+        } else {
+            PrincipalKind::Agent
+        },
+        role: if role == "member" {
+            Role::Member
+        } else {
+            Role::None
+        },
         scopes: granted_scopes(sql, &lead)?,
         id: lead,
     };

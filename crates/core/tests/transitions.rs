@@ -1642,7 +1642,10 @@ fn an_attention_reason_is_read_only_from_a_needs_attention_event() {
         ]
     );
     assert_eq!(AttentionReason::ReviewerMissing.code(), "reviewer_missing");
-    assert_eq!(AttentionReason::RequesterMissing.code(), "requester_missing");
+    assert_eq!(
+        AttentionReason::RequesterMissing.code(),
+        "requester_missing"
+    );
     // The same text on another kind of event isn't one.
     let other = EventDraft {
         kind: EventKind::TaskCanceled,

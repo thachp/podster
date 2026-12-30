@@ -47,7 +47,7 @@
 // Output carries IDs, statuses and reason codes only. Every credential it handles is scrubbed from it, the two people's
 // IDs are printed as their role, and request lines name the app's host as `[app host]`. Its label is never printed.
 //
-// Clean-up, on every way out, Ctrl-C included: release switched off in the room (which unpublishes the app and retires
+// Clean-up, on every way out, Ctrl-C and the run's own deadline at 54 minutes included: release switched off in the room (which unpublishes the app and retires
 // its label), the room made private, every grant taken back, the agent disconnected, every session signed out. Left
 // behind, as every staging run's are: the two test people, the organization, the room and its task, and the
 // repository, which this script can't delete: it prints its name for the owner to archive or delete on GitHub.
@@ -59,7 +59,7 @@ import {
   afterHeadersLine, afterHeadersProblem, appFiles, appStoreOf, listStores, storeGone, storeListConfig, STORE_GONE_WAIT_MS, STORE_POLL_MS, budgetRefusalProblem, burstPlan, BURST_SPARE, codeHeaderProblems, CONTENT_DOMAIN, contentNotFoundProblem, defaultHostProblem, DEPLOY_GRANT, deployGrantProblem, EXIT, MANIFEST, markerBody, MARKER_PATH, moduleAnswer, outboundProblems, parseArgs, PLAN,
   preflightProblem, Results, resultUrlProblem, runOutcome, secretProblem, SIGN_UPS, slowestLine, spinProblem, STAGING, STAGING_ORG, unknownLabel, USAGE, windowStart, WRITE_CAP,
 } from "./m6-code-app-staging-lib.mjs";
-import { ENV_PLAN, envOutcome, EnvResults } from "./app-env-release-phase-lib.mjs";
+import { ENV_PLAN, envOutcome, EnvResults, HARD_STOP_MS, HARD_STOP_WHY, hardStopIn } from "./app-env-release-phase-lib.mjs";
 import { RoomPublisher } from "./room-publisher.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -133,11 +133,17 @@ const envResults = new EnvResults(ENV_PLAN, say);
 /** The env phase, once started: clean-up asks it to switch release off in its rooms. */
 let env = null;
 const started = Date.now();
+// The run's hard deadline: it stops itself, as a signal would, so whatever is running ends at its next request or pause
+// and the clean-up below still runs inside the workflow's 60-minute job.
+const hardStop = setTimeout(() => {
+  if (run.stop(HARD_STOP_WHY)) console.log(run.out(`\nStopping: ${HARD_STOP_WHY} (${HARD_STOP_MS / 60_000} minutes). Clean-up follows.`));
+}, hardStopIn(started, Date.now()));
+hardStop.unref();
 
 // ---- checks ----
 
 async function check(id, body) {
-  if (run.stopping) throw new Halt("stopped by a signal");
+  if (run.stopping) throw new Halt(run.why);
   try {
     results.add(id, "pass", (await body()) ?? "");
     return true;
@@ -359,7 +365,7 @@ async function main() {
     const first = Date.now();
     // One at a time, bounded: a budget that isn't enforced is shown by BURST_SPARE writes past it, never more.
     for (let n = 1; n <= WRITE_CAP.writes + BURST_SPARE; n++) {
-      if (run.stopping) throw new Halt("stopped by a signal");
+      if (run.stopping) throw new Halt(run.why);
       const answer = await write("/api/echo", { n, tag: TAG }, { quiet: true });
       if (answer.status === 429) {
         refusal = { answer, at: Date.now() };
@@ -484,7 +490,7 @@ async function cleanUp() {
     said.push(!releaseOn ? `release is off in room ${room}, so its app is unpublished` : `release could NOT be switched off in room ${room}: its owner switches it off`);
   }
   const { left } = await publisher.stop();
-  if (left) said.push(`room ${room} could NOT be made private again`);
+  if (left) said.push(`room(s) ${[...publisher.published.keys()].join(", ")} could NOT be made private again: their owner makes them private`);
   said.push(...(await run.cleanUpShared()));
   return said;
 }
@@ -524,7 +530,7 @@ try {
   halted = error instanceof Halt;
   say(`\nThe run stopped: ${cause(error)}`);
 } finally {
-  const notRun = run.stopping || halted ? "not run: the run was stopped by a signal" : "not run: the run stopped before it";
+  const notRun = run.stopping || halted ? `not run: the run was ${run.why}` : "not run: the run stopped before it";
   for (const entry of PLAN) {
     if (results.has(entry.id)) continue;
     if (entry.outOfScope) results.add(entry.id, "outOfScope", entry.outOfScope);
@@ -533,6 +539,7 @@ try {
     else results.add(entry.id, "fail", notRun);
   }
   for (const entry of ENV_PLAN) if (!envResults.has(entry.id)) envResults.add(entry.id, "notRun", entry.notRunHere ?? notRun);
+  clearTimeout(hardStop);
   cleanupLines = await cleanUp();
 }
 say("\n## clean-up");

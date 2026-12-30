@@ -15,7 +15,7 @@ import {
   AFTER_HOLD_MS, APP_BODY_FAILURE, WITHIN_HOLD_MS, afterHeadersLine, afterHeadersProblem, APP_LIMITS, appFiles, budgetRefusalProblem, burstPlan, BURST_NEEDS_MS, CLOCK_MARGIN_MS, codeHeaderProblems, CONTENT_DOMAIN, EXIT, LIGHT_ROUNDS, MANIFEST, moduleAnswer, moduleSource, outboundProblems, OUTBOUND_REFUSAL, parseArgs, PLAN, PREFLIGHT_ALLOWANCE, preflightProblem,
   appStoreOf, CLOUDFLARE_API, listStores, Results, runOutcome, SIGN_UPS, storeGone, storeListConfig, STORE_LIST_PAGE, STORE_LIST_PAGES, STORE_LIST_SECRETS, STORE_LIST_WIZARD, spinProblem, SPIN_ROUNDS, STAGING, STOP_WITHIN_MS, windowStart, WRITE_CAP,
 } from "./m6-code-app-staging-lib.mjs";
-import { CASE_NEEDS_MS, ENV_MANIFEST, ENV_NAME, ENV_PLAN, envAnswer, envAnswerState, envAppFiles, envModuleSource, envOutcome, EnvResults, noChanges, outOfTime, RUN_BUDGET_MS, sameNames, testValue } from "./app-env-release-phase-lib.mjs";
+import { CASE_NEEDS_MS, ENV_MANIFEST, ENV_NAME, ENV_PLAN, envAnswer, envAnswerState, envAppFiles, envModuleSource, envOutcome, EnvResults, HARD_STOP_MS, HARD_STOP_WHY, hardStopIn, noChanges, outOfTime, RUN_BUDGET_MS, sameNames, testValue } from "./app-env-release-phase-lib.mjs";
 
 if (process.argv.includes("--help") || process.argv.includes("-h")) {
   console.log(`Usage: node m6-code-app-staging-selftest.mjs
@@ -361,7 +361,8 @@ try {
   const t0 = 1_000_000;
   check(outOfTime(t0, t0) === null && outOfTime(t0, t0 + RUN_BUDGET_MS - CASE_NEEDS_MS) === null, "a case may start with the run's budget less its need left");
   const tooLate = outOfTime(t0, t0 + RUN_BUDGET_MS - CASE_NEEDS_MS + 1);
-  check(typeof tooLate === "string" && tooLate.startsWith("not run, out of time") && RUN_BUDGET_MS + 2 * 60_000 <= 60 * 60_000 && CASE_NEEDS_MS >= (300 + 180) * 1000, "with less, it's not run, out of time; the budget leaves the job's 60 minutes room, and a case's need covers the release and takedown waits");
+  check(typeof tooLate === "string" && tooLate.startsWith("not run, out of time") && CASE_NEEDS_MS >= 2 * (300 + 180) * 1000, "with less, it's not run, out of time; a case's need covers ENV-08's two releases and two host waits");
+  check(RUN_BUDGET_MS <= HARD_STOP_MS && HARD_STOP_MS + 4 * 60_000 <= 60 * 60_000 && hardStopIn(t0, t0) === HARD_STOP_MS && hardStopIn(t0, t0 + HARD_STOP_MS + 5) === 0, "the last case that may start ends by the budget, before the run's hard stop, which leaves the job's 60 minutes room for its start and clean-up");
   const files = envAppFiles(TAG);
   check(JSON.stringify(Object.keys(files).sort()) === '["site/index.html","site/podster-app.json","site/worker/index.js"]' && JSON.stringify(JSON.parse(files["site/podster-app.json"])) === JSON.stringify(ENV_MANIFEST) && ENV_MANIFEST.store === false, "room E1's app is a page, a manifest with no store, and one module, under site/");
   check(refused(() => envModuleSource("Not A Tag")), "a tag that isn't lowercase letters, digits and dashes is refused for the env module");
@@ -378,12 +379,65 @@ try {
     check(answered?.value === value && sameNames(answered.names, [ENV_NAME]) && envAnswerState(answered, value) === "expected", "run here with the variable bound, /api/env answers its value and its one binding name");
     check(envAnswerState(answered, testValue(Buffer.alloc(10, 8))) === "other", "another value is told apart, as a word, never the value");
     const none = envAnswer(await ask("/api/env", {}), TAG);
-    check(none?.value === null && none.names.length === 0 && envAnswerState(none, value) === "other", "with nothing bound, it answers no value and no names");
+    check(none?.value === null && none.names.length === 0 && none.others === 0 && envAnswerState(none, value) === "other", "with nothing bound, it answers no value and no names");
+    const otherBody = await ask("/api/env", { [ENV_NAME]: value, STORE: {}, EXTRA_NAME: "x" });
+    const withOthers = envAnswer(otherBody, TAG);
+    check(sameNames(withOthers?.names, [ENV_NAME]) && withOthers.others === 2 && !otherBody.includes("STORE") && !otherBody.includes("EXTRA_NAME"), "any other binding is only counted, never named");
     check(envAnswer(await ask("/other", { [ENV_NAME]: value }), TAG) === null && envAnswer(await ask("/api/env", { [ENV_NAME]: value }), "other-tag") === null && envAnswer("<!doctype html>", TAG) === null && envAnswerState(null, value) === "no-module", "another path, another run's module, or a page isn't an env answer");
   } catch (error) {
     check(false, `the env module ran here: ${error?.message ?? error}`);
   }
   check(noChanges({ added: [], changed: [], removed: [] }) && noChanges({}) && !noChanges(null) && !noChanges({ changed: [ENV_NAME] }), "a changes object names nothing only when all three lists are empty");
+  // The phase itself, against a stand-in of the API: a late start runs nothing, and a stop mid-case still lets clean-up
+  // switch release off in the room it made.
+  try {
+    const { envPhase } = await import("./app-env-release-phase.mjs");
+    const { Halt } = await import("./m6-release-run.mjs");
+    const sent = [];
+    const answer = (method, path) => {
+      sent.push(`${method} ${path.replace(/wsp_standin/, "W")}`);
+      if (path === "/v1/workspaces") return { id: "wsp_standin" };
+      if (path.endsWith("/release-config") && method === "GET") return { enabled: true, version: 1 };
+      if (path.endsWith("/release-config")) return { enabled: false };
+      if (path.endsWith("/app-env") && method === "GET") return { version: 0, variables: [] };
+      if (path.includes("/app-env/")) return { version: 1 };
+      if (path.endsWith("/releases") && method === "POST") return { id: "rel_standin", state: "awaiting_approval" };
+      if (path.endsWith("/release-approvals")) return { releases: [{ id: "rel_standin", env_version: 1 }] };
+      if (path.endsWith("/approve")) return { id: "rel_standin", state: "queued" };
+      return {};
+    };
+    const person = (label) => ({ id: `per_${label}`, dash: async (method, path) => ({ ok: true, status: 200, body: answer(method, path) }), must: async (method, path) => answer(method, path), createRoom: async () => answer("POST", "/v1/workspaces").id, policyVersion: async () => 1, addAgent: async () => ({}) });
+    const standinRun = (stopInWait) => {
+      const state = { stopping: false, why: "" };
+      return {
+        state, say: () => {}, secret: (v) => v, leftBehind: [], grants: new Map(), out: (l) => l,
+        get stopping() { return state.stopping; },
+        get why() { return state.why; },
+        within: async () => {
+          if (stopInWait) Object.assign(state, { stopping: true, why: HARD_STOP_WHY });
+          throw new Halt(state.why);
+        },
+        pause: async () => {}, hostAsk: async () => ({ status: 404, body: "" }), addPerson: async () => {}, setUpRepository: async () => {}, give: async () => ({}),
+        newTask: async (_, name, at) => ({ id: `tsk_${name}`, room: at, mergeSha: "a".repeat(40) }), changeAndMerge: async (_, task) => task, markerNamed: async () => 1, hostDown: async () => 1,
+      };
+    };
+    const publisher = { published: new Map(), publish: async (_, id) => (publisher.published.set(id, true), { ok: true }) };
+    const phaseOf = (run, startedMs) => {
+      const results = new EnvResults(ENV_PLAN, () => {});
+      return { results, phase: envPhase({ run, owner: person("owner"), admin: person("admin"), coder: { id: "agt" }, team: "org", publisher, options: { releaseWait: 1, takedownWait: 1 }, runName: "selftest", tag: TAG, results, startedMs }) };
+    };
+    const late = phaseOf(standinRun(false), Date.now() - (RUN_BUDGET_MS - CASE_NEEDS_MS + 60_000));
+    await late.phase.run();
+    check(sent.length === 0 && late.results.results.every((r) => r.status === "notRun") && late.results.results.filter((r) => r.detail.startsWith("not run, out of time")).length === 6 && (await late.phase.cleanUp()).length === 0, "started late, every case is NOT RUN, out of time, no room is made, and clean-up has nothing to do");
+    const stopped = phaseOf(standinRun(true), Date.now());
+    let halted = null;
+    await stopped.phase.run().catch((error) => (halted = error));
+    const lines = await stopped.phase.cleanUp();
+    check(halted instanceof Halt && halted.message === HARD_STOP_WHY && !stopped.results.has("ENV-01"), "stopped at the deadline while a release settles, the phase ends with Halt, leaving the case to the run's not-run line");
+    check(sent.includes("PUT /v1/workspaces/W/release-config") && sent.at(-1) === "PUT /v1/workspaces/W/release-config" && lines.length === 1 && lines[0].includes("wsp_standin") && lines[0].startsWith("release is off"), "clean-up still switches release off in the room it made, and names the room");
+  } catch (error) {
+    check(false, `the phase ran against the stand-in: ${error?.message ?? error}`);
+  }
   const phase = readFileSync(join(here, "app-env-release-phase.mjs"), "utf8");
   check(!/spawn\(|playwright|api\.cloudflare\.com|gh run/.test(phase), "the phase starts no process or browser and calls no Cloudflare API or gh run");
   check(!/say\([^\n]*\b(first|value|now)\b\)/.test(phase) && (phase.match(/run\.secret\(value\)/g) ?? []).length === 1, "the phase never prints a value, and each value it sets is scrubbed first");
@@ -399,6 +453,8 @@ try {
   const lib = readFileSync(join(here, "m6-code-app-staging-lib.mjs"), "utf8");
   check((lib.match(/api\.cloudflare\.com/g) ?? []).length === 1 && (lib.match(/fetchFn\(/g) ?? []).length === 1 && /fetchFn\([^\n]*method: "GET"/.test(lib) && (script.match(/listStores\(/g) ?? []).length === 1, "its one call to Cloudflare's API is the store list's GET, from one place");
   check(script.includes("publisher.stop()") && script.includes("cleanUpShared()") && /enabled: false/.test(script), "clean-up switches release off, makes the room private, and runs the shared clean-up");
+  check(/run\.stop\(HARD_STOP_WHY\)/.test(script) && /hardStopIn\(started, Date\.now\(\)\)/.test(script) && script.indexOf("clearTimeout(hardStop)") < script.indexOf("cleanupLines = await cleanUp()") && script.indexOf("clearTimeout(hardStop)") > 0, "the run stops itself at its hard deadline, and its clean-up runs after");
+  check(script.includes("if (env) said.push(...(await env.cleanUp()") && script.indexOf("env.cleanUp()") < script.indexOf("publisher.stop()"), "clean-up switches release off in the env phase's rooms before the rooms are made private");
   check(script.includes('run.mask(owner.id, "[owner]")') && script.includes('run.mask(admin.id, "[admin]")'), "both people's IDs are printed as their role");
   check(script.includes("quiet: true") && /for \(let n = 1; n <= WRITE_CAP\.writes \+ BURST_SPARE; n\+\+\)/.test(script), "the burst is bounded and sent one at a time");
 }

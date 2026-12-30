@@ -14,8 +14,9 @@
 // before it is used, and only whether an answer matched is printed. Two more public repositories in podsterdev are left
 // for the owner, as the run's own is.
 //
-// Before a room's setup or a case starts, at least 12 minutes of the run's 52-minute budget must be left, or it is NOT
-// RUN, out of time. It imports lib.mjs's packages, so the run imports it only once it is past its dry run.
+// Before a room's setup or a case starts, at least 17 minutes of the run's 52-minute budget must be left, or it is NOT
+// RUN, out of time. The run also stops itself at 54 minutes (m6-code-app-staging.mjs, HARD_STOP_MS), which ends the phase
+// with Halt, and its clean-up runs. It imports lib.mjs's packages, so the run imports it only once it is past its dry run.
 import { randomBytes } from "node:crypto";
 import { eq, key, ok } from "./lib.mjs";
 import { cause, Halt, refusedAs } from "./m6-release-run.mjs";
@@ -171,8 +172,8 @@ export function envPhase({ run, owner, admin, coder, team, publisher, options, r
       await served(at, r1);
       host = await hostOf(at);
       const { answer, seconds } = await answering(host, first, "the app answering the first value");
-      ok(sameNames(answer.names, [ENV_NAME]), `the module's bindings are ${answer.names.join(", ") || "none"}, not ${ENV_NAME} alone`);
-      return `release ${r1}, asked at version ${version} (added: ${(view.env_changes?.added ?? []).join(", ") || "none"}), served; the app answered the value ${seconds} s later; bindings: ${answer.names.join(", ")}`;
+      ok(sameNames(answer.names, [ENV_NAME]) && answer.others === 0, `the module's bindings are ${answer.names.join(", ") || "none"} and ${answer.others} other(s), not ${ENV_NAME} alone`);
+      return `release ${r1}, asked at version ${version} (added: ${(view.env_changes?.added ?? []).join(", ") || "none"}), served; the app answered the value ${seconds} s later; bindings: ${ENV_NAME} and no other`;
     });
 
     await envCase("ENV-06", ["ENV-01"], async () => {
@@ -244,6 +245,10 @@ export function envPhase({ run, owner, admin, coder, team, publisher, options, r
       const id = await ask(at, task);
       say(`     static release: ${id}`);
       const { view } = await approve(at, id);
+      // A merged commit's kind is known only once its files are read, so its approval read says null (the contract's
+      // env_static); never false, which would claim code. The dialog's words for this were checked in the web app on
+      // 2026-12-26 (docs/app-env-staging-report.md, ENV-09), and true on a rollback to a static release.
+      ok(view.env_static !== false, "the static release's approval read says it carries code (env_static false)");
       await served(at, id);
       host = await hostOf(at);
       await run.markerNamed(host, id, task.mergeSha, "the static release's marker");
@@ -258,12 +263,16 @@ export function envPhase({ run, owner, admin, coder, team, publisher, options, r
 
     await envCase("ENV-11a", [], async () => {
       const deleted = await owner.dash("POST", `${W(at)}/delete`, { policy_version: await owner.policyVersion(at), confirm_name: entry.name });
+      const read = await owner.dash("GET", W(at));
+      if (deleted.ok || (read.status === 404 && read.code === "workspace_not_found")) {
+        // The delete unpublished the app and ended every place and grant in it: clean-up has nothing left to ask there,
+        // even if the answer's body below isn't as expected.
+        Object.assign(entry, { deleted: true, releaseOn: false });
+        publisher.published.delete(at);
+        for (const [grant, { room: where }] of [...run.grants]) if (where === at) run.grants.delete(grant);
+      }
       ok(deleted.ok && deleted.body?.status === "deleted", `deleting room E2: HTTP ${deleted.status} ${deleted.code ?? ""}`);
-      // The delete unpublished the app and ended every place and grant in it: clean-up has nothing left to ask there.
-      Object.assign(entry, { deleted: true, releaseOn: false });
-      publisher.published.delete(at);
-      for (const [grant, { room: where }] of [...run.grants]) if (where === at) run.grants.delete(grant);
-      refusedAs(await owner.dash("GET", W(at)), 404, "workspace_not_found", "the room once deleted");
+      refusedAs(read, 404, "workspace_not_found", "the room once deleted");
       refusedAs(await owner.dash("GET", `${W(at)}/app-env`), 404, "workspace_not_found", "the room's variables once deleted");
       const down = host ? await run.hostDown(host, "the deleted room's host answering not found") : null;
       return `deleted; the room and its variables answer 404 workspace_not_found${down === null ? "; its host wasn't known, since ENV-09 didn't serve" : `; its host answered not found ${down} s after`}`;

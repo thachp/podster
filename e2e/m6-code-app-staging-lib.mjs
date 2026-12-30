@@ -195,7 +195,8 @@ reach the content domain.
   (2 uploads; its rollback switches with no upload), and room E2, a static site (1 upload), which the owner then
   deletes. Each makes one more public repository in podsterdev, left for the owner. Variable values are random test
   strings, scrubbed from the output. Its tally is its own line, "ENV: n passed, m failed, k not run", and a case starts
-  only with at least 12 minutes of the run's 52-minute budget left, else it is NOT RUN, out of time.
+  only with at least 17 minutes of the run's 52-minute budget left, else it is NOT RUN, out of time. At 54 minutes
+  the run stops itself, whatever it is doing, and cleans up, so clean-up always runs inside the job's 60 minutes.
 
   Exit 0 only when every judged check and every env case that can be run here passed; 1 otherwise; 2 for a refused configuration or a failed preflight, with no
   sign-up taken; 3 when release isn't on with a provider, with at most the owner's sign-up.`;

@@ -85,8 +85,21 @@ export function envOutcome(results, plan = ENV_PLAN) {
  * come before it, and the run's clean-up after.
  */
 export const RUN_BUDGET_MS = 52 * 60_000;
-/** A case starts only with at least this much of the budget left: the longest step's waits, release and takedown, fit in it. */
-export const CASE_NEEDS_MS = 12 * 60_000;
+/**
+ * A case starts only with at least this much of the budget left. The longest, ENV-08, waits for two releases (300 s each)
+ * and the host twice (180 s each): 16 minutes, and a minute of requests.
+ */
+export const CASE_NEEDS_MS = 17 * 60_000;
+/**
+ * When the run stops itself, from its own start, whatever it is doing: early enough that its clean-up (release off, rooms
+ * private, grants taken back, the agent disconnected) still runs inside the workflow's 60-minute job, after the job's
+ * checkout, npm ci and self-test.
+ */
+export const HARD_STOP_MS = 54 * 60_000;
+export const HARD_STOP_WHY = "stopped at the run's deadline, so its clean-up runs inside the job's 60 minutes";
+
+/** How long from now until the run must stop itself (0 when it is already past). */
+export const hardStopIn = (startedMs, nowMs, stopMs = HARD_STOP_MS) => Math.max(0, startedMs + stopMs - nowMs);
 
 /** Why a case can't start now, or null: less than CASE_NEEDS_MS of the run's budget is left. */
 export function outOfTime(startedMs, nowMs, budgetMs = RUN_BUDGET_MS, needsMs = CASE_NEEDS_MS) {
@@ -111,7 +124,10 @@ const json = (value) => new Response(JSON.stringify(value), { headers: { "conten
 export default {
   async fetch(request, env) {
     const url = new URL(request.url);
-    const base = { from: "module", tag: TAG, path: url.pathname, names: Object.keys(env || {}).sort() };
+    // Only the names the phase checks are answered; any other binding is only counted.
+    const all = Object.keys(env || {});
+    const names = all.filter((name) => name === ${JSON.stringify(ENV_NAME)}).sort();
+    const base = { from: "module", tag: TAG, path: url.pathname, names, others: all.length - names.length };
     if (url.pathname === "/api/env") {
       const value = env ? env[${JSON.stringify(ENV_NAME)}] : undefined;
       return json({ ...base, value: typeof value === "string" ? value : null });
@@ -131,12 +147,12 @@ export function envAppFiles(tag) {
   };
 }
 
-/** The module's `/api/env` answer, `{ value, names }`, or null when the body isn't one from this run's module. */
+/** The module's `/api/env` answer, `{ value, names, others }`, or null when the body isn't one from this run's module. */
 export function envAnswer(body, tag) {
   try {
     const parsed = JSON.parse(body);
-    if (parsed?.from !== "module" || parsed.tag !== tag || parsed.path !== "/api/env" || !Array.isArray(parsed.names)) return null;
-    return { value: typeof parsed.value === "string" ? parsed.value : null, names: parsed.names };
+    if (parsed?.from !== "module" || parsed.tag !== tag || parsed.path !== "/api/env" || !Array.isArray(parsed.names) || !Number.isInteger(parsed.others)) return null;
+    return { value: typeof parsed.value === "string" ? parsed.value : null, names: parsed.names, others: parsed.others };
   } catch {
     return null;
   }

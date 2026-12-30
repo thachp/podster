@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { RootContent } from "hast";
-import { JOINED_RUN_MAX, LONG_RUN_CHARS, RUN_BREAK_EVERY, RunBreaker, longRunPieces } from "./long-runs";
+import { ASCII_BREAK_EVERY, JOINED_RUN_MAX, LONG_RUN_CHARS, RUN_BREAK_EVERY, RunBreaker, longRunPieces } from "./long-runs";
 import { parseBody } from "./parse";
 
 const textOf = (nodes: RootContent[]): string => nodes.map((node) => (node.type === "text" ? node.value : node.type === "element" ? textOf(node.children as RootContent[]) : "")).join("");
@@ -49,6 +49,42 @@ describe("longRunPieces", () => {
     expect(mixed.slice(0, -1).every((piece) => piece.endsWith("ا"))).toBe(true);
   });
 
+  it("leaves an ASCII run up to ASCII_BREAK_EVERY alone", () => {
+    for (const run of ["*".repeat(ASCII_BREAK_EVERY), `https://example.com/${"a".repeat(ASCII_BREAK_EVERY - 20)}`, `${"]".repeat(ASCII_BREAK_EVERY)} ${"_".repeat(ASCII_BREAK_EVERY)}`]) expect(longRunPieces(run)).toEqual([run]);
+  });
+
+  // A run the shaper can't reuse costs its length times its lines, so a 16 KB run must come in pieces no longer than the limit (long-runs.ts, ASCII_BREAK_EVERY).
+  for (const [name, run] of [
+    ["`*`", "*".repeat(16 * 1024)],
+    ["`**` around a letter", `${"**".repeat(4095)}a${"**".repeat(4095)}`],
+    ["`]`", "]".repeat(16 * 1024)],
+  ] as const) {
+    it(`breaks a 16 KB ASCII run of ${name} every ASCII_BREAK_EVERY characters`, () => {
+      const pieces = longRunPieces(run);
+      expect(pieces.join("")).toBe(run);
+      expect(pieces.length).toBeGreaterThanOrEqual(Math.floor(run.length / ASCII_BREAK_EVERY));
+      expect(pieces.every((piece) => piece.length <= ASCII_BREAK_EVERY)).toBe(true);
+    });
+  }
+
+  it("leaves a body of words at the limit unbroken, and breaks each word one past it once", () => {
+    const atLimit = Array.from({ length: 60 }, () => "a".repeat(ASCII_BREAK_EVERY)).join(" ");
+    expect(longRunPieces(atLimit)).toEqual([atLimit]);
+    const pastLimit = Array.from({ length: 60 }, () => "a".repeat(ASCII_BREAK_EVERY + 1)).join(" ");
+    const pieces = longRunPieces(pastLimit);
+    expect(pieces.join("")).toBe(pastLimit);
+    expect(pieces.length).toBe(61);
+  });
+
+  it("counts ASCII across non-ASCII letters, and never parts a joiner from what follows", () => {
+    const mixed = "aé".repeat(2048);
+    expect(longRunPieces(mixed).every((piece) => [...piece].length <= ASCII_BREAK_EVERY)).toBe(true);
+    const joined = `${"a".repeat(ASCII_BREAK_EVERY)}\u200d${"a".repeat(ASCII_BREAK_EVERY)}`;
+    const pieces = longRunPieces(joined);
+    expect(pieces.join("")).toBe(joined);
+    for (const piece of pieces.slice(0, -1)) expect(piece.endsWith("\u200d")).toBe(false);
+  });
+
   it("counts a run across pieces until it's ended", () => {
     const breaker = new RunBreaker();
     expect(breaker.cut("ก".repeat(LONG_RUN_CHARS))).toHaveLength(1);
@@ -76,8 +112,16 @@ describe("parseBody with long runs", () => {
     expect(wbrsIn(parseBody(`${"ก**ก".repeat(300)}`)!.tree.children)).toBeGreaterThan(5);
   });
 
-  it("leaves runs of ASCII alone, which are cheap to lay out", () => {
-    for (const body of ["]".repeat(1024), `${"**".repeat(256)}a${"**".repeat(256)}`, `https://example.com/${"a".repeat(500)}`]) expect(wbrsIn(parseBody(body)!.tree.children)).toBe(0);
+  it("leaves runs of ASCII up to ASCII_BREAK_EVERY alone, which are cheap to lay out", () => {
+    for (const body of ["]".repeat(ASCII_BREAK_EVERY), `${"**".repeat(64)}a${"**".repeat(63)}`, `https://example.com/${"a".repeat(200)}`]) expect(wbrsIn(parseBody(body)!.tree.children)).toBe(0);
+  });
+
+  it("breaks a longer ASCII run every ASCII_BREAK_EVERY characters, across the pieces brackets split it into", () => {
+    const body = "]".repeat(4096);
+    const parsed = parseBody(body)!;
+    expect(textOf(parsed.tree.children)).toBe(body);
+    expect(wbrsIn(parsed.tree.children)).toBe(4096 / ASCII_BREAK_EVERY - 1);
+    expect(wbrsIn(parseBody("a]".repeat(1024))!.tree.children)).toBe(2048 / ASCII_BREAK_EVERY - 1);
   });
 
   it("leaves ordinary Markdown as it was", () => {

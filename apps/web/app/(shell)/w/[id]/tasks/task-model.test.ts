@@ -211,6 +211,29 @@ describe("choosing a new reviewer or requester", () => {
   it("doesn't guess for a guest, who sees only itself in the member list", () => {
     expect(flagged(task({ needs_attention: true, requester: "per_o" }), { owner: "per_o", members: [] }, "guest")).toEqual({ requester: false, reviewer: false });
   });
+  it("takes what a flag needs from the read when it says, a guest included (ruling Q-C)", () => {
+    // Nobody named on it has left, yet the read says the reviewer is what's missing.
+    const reviewer = task({ needs_attention: true, needs_reviewer: true, needs_requester: false, requester: "per_v" });
+    expect(flagged(reviewer, room, "owner")).toEqual({ requester: false, reviewer: true });
+    expect(flagged(reviewer, { owner: "per_o", members: [] }, "guest")).toEqual({ requester: false, reviewer: true });
+    // The read wins over a guess from who has left.
+    const requester = task({ needs_attention: true, needs_reviewer: false, needs_requester: true, requester: "per_v" });
+    expect(flagged(requester, room, "owner")).toEqual({ requester: true, reviewer: false });
+    const both = task({ needs_attention: true, needs_reviewer: true, needs_requester: true, requester: "per_v" });
+    expect(flagged(both, room, "owner")).toEqual({ requester: true, reviewer: true });
+    expect(flagged(task({ needs_attention: false, needs_reviewer: false, needs_requester: false }), room, "owner")).toEqual({ requester: false, reviewer: false });
+  });
+  it("words a flag the read placed, and offers the current one again only on the flagged side", () => {
+    const reviewer = task({ needs_attention: true, needs_reviewer: true, needs_requester: false, requester: "per_o", status: "accepted" });
+    expect(flagText(reviewer, room, "per_o", "owner")).toBe("This task needs a new reviewer. Its reviewer may not be able to review here any more, or left and came back. You can choose in the Reviewer row.");
+    expect(flagText(reviewer, { owner: "per_o", members: [], status: "active" }, "per_v", "guest")).toMatch(/^This task needs a new reviewer\./);
+    const requester = task({ needs_attention: true, needs_reviewer: false, needs_requester: true, requester: "per_v", status: "accepted" });
+    expect(flagText(requester, room, "per_o", "owner")).toBe("This task needs a new requester. Its requester left, and may have come back. You can choose in the Requester row.");
+    // The reviewer side is flagged, so the current reviewer, still here, is offered again; the requester list isn't.
+    expect(newReviewerChoices(room, reviewer, "owner")).toEqual(["per_o", "per_v"]);
+    expect(newRequesterChoices(room, reviewer, "owner")).toEqual(["per_v", "agt_a"]);
+    expect(newRequesterChoices(room, requester, "owner")).toEqual(["per_o", "per_v", "agt_a"]);
+  });
   it("says who can fix a flag", () => {
     const left = task({ needs_attention: true, requester: "per_gone", status: "accepted" });
     expect(flagText(left, room, "per_o", "owner")).toBe("Someone left this workroom, so this task needs a new requester. You can choose in the Requester row.");

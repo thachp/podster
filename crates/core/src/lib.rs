@@ -381,6 +381,39 @@ impl TaskField {
     }
 }
 
+/// Why a task needs attention (the architect's ruling Q-C, 2026-12-30): which side needs a person. It's the `reason` of the
+/// `task.needs_attention` event, a code and never anyone's words. A departure can flag both sides, as two events.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttentionReason {
+    /// The reviewer left or lost review, and the requester couldn't take it: an owner or admin runs `set_reviewer`.
+    ReviewerMissing,
+    /// The requester left: an owner, an admin or a Coordinator taking it over runs `set_requester`.
+    RequesterMissing,
+}
+
+impl AttentionReason {
+    // codes: reasons
+    pub fn code(self) -> &'static str {
+        match self {
+            AttentionReason::ReviewerMissing => "reviewer_missing",
+            AttentionReason::RequesterMissing => "requester_missing",
+        }
+    }
+
+    /// The reason a `task.needs_attention` draft carries, if it's one of these.
+    pub fn of(draft: &EventDraft) -> Option<AttentionReason> {
+        if draft.kind != EventKind::TaskNeedsAttention {
+            return None;
+        }
+        [
+            AttentionReason::ReviewerMissing,
+            AttentionReason::RequesterMissing,
+        ]
+        .into_iter()
+        .find(|reason| draft.reason.as_deref() == Some(reason.code()))
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct EventDraft {
     pub kind: EventKind,
@@ -468,6 +501,14 @@ fn require_non_terminal(task: &Task) -> Result<(), CoreError> {
         return Err(CoreError::InvalidTransition);
     }
     Ok(())
+}
+
+/// A `task.needs_attention` draft with its reason. Core names no recipients: the room adds who handles it.
+fn attention(reason: AttentionReason, actor: &str) -> EventDraft {
+    EventDraft {
+        reason: Some(reason.code().to_string()),
+        ..event(EventKind::TaskNeedsAttention, actor, [])
+    }
 }
 
 fn event<'a>(
@@ -1141,7 +1182,7 @@ fn replace_reviewer(
         events.push(event(EventKind::TaskReviewerChanged, former, [&requester]));
     } else {
         task.needs_reviewer = true;
-        events.push(event(EventKind::TaskNeedsAttention, former, []));
+        events.push(attention(AttentionReason::ReviewerMissing, former));
     }
 }
 
@@ -1195,7 +1236,7 @@ pub fn apply_departure(
     }
     if task.requester == departed {
         next.needs_requester = true;
-        events.push(event(EventKind::TaskNeedsAttention, departed, []));
+        events.push(attention(AttentionReason::RequesterMissing, departed));
     }
     if events.is_empty() {
         return None;

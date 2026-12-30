@@ -1,7 +1,11 @@
 //! SQLite access for a workspace: schema, row mapping and writes shared by commands.
 use crate::error::ApiError;
-use podster_core::{handoff_of, Decision, EventKind, HandoffKind, Task, TaskField, TaskStatus};
-use podster_policy::{ArtifactScope, ConversationScope, ReviewScope, Scopes, TaskScope};
+use podster_core::{
+    handoff_of, AttentionReason, Decision, EventKind, HandoffKind, Task, TaskField, TaskStatus,
+};
+use podster_policy::{
+    ArtifactScope, Caller, ConversationScope, PrincipalKind, ReviewScope, Role, Scopes, TaskScope,
+};
 use serde_json::Value;
 use std::{cell::RefCell, rc::Rc};
 use wasm_bindgen::{closure::Closure, JsCast, JsValue};
@@ -2641,6 +2645,26 @@ pub fn room_admins(sql: &SqlStorage) -> R<Vec<String>> {
     Ok(admins)
 }
 
+/// The holder of the room's open lead opening, told of a task whose requester left (the architect's ruling Q-C, 2026-12-30),
+/// while it's still here and holds the Coordinator's scope, as policy decides from its current access. No one else.
+fn lead_to_tell(sql: &SqlStorage) -> R<Option<String>> {
+    let held = rows(sql, "SELECT c.principal_id FROM role_claim c JOIN work_role r ON r.id = c.role_id
+      WHERE r.is_lead = 1 AND r.closed_at IS NULL AND c.status = 'active'", vec![])?;
+    let Some(lead) = held.first().and_then(|r| text(&r["principal_id"])) else {
+        return Ok(None);
+    };
+    let Some((kind, role)) = participant(sql, &lead)? else {
+        return Ok(None);
+    };
+    let caller = Caller {
+        kind: if kind == "person" { PrincipalKind::Person } else { PrincipalKind::Agent },
+        role: if role == "member" { Role::Member } else { Role::None },
+        scopes: granted_scopes(sql, &lead)?,
+        id: lead,
+    };
+    Ok(podster_policy::lead_told_of_missing_requester(&caller).then_some(caller.id))
+}
+
 /// Records a decision's events. Only current participants other than the actor get inbox events.
 pub fn record_decision(
     sql: &SqlStorage,
@@ -2659,6 +2683,10 @@ pub fn record_decision(
         let mut recipients: Vec<String> = draft.recipients.iter().cloned().collect();
         if draft.kind == EventKind::TaskNeedsAttention {
             recipients.extend(room_admins(sql)?);
+            // A missing requester is also the lead's to take over (ruling Q-C); a missing reviewer is only an owner's or admin's.
+            if AttentionReason::of(draft) == Some(AttentionReason::RequesterMissing) {
+                recipients.extend(lead_to_tell(sql)?);
+            }
         }
         recipients.sort();
         recipients.dedup();

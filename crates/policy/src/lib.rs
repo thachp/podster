@@ -815,6 +815,14 @@ pub fn authorize_requester_change(
     }
 }
 
+/// Whether the room's lead is told of a task flagged because its requester left (the architect's ruling Q-C, 2026-12-30,
+/// after PRODUCT.md's departure table): only while it holds the Coordinator's scope, so it could take the task over with
+/// `set_requester` as [`authorize_requester_change`] allows. A lead whose access was narrowed since its claim isn't told.
+/// The room's owner and human admins are told whatever this says; a reviewer flag never reaches the lead.
+pub fn lead_told_of_missing_requester(lead: &Caller) -> bool {
+    is_coordinator(lead)
+}
+
 /// Only agents claim role openings, unless the owner rules otherwise.
 pub fn may_claim_role(kind: PrincipalKind) -> bool {
     kind == PrincipalKind::Agent

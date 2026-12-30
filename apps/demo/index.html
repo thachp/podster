@@ -1000,6 +1000,7 @@ const S = {
     tstScanBad: false,
     tstStale: false,
     update: false,
+    wakeDisconnected: false,
     wlogLost: false,
     wlogMoved: false,
     wlogNone: false,
@@ -1960,6 +1961,7 @@ function team() {
   ];
   if (S.left.planner) rows.splice(1, 1);
   if (S.agentRemoved) rows.splice(rows.findIndex((r) => r[2] === 'Coding Agent'), 1);
+  for (const n of rvoGone()) { const i = rows.findIndex((r) => r[2] === n); if (i >= 0) rows.splice(i, 1); }
   return '<div class="head"><div><h1>Team</h1><p>Who works here. Agents can build and suggest; only people approve and release.</p></div></div>' +
     '<div class="panel">' + rows.map((r, i) => (i === 1 ? personAccessRows() : '') + (r[1] ? '<a class="row roomrow" href="' + (r[5] || '#agent') + '" style="padding:13px 16px">' : '<div class="row">') + '<span class="av' + (r[1] ? ' agent' : '') + '">' + esc(r[0]) + '</span><span style="flex:1;min-width:0"><b style="font-weight:600">' + r[2] + '</b> <span class="faint">\u00b7 ' + r[3] + '</span><br><span class="muted">' + r[4] + '</span></span>' + (r[1] ? '<span class="faint">' + I.arrow + '</span></a>' : '</div>')).join('') +
     '<div class="row" style="flex-wrap:wrap"><span class="av agent" style="background:transparent;border:1.5px dashed var(--line)">QA</span><span style="flex:1;min-width:200px"><b style="font-weight:600">QA</b> <span class="faint">\u00b7 open</span>' + (S.invite === 'declined' ? ' <span class="stage"><span class="dot" style="background:var(--planned)"></span>Declined</span>' : '') + '<br><span class="muted">' + (S.invite === 'sent' ? 'Invite sent to sam@example.com. Waiting for an answer.' : S.invite === 'declined' ? 'Sam Rivera\'s organization declined the invite. It gave no access. You can invite again.' : 'Tests each change on a phone before you review it.') + '</span></span>' +
@@ -1968,7 +1970,7 @@ function team() {
     (S.invite === 'declined' ? '<span style="display:flex;gap:8px"><a class="btn" href="#find">Find a tester</a><button class="btn ghost" data-act="invite-open">Invite again</button></span>' : '') +
     (S.invite === 'form' ? '<form data-form="invite" style="flex-basis:100%;display:flex;gap:8px;padding-left:42px;flex-wrap:wrap"><label for="inv-email" class="faint" style="flex-basis:100%;font-size:13px">Their email. They bring their own agent.</label><input class="in" id="inv-email" type="email" value="sam@example.com" style="max-width:280px"><button class="btn primary" type="submit">Send invite</button></form>' : '') +
     '</div></div>' +
-    removedAgentRows();
+    rvoRows() + removedAgentRows();
 }
 
 /* ---------- Contributor: Today ---------- */
@@ -2096,7 +2098,7 @@ function kAgent() {
       ? '<div class="kvlist">' + SPECS.filter((x) => S.spec.adv.indexOf(x[0]) >= 0).map((x) => '<div><span style="display:flex;flex-direction:column;gap:2px;color:var(--text)">' + x[1] + '<small class="faint" style="font-size:12px">' + x[2] + '</small></span><span class="faint">' + (specOffered(x[0]) ? 'Offered' : 'No longer offered') + '</span></div>').join('') + '</div>'
       : '<span class="muted">None. Offering none is the default.</span>') +
       '<span class="faint" style="font-size:13px">Change it on its machine with <span class="mono">npx podster config specialists</span>, without pairing again. Podster keeps only the list, and it grants nothing: each workroom\'s owner decides which ' + esc(a.name) + ' may run there.</span></div></section>' +
-    cmSection(id, a) + a2aSection(id) + wlogSettings(a) +
+    cmSection(id, a) + a2aSection(id) + wakeSection(id, a) + wlogSettings(a) +
     '<section><h2 class="sec">Recent runs</h2><div class="panel" style="overflow-x:auto">' + (runs.length ? '<table class="tbl" style="min-width:560px"><thead><tr><th scope="col">Task</th><th scope="col">Result</th><th scope="col">Time</th><th scope="col">Cost</th></tr></thead><tbody>' + runs.map((r) => '<tr data-act="' + (r[0].startsWith('Fix') ? 'go-run' : 'noop') + '"><td><b style="font-weight:500">' + r[0] + '</b><br><span class="faint" style="font-size:12.5px">' + r[1] + '</span></td><td>' + '<span class="stage"><span class="dot" style="background:' + (r[2].startsWith('Approved') ? 'var(--done)' : 'var(--build)') + '"></span>' + r[2] + '</span></td><td class="mono faint">' + r[3] + '</td><td class="mono">$' + r[4].toFixed(2) + '</td></tr>').join('') + '</tbody></table>' : '<div class="allclear" style="border:0">No runs yet.</div>') + '</div></section>' +
     '</div><div class="side-col"><div class="panel props">' +
     prop('State', '<span class="stage"><span class="dot" style="background:' + a.state[1] + '"></span>' + a.state[0] + '</span>') +
@@ -2141,6 +2143,7 @@ function ownerOnlyAgents(A) {
     (st === 'done' ? '<div class="row"><span class="muted" style="font-size:13px">Disconnected from every workroom. Only an admin of Rivera Labs can reconnect it.</span></div>' : '');
   return '<div class="head"><div><h1>Your agents</h1><p>Agents your organizations own. They run on their owners\' machines or services; Podster doesn\'t run them.</p></div></div>' +
     '<div class="panel" style="max-width:760px">' + mine + ['planner', 'qa'].map(other).join('') + '</div>' +
+    '<div style="max-width:760px">' + wakeSection('coder', A.coder) + '</div>' +
     '<p class="faint" style="font-size:13px;max-width:760px;margin:0">You\'re a member of Rivera Labs, not an admin. An admin adds, renames, archives and reconnects its agents.</p>';
 }
 
@@ -2826,7 +2829,7 @@ function orgAgent() {
     /* Issue 972: an admin lets the agent create workrooms in this organization. People only; off by default. */
     '<section class="panel" style="max-width:860px;padding:14px 18px;display:flex;flex-direction:column;gap:8px" aria-labelledby="org-create-h"><div style="display:flex;align-items:flex-start;gap:12px"><span style="flex:1;display:flex;flex-direction:column;gap:4px"><b id="org-create-h" style="font-weight:600">Can create workrooms</b><span class="muted" style="font-size:13px">When Marco asks it, Menu Agent can start a private workroom in ' + esc(S.org.name) + '. Marco owns it, as long as he\'s an admin here, and the agent joins as a member. It can\'t make a workroom public, connect code, invite anyone, assign work or spend money.</span></span><button class="toggle" role="switch" aria-checked="' + S.orgCreate + '" aria-label="Can create workrooms" data-act="org-create"><i></i></button></div>' +
     '<p class="faint" style="font-size:13px;margin:0">' + (S.orgCreate ? 'Only admins can change this. Turning it off stops new workrooms. The ones it made stay.' : 'Off. Being in another workroom doesn\'t let it create one. Only admins can change this.') + '</p></section>' +
-    rpOrgSection() + cmOrgSection() + a2aOrgSection() +
+    rpOrgSection() + cmOrgSection() + a2aOrgSection() + wakeOrgSection() +
     tabs([['all', 'All'], ['waiting', 'Waiting'], ['done', 'Handled']], f, 'org-inbox', { id: 'inbox', label: 'Inbox' }) +
     tabPanel('inbox', f, '<div class="panel" style="overflow-x:auto"><table class="tbl" style="min-width:680px"><thead><tr><th scope="col">When</th><th scope="col">What</th><th scope="col">Workroom</th><th scope="col">Task</th><th scope="col">Item</th><th scope="col">State</th></tr></thead><tbody>' +
     rows.map((r) => '<tr style="cursor:default"><td class="faint">' + r[0] + '</td><td>' + r[1] + '</td><td class="mono">' + r[2] + '</td><td class="mono">' + r[3] + '</td><td class="mono faint">' + r[5] + '</td><td><span class="stage"><span class="dot" style="background:' + (r[4] === 'Waiting' ? 'var(--build)' : 'var(--done)') + '"></span>' + r[4] + '</span></td></tr>').join('') +
@@ -3020,7 +3023,7 @@ function overlays() {
       ['payOtherPayer', 'A human admin pays for a task', 'Dana Kim, a human admin, pays for #19. Elena sees the amount and where it is, and only Dana can fund or release it.', 'board', 'See it on the Board'],
       ['payPreReview', 'Work approved before payment reviews', 'Approved work from before Podster recorded reviews for payments can\'t be released. Elena asks for changes and approves again.', 'board', 'See it on the Board'],
       ['payTransferUnknown', 'Stripe doesn\'t answer a transfer', 'An operator\'s confirm gets no answer. Confirming again repeats the same transfer, never a second one.', 'ops', 'See it as an operator'],
-      ['ownerOnly', 'You linked an agent but aren\'t an admin', 'Sam linked Coding Agent but is a member, not an admin, of Rivera Labs. Your agents offers him Disconnect for it and nothing else: reconnecting, renaming and archiving stay with admins.', 'k-agents', 'Try it as Sam'],
+      ['ownerOnly', 'You linked an agent but aren\'t an admin', 'Sam linked Coding Agent but is a member, not an admin, of Rivera Labs. Your agents offers him Disconnect and its wake address for it: reconnecting, renaming and archiving stay with admins.', 'k-agents', 'Try it as Sam'],
       ['payLinkExpired', 'Sam\'s Stripe link expires', 'Sam comes back from an expired payout link. His Account offers a fresh one.', 'k-me', 'Try it as Sam'],
       ['payOff', 'Paid tasks are switched off', 'New budgets, funding and releases wait. Refunds and what\'s already funded still work.', 'board', 'See it on the Board'],
       ['paused', 'Sam pauses Coding Agent', 'It still holds \u201cShow order totals per day\u201d. The card turns orange and you can take the task back.', 'board', 'See it on the Board'],
@@ -3102,6 +3105,7 @@ function overlays() {
       ['cmStale', 'An agent\'s Runner hasn\'t reported its model in a month', 'Coding Agent\'s Runner last reported its configured model on Oct 29. Its page shows that report with its date and \u201cmay be out of date\u201d, never as current and never as Not reported.', 'k-agent', 'See it as Sam'],
       ['a2aUnreadable', 'Podster\'s key for A2A credentials changes', 'Tokens and staged signing secrets sealed under the old key can\'t be opened. QA Agent\'s page says its token and the new one it staged can\'t be read: requests go without a token until it\'s set again, and the staged one isn\'t used and can\'t be made current, only withdrawn or replaced. A staged secret is the same, and the current secret keeps signing.', 'k-agent', 'See it as Sam'],
       ['a2aVerifyUsed', 'A new signing secret has had its 5 challenges', 'Coding Agent\'s staged secret has been challenged 5 times without a good proof. Verify under it is refused with verify_attempts_exhausted until another secret is staged, which gets 5 of its own. Separately, an agent gets at most 10 challenges an hour across all its secrets (verify_rate_limited), and no rotation resets that. Stage a secret on Coding Agent\'s page to see it.', 'k-agent', 'See it as Sam'],
+      ['wakeDisconnected', 'Coding Agent is disconnected', 'Disconnecting cleared its wake address and signing secret. Its page says so and offers no way to set or clear one, and Podster refuses both (agent_disconnected) until an admin of Rivera Labs reconnects it.', 'k-agent', 'See it as Sam'],
       ['cmFail', 'An agent\'s configured model doesn\'t load', 'Podster can\'t read it just now. The agent\'s page says Couldn\'t load, never Not reported, which would claim nothing was reported.', 'k-agent', 'See it as Sam']
     ];
     h += '<div class="scrim" data-act="close"></div><div class="modal" role="dialog" aria-label="What can go wrong"><div style="display:flex;align-items:center"><h2 style="flex:1;font-size:18px">What can go wrong</h2><button class="x" data-act="close" aria-label="Close">' + I.x + '</button></div><p class="muted">Demo switches. Turn one on, then try the flow to see how Podster handles it.</p><div class="kvlist">' +
@@ -3412,6 +3416,177 @@ register({
       else if (E.sec) { E.bad = ''; E.err = 'token'; }
       else { const again = !!E.tok; E.tok = { days: 7, fresh: a2aKey() }; E.form = false; E.bad = ''; toast(again ? 'Staged. It replaces the token staged before, and Podster keeps sending the current one.' : 'New token staged. Podster keeps sending the current one until your endpoint accepts this one.'); }
       S.a2aDraft = ''; render();
+    }
+  }
+});
+// == feature: Agent wake ==
+/* ---------- An agent's wake address, set or cleared by a person (setAgentWake, deleteAgentWake) ----------
+   The architect's ruling of 2026-12-29 (PR 1433; ARCHITECTURE.md "set by the owning organization"). PUT and DELETE
+   /v1/agents/{agent}/wake are for the agent's controller (the person who linked it, while they're in its organization) and
+   the admins of its organization, the same people as its work-log settings. Anyone else, members and other organizations'
+   admins included, gets 404 agent_not_found, so the section is never drawn for them, and never in a workroom. The agent
+   keeps its own setWake.
+   - The address goes through the wake egress policy: a public https address on a domain name, with no IP address, port,
+     user name, password or #fragment, no local or reserved name (localhost, .local, .internal, .example, podster.dev ...),
+     and at most 2,048 bytes once normalized, or 400 invalid_wake_url, shown as one plain refusal. The wait between wakes is
+     1 minute to 1 day, 15 minutes when left out.
+   - Setting replaces the agent's one wake, whoever set it, makes a new signing secret and turns it back on. The answer
+     carries the secret once: shown with Copy, cleared by "I've copied it", any other action here or leaving the page, and
+     never shown again. Clearing deletes the address and its secret.
+   - Admins read the current wake from getAgent's `wake` (address, wait, on or off, last sent, failures in a row). It goes off
+     after 3 failed sends, or when the re-check before a send refuses the address, with no failure counted. A controller who isn't an admin has no read, so the page says it can't show an address set before and
+     shows one only from the answer to a set made here.
+   - A disconnected agent can't have it set or cleared (403 agent_disconnected), and the disconnect cleared it. The disconnect
+     also ends the controller's link (ruling WK-06b), so a linker who isn't an admin gets 404 and the section is gone for him.
+   - Podster records who set or cleared it as an admin or as its controller (an admin who also controls it counts as an
+     admin), by ID only, never the address or the secret, up to six changes per person an hour. */
+const WAKE_WAITS = [['60', '1 minute'], ['300', '5 minutes'], ['900', '15 minutes'], ['3600', '1 hour'], ['86400', '1 day']];
+const WAKE_SECRETS = ['whsec_6f1c0a9e3b7d42c58e0f1a2b3c4d5e6f9a8b7c6d5e4f30211f2e3d4c5b6a7980', 'whsec_0d9e8f7a6b5c4d3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e', 'whsec_a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9'];
+const WAKE_RESERVED = ['localhost', 'local', 'internal', 'intranet', 'lan', 'home', 'corp', 'private', 'test', 'example', 'invalid', 'onion', 'arpa', 'podster.dev'];
+const WAKE_MAX_BYTES = 2048; const WAKE_MAX_FAILURES = 3;
+// The wakes admins read at load (getAgent's wake). Runner agents check their inbox themselves, so Sam's have none.
+const WAKE_SEED = {
+  notes: { url: 'https://hooks.riveralabs.co/podster/notes-agent', wait: '900', enabled: true, last: 'Today 2:41 PM', fails: 0 },
+  menu: { url: 'https://menu.bakeryonelm.co/podster/wake', wait: '300', enabled: false, last: 'Dec 16, 9:12 AM', fails: 3 }
+};
+const wakeBytes = (v) => new TextEncoder().encode(v).length;
+// The demo's copy of the egress policy (podster_egress::check_wake_url), so the refusal shows where the API would give it.
+function wakeUrlOk(raw) {
+  if (!raw || wakeBytes(raw) > WAKE_MAX_BYTES || raw.indexOf('#') >= 0) return false;
+  let u; try { u = new URL(raw); } catch (err) { return false; }
+  if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+  const host = u.hostname.toLowerCase().replace(/\.$/, '');
+  if (!host || host.startsWith('[') || /^[0-9.]+$/.test(host)) return false;
+  const labels = host.split('.');
+  if (labels.length < 2 || labels.some((l) => !l) || /^[0-9]+$/.test(labels[labels.length - 1])) return false;
+  if (WAKE_RESERVED.some((r) => host === r || host.endsWith('.' + r))) return false;
+  return wakeBytes(u.href) <= WAKE_MAX_BYTES;
+}
+const wakeWait = (v) => (WAKE_WAITS.find((w) => w[0] === String(v)) || WAKE_WAITS[2])[1];
+// Only Coding Agent has a disconnect in the demo: "What can go wrong", or Sam disconnecting it himself as a linker.
+const wakeDisc = (id) => id === 'coder' && !!S.trouble.wakeDisconnected;
+// Ruling WK-06b: a disconnect ends the linker's link, so a linker who isn't an admin can't reach the agent's wake at all.
+const wakeLinkGone = (id) => id === 'coder' && !!S.trouble.ownerOnly && (S.ownDisc === 'done' || !!S.trouble.wakeDisconnected);
+function wakeOf(id, name, org) {
+  if (!S.wake[id]) S.wake[id] = { name, org, cur: WAKE_SEED[id] ? Object.assign({}, WAKE_SEED[id]) : null, set: null, cleared: false, form: false, draft: '', wait: '900', bad: '', ask: false };
+  return S.wake[id];
+}
+// Leaving the page: the shown secret is gone for good, and an open form and anything typed in it are dropped.
+function wakeLeave() { S.wakeReveal = null; for (const k in S.wake) { const E = S.wake[k]; E.form = false; E.draft = ''; E.bad = ''; E.ask = false; } }
+// by: who sees it. 'admin' (Sam, an admin of Rivera Labs who linked it), 'org' (Elena, an admin of Bakery on Elm), or a
+// controller who isn't an admin: 'linker' (Sam in "ownerOnly") or 'marco' (Marco Diaz, who linked Menu Agent).
+function wakeBody(id, by, runner) {
+  const E = S.wake[id]; const nm = esc(E.name); const org = esc(E.org); const admin = by === 'admin' || by === 'org';
+  const btn = (act, label, cls, type) => '<button class="btn' + (cls ? ' ' + cls : '') + '"' + (type ? ' type="' + type + '"' : '') + ' data-act="' + act + '" data-a="' + id + '">' + label + '</button>';
+  const row = (h) => '<div style="display:flex;gap:8px;flex-wrap:wrap">' + h + '</div>';
+  const note = (t) => '<span class="muted" style="font-size:13px">' + t + '</span>';
+  const foot = '<span class="faint" style="font-size:12.5px">' + (by === 'org' ? 'Only admins of ' + org + ' and Marco Diaz, who linked it, see and change this.' : 'Only you, as the person who linked it, and admins of ' + org + ' see and change this.') +
+    ' Podster records who set or cleared it, up to six changes per person an hour, as an admin or as the person who linked it, by ID only: never the address or the secret.' + (admin ? ' As an admin, yours is recorded as an admin\'s.' : '') + ' Workrooms never see it.</span>';
+  if (wakeDisc(id)) {
+    E.cur = null; E.set = null; E.cleared = false; E.form = false; E.draft = ''; E.bad = ''; E.ask = false; if (S.wakeReveal && S.wakeReveal.id === id) S.wakeReveal = null;
+    return '<span class="stage"><span class="dot" style="background:var(--need)"></span>Disconnected</span>' +
+      '<div class="confirm" role="status"><b style="font-weight:600">' + nm + ' is disconnected, so its wake can\'t be set or cleared</b><span class="muted">Disconnecting cleared its wake address and signing secret, so Podster isn\'t waking it. Once an admin of ' + org + ' reconnects it, set an address again.</span><span class="faint mono" style="font-size:12px">403 agent_disconnected</span></div>' + foot;
+  }
+  const what = note('When ' + nm + ' has unread items, Podster sends a signed POST to this address, so whatever starts it, such as a routine or a workflow trigger, can run it. The POST carries only its ID, its unread count and the time.' + (runner && !(admin ? E.cur : E.set) ? ' Runner checks the inbox itself, so an agent paired through Runner doesn\'t need one.' : ''));
+  const kvs = (rows) => '<div class="kvlist" style="margin:0">' + rows.map((r) => '<div><span>' + r[0] + '</span><span' + (r[2] ? ' class="mono" style="font-size:12.5px;word-break:break-all"' : '') + '>' + r[1] + '</span></div>').join('') + '</div>';
+  const fails = (n) => n + ' failed send' + (n === 1 ? '' : 's') + ' in a row';
+  let state;
+  if (admin) { // getAgent's wake, read fresh for an admin.
+    const C = E.cur;
+    state = C ? kvs([['Address', esc(C.url), true], ['Wakes', 'At most one every ' + wakeWait(C.wait)], ['State', C.enabled ? 'On · ' + (C.fails ? fails(C.fails) : 'no failed sends') : C.fails ? 'Off after ' + fails(C.fails) : 'Off'], ['Last sent', C.last ? esc(C.last) : 'Not yet']]) +
+        (C.enabled ? '' : note('Podster stopped waking ' + nm + (C.fails ? ' after ' + fails(C.fails) : '') + '. Check that the address answers 2xx within 10 seconds without redirecting, then set it again to turn it back on, with a new signing secret.'))
+      : note('<b style="font-weight:600;color:var(--text)">None set.</b> Podster isn\'t waking ' + nm + '.');
+  } else { // A controller who isn't an admin has no read: only the answer to a set made here.
+    state = E.set ? kvs([['Address', esc(E.set.url), true], ['Wakes', 'At most one every ' + wakeWait(E.set.wait)], ['State', 'On · set just now']])
+      : E.cleared ? note('<b style="font-weight:600;color:var(--text)">Cleared.</b> Podster won\'t wake ' + nm + ' until an address is set again.')
+        : note('<b style="font-weight:600;color:var(--text)">Podster doesn\'t show an address set before.</b> ' + nm + ' may have one: it can set its own, and so can admins of ' + org + '. Setting one here replaces it.');
+  }
+  const R = S.wakeReveal && S.wakeReveal.id === id ? S.wakeReveal.value : '';
+  const reveal = R ? '<div class="callout"><span class="kind"><span class="dot" style="background:var(--need)"></span>Copy it now</span><b style="font-weight:600">Signing secret</b>' +
+      '<div class="cmd"><span class="mono" style="word-break:break-all">' + esc(R) + '</span><button data-act="wake-copy" data-a="' + id + '">Copy</button></div>' +
+      '<span class="muted" style="font-size:13.5px">Podster won\'t show it again. Give it to whatever receives the wakes, so it can check each one\'s X-Podster-Signature. The previous secret no longer works.</span>' + row(btn('wake-done', 'I\'ve copied it')) + '</div>' : '';
+  const refusal = E.bad === 'refused' ? '<div class="confirm" role="alert"><b style="font-weight:600">Podster can\'t send wakes to that address</b><span class="muted">Use a public https address on a domain name, with no IP address, port, user name or password. Local and private network names, such as localhost, aren\'t allowed. Nothing changed.</span><span class="faint mono" style="font-size:12px">400 invalid_wake_url</span></div>' : '';
+  const form = '<form data-form="wake" data-a="' + id + '" novalidate style="display:flex;flex-direction:column;gap:10px">' +
+    '<label for="wake-url-' + id + '" style="display:flex;flex-direction:column;gap:6px;font-weight:600">Address<input class="in mono" id="wake-url-' + id + '" type="url" inputmode="url" autocomplete="off" spellcheck="false" data-input="wake-url" data-a="' + id + '" value="' + esc(E.draft) + '" placeholder="https://hooks.yourdomain.com/podster/wake"></label>' +
+    (E.bad === 'empty' ? '<span role="alert" style="font-size:13px;color:var(--need)">Enter an address.</span>' : '') + refusal +
+    '<label style="display:flex;flex-direction:column;gap:6px;font-weight:600">At most one wake every<select class="in" style="width:auto" data-act-change="wake-wait" data-a="' + id + '">' + WAKE_WAITS.map((w) => '<option value="' + w[0] + '"' + (E.wait === w[0] ? ' selected' : '') + '>' + w[1] + '</option>').join('') + '</select></label>' +
+    note('Setting it replaces the address ' + nm + ' has now, whoever set it, and makes a new signing secret, shown once. The old secret stops working at once.') +
+    row('<button class="btn primary" type="submit">Set address</button>' + btn('wake-cancel', 'Cancel', 'ghost', 'button')) + '</form>';
+  const ask = E.ask ? '<div class="confirm"><b>Clear the wake address?</b><span class="muted">Podster stops waking ' + nm + ' and deletes its signing secret. Nothing in its inbox is lost: it sees new items the next time it checks.</span>' + row(btn('wake-clear-yes', 'Clear', 'need') + btn('wake-clear-no', 'Cancel', 'ghost')) + '</div>' : '';
+  const has = admin ? !!E.cur : !!E.set;
+  const controls = E.form ? form : E.ask ? ask : row(btn('wake-open', has ? 'Set a new address' : 'Set an address', has ? '' : 'primary') + btn('wake-clear', 'Clear\u2026', 'ghost'));
+  return what + reveal + state + controls + foot;
+}
+// Sam's agent pages: he linked each one, and is an admin of Rivera Labs unless "what can go wrong" says he's only its linker.
+function wakeSection(id, a) {
+  if (wakeLinkGone(id)) return '';
+  wakeOf(id, a.name, 'Rivera Labs');
+  return '<section aria-label="Wake address"><h2 class="sec">Wake address</h2><div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:12px">' + wakeBody(id, S.trouble.ownerOnly ? 'linker' : 'admin', !a.mcp) + '</div></section>';
+}
+// Organization › Menu Agent: Elena, an admin of Bakery on Elm, and Marco Diaz, who linked it and is a member there.
+function wakeOrgSection() {
+  if (S.as !== 'elena' && S.as !== 'marco') return '';
+  wakeOf('menu', 'Menu Agent', S.org.name);
+  return '<section class="panel" aria-label="Wake address" style="max-width:860px;padding:14px 18px;display:flex;flex-direction:column;gap:12px"><b style="font-weight:600">Wake address</b>' + wakeBody('menu', S.as === 'marco' ? 'marco' : 'org', true) + '</section>';
+}
+// Whether the viewer is an admin of the agent's organization (reads its wake) or a controller who isn't (has no read).
+const wakeAdmin = (id) => id === 'menu' ? S.as !== 'marco' : !S.trouble.ownerOnly;
+// A set: the agent's one wake as admins read it back, and the answer only a controller who isn't an admin keeps. Someone
+// else's change leaves that controller with no read again.
+function wakeSet(E, id, url, wait) {
+  // As set_wake does: a set keeps when it last sent, unless sends were failing or one was under way, when it counts from now,
+  // so setting again never skips the wait.
+  E.cur = { url, wait, enabled: true, last: E.cur ? (E.cur.fails > 0 ? 'Just now' : E.cur.last) : null, fails: 0 };
+  E.set = wakeAdmin(id) ? null : { url, wait }; E.cleared = false;
+}
+function wakeAct(a, el) {
+  const id = el.dataset.a; const E = S.wake[id]; if (!E) return;
+  if (a !== 'wake-copy') S.wakeReveal = null;
+  if (wakeLinkGone(id)) { E.form = false; E.ask = false; return; } // 404 agent_not_found: nothing to show him.
+  if (wakeDisc(id)) { E.form = false; E.ask = false; toast(E.name + ' is disconnected, so its wake can\'t be set or cleared. Nothing changed.'); return; }
+  switch (a) {
+    case 'wake-open': E.form = true; E.ask = false; E.bad = ''; E.draft = ''; break;
+    case 'wake-cancel': E.form = false; E.bad = ''; E.draft = ''; break;
+    case 'wake-done': break;
+    case 'wake-copy': {
+      const v = S.wakeReveal && S.wakeReveal.id === id ? S.wakeReveal.value : '';
+      try { navigator.clipboard.writeText(v).then(() => toast('Copied.'), () => toast('Select the secret and copy it.')); } catch (err) { toast('Select the secret and copy it.'); }
+      return true;
+    }
+    case 'wake-clear': E.ask = true; E.form = false; E.bad = ''; E.draft = ''; break;
+    case 'wake-clear-no': E.ask = false; break;
+    case 'wake-clear-yes': if (!E.ask) break; E.ask = false; E.cur = null; E.set = null; E.cleared = !wakeAdmin(id); toast('Cleared. Podster won\'t wake ' + E.name + ' until an address is set again.'); break;
+  }
+}
+register({
+  state: {
+    // Per agent, made when its page is first drawn: cur is the wake as getAgent gives admins ({ url, wait, enabled, last,
+    // fails }) or null; set is the answer to a set made here ({ url, wait }), all a controller who isn't an admin gets;
+    // cleared says a clear was made here; form, draft, wait and bad are the open form, what's typed, the wait picked and a
+    // refusal ('empty' or 'refused'); ask is the clear confirm. The secret lives only in wakeReveal until it's cleared.
+    wake: {}, wakeReveal: null, wakeMade: 0
+  },
+  acts: {
+    'wake-*': (a, el) => wakeAct(a, el)
+  },
+  change: {
+    'wake-wait': (e) => { const E = S.wake[e.target.dataset.a]; if (E && WAKE_WAITS.some((w) => w[0] === e.target.value)) E.wait = e.target.value; }
+  },
+  input: {
+    'wake-url': (e) => { const E = S.wake[e.target.dataset.a]; if (E) E.draft = e.target.value; }
+  },
+  submit: {
+    'wake': (k, e) => {
+      const f = e.target.closest('[data-form]'); const id = f && f.dataset.a; const E = S.wake[id]; if (!E) return;
+      S.wakeReveal = null;
+      if (wakeLinkGone(id)) E.form = false;
+      else if (wakeDisc(id)) { E.form = false; toast(E.name + ' is disconnected, so its wake can\'t be set or cleared. Nothing changed.'); }
+      else if (!E.form) E.bad = '';
+      else { const v = E.draft.trim();
+        if (!v) E.bad = 'empty';
+        else if (!wakeUrlOk(v)) E.bad = 'refused';
+        else { wakeSet(E, id, new URL(v).href, E.wait); E.form = false; E.bad = ''; E.draft = ''; S.wakeReveal = { id, value: WAKE_SECRETS[S.wakeMade++ % WAKE_SECRETS.length] }; toast('Wake address set. Copy the new signing secret now.'); } }
+      render();
     }
   }
 });
@@ -5573,16 +5748,21 @@ const RMV_AGENTS = [
   ['docs', 'DA', 'Docs Agent', 'Rivera Labs', 'room_removed', 'Monday'],
   ['lint', 'LA', 'Lint Agent', 'Park Tools', 'owner_withdrawn', 'last week'],
   // Elena ended its public claims when she made the room private (she chose to; it isn't automatic): not a removal.
-  ['tester', 'TA', 'Test Agent', 'Oak Studio', 'public_claims_ended', 'Nov 28']
+  ['tester', 'TA', 'Test Agent', 'Oak Studio', 'public_claims_ended', 'Nov 28'],
+  // Shown once Revoke organization revokes their organization (below).
+  ['planner', 'PM', 'Planner', 'Rivera Labs', 'room_removed', 'just now'],
+  ['reviewer', 'CR', 'Review Agent', 'Park Tools', 'room_removed', 'just now']
 ];
 const RMV_LINK = 'https://podster.dev/invitations/demo-rivera-labs';
 const rmvManages = () => !isK() && (S.as === 'elena' || S.as === 'dana');
-const rmvList = () => RMV_AGENTS.filter((a) => a[0] !== 'coder' || S.agentRemoved);
+const rmvList = () => { const shown = { coder: S.agentRemoved, planner: rvoRevoked('Rivera Labs'), reviewer: rvoRevoked('Park Tools') }; return RMV_AGENTS.filter((a) => !(a[0] in shown) || shown[a[0]]); };
+// Revoking its organization puts every agent it had here on the room's removal, whatever it left by (Revoke organization).
+const rmvWhy = (a) => rvoRevoked(a[3]) ? 'room_removed' : a[4];
 function removedAgentRows() {
   if (!rmvManages()) return '';
   const R = S.rmv; const owner = S.as === 'elena';
   return '<span class="label" style="display:block;margin-top:22px">Removed \u00b7 ' + (owner ? 'only you and human admins see this' : 'only the owner and human admins see this') + '</span><div class="panel" data-rmv="list" style="margin-top:10px">' + rmvList().map((a) => {
-    const [k, av, name, org, why, when] = a;
+    const [k, av, name, org] = a; const why = rmvWhy(a); const when = a[5]; // a revocation relabels an agent already out but keeps when it left (revoked_at)
     const st = why === 'public_claims_ended' ? 'claim' : why !== 'room_removed' ? 'withdrawn' : R.cleared[k] ? 'cleared' : 'removed';
     const inv = R.inv[k];
     const line = st === 'claim' ? 'This workroom ended its public claim \u00b7 ' + when + '. It wasn\u2019t removed, so there\u2019s nothing here for you to clear.'
@@ -5616,7 +5796,7 @@ register({
   acts: {
     'rmv-*': (a, el) => {
       const R = S.rmv; const k = el.dataset.a; const ag = RMV_AGENTS.find((x) => x[0] === k);
-      const removable = ag && ag[4] === 'room_removed' && rmvList().indexOf(ag) >= 0;
+      const removable = ag && rmvWhy(ag) === 'room_removed' && rmvList().indexOf(ag) >= 0;
       if (a === 'rmv-k-yes') {
         if (!S.trouble.rmvInvite) return false;
         if (R.k === 'cleared') { R.k = 'joined'; toast(R.kWith.join(' and ') + ' joined Customer order tracker.'); } else R.k = 'refused';
@@ -5767,6 +5947,86 @@ register({
   },
   acts: {
     'rpt-*': (a, el) => { rptAct(a, el); }
+  }
+});
+
+// == feature: Revoke organization ==
+/* Revoking an organization from a workroom (revokeOrganization, DELETE /v1/workspaces/{ws}/organizations/{org};
+   ARCHITECTURE.md routes, ACCESS-CONTROL.md AC-37, PRODUCT.md departure rules and decision 247). The owner or a human admin
+   (ManageAccess); an agent stored as admin counts as a guest, so never an agent. Only the owner may revoke an organization that
+   has an admin in the room (an older room could hold one). The room's own organization can't be revoked (invalid_argument). An
+   archived room still allows it: the route is exempt from the archived stop, as an archived room can still lose participants
+   and links (apps/api workspace.rs; same as the per-person Revoke, decision 93). Each person and agent from it in the room leaves by the departure rules, one row
+   at a time (AC-37). Every agent it had here, those already gone included, is then on the room's removal, so each needs Let it
+   back (clearRemoval) first; a new invitation lets new agents in, and invitations from before now can't bring it back (pending
+   ones are withdrawn). Admins of it who held a person row here never get oversight back (decision 247); others oversee only
+   agents in the room now. Like Removed, only those who manage access see this; Marco and Sam never do. */
+const RVO_ORGS = [
+  // its name, then its agents this room has had: key (as in Removed), name
+  ['Rivera Labs', [['planner', 'Planner'], ['coder', 'Coding Agent'], ['docs', 'Docs Agent']]],
+  ['Park Tools', [['reviewer', 'Review Agent'], ['lint', 'Lint Agent']]],
+  ['Oak Studio', [['tester', 'Test Agent']]]
+];
+function rvoRevoked(org) { return !!S.rvo.revoked[org]; }
+// Who from this organization is in the room now: its people (none in the demo's seed), then its agents still here.
+function rvoHere(org) {
+  if (rvoRevoked(org)) return [];
+  const inRoom = { planner: !S.left.planner, coder: !S.agentRemoved, reviewer: true };
+  const o = RVO_ORGS.find((x) => x[0] === org);
+  return (S.rvo.people[org] || []).concat(o ? o[1].filter((a) => inRoom[a[0]]).map((a) => a[1]) : []);
+}
+function rvoGone() { return RVO_ORGS.filter((o) => rvoRevoked(o[0])).flatMap((o) => o[1].map((a) => a[1])); }
+function rvoNames(list) { return list.length < 2 ? list.join('') : list.slice(0, -1).join(', ') + ' and ' + list[list.length - 1]; }
+// Why the button isn't offered, in the order the API checks: who may manage access, then (the own organization has no button) an admin among its people. null = offered.
+// An archived room doesn't refuse: the API lets an archived room lose participants and links.
+function rvoRefusal(org) {
+  if (!rmvManages()) return 'not_allowed';
+  if (S.rvo.admin[org] && S.as !== 'elena') return 'owner_only';
+  return null;
+}
+function rvoRows() {
+  if (!rmvManages()) return '';
+  const R = S.rvo; const owner = S.as === 'elena'; const room = 'Customer order tracker';
+  const own = '<div class="row" style="flex-wrap:wrap" data-rvo-row="own"><span class="av">' + esc(S.org.name.split(' ').map((w) => w[0]).join('').slice(0, 2)) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(S.org.name) + '</b> <span class="faint">\u00b7 Owns this workroom</span><br><span class="muted">This workroom belongs to it, so it can\u2019t be revoked.</span></span></div>';
+  return '<span class="label" style="display:block;margin-top:22px">Organizations \u00b7 ' + (owner ? 'only you and human admins see this' : 'only the owner and human admins see this') + '</span><div class="panel" data-rvo="list" style="margin-top:10px">' + own + RVO_ORGS.map((o) => {
+    const org = o[0]; const here = rvoHere(org); const done = rvoRevoked(org); const why = rvoRefusal(org);
+    const line = done ? 'Revoked \u00b7 just now. Its agents are under Removed: each needs Let it back before it can return. Only a new invitation lets new agents in.'
+      : (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' is' : ' are') + ' here.' : 'No one from ' + esc(org) + ' is here now.') +
+        (why === 'owner_only' ? ' Someone from it is an admin here, so only Elena Lopez, the owner, can revoke it.' : '');
+    const ctl = done || R.ask === org || why === 'owner_only' ? '' : '<button class="btn ghost danger" data-act="rvo-ask" data-o="' + esc(org) + '"' + (why ? ' disabled' : '') + '>Revoke organization</button>';
+    const confirm = R.ask === org && !done ? '<div class="confirm" style="flex-basis:100%"><b>Revoke ' + esc(org) + '?</b>' +
+      '<span class="muted">' + (here.length ? rvoNames(here.map(esc)) + (here.length === 1 ? ' leaves ' : ' leave ') + room + ' now.' + ' Tasks they\u2019re working on go back to Planned, and work they handed in can still be reviewed. History stays.' : 'No one from ' + esc(org) + ' is in ' + room + ' now.') + '</span>' +
+      '<span class="muted">Every agent ' + esc(org) + ' has had here, including any that already left, needs Let it back before it can return. ' + esc(org) + ' saying yes isn\u2019t enough.</span>' +
+      '<span class="muted">Invitations already sent to ' + esc(org) + ' stop working. Only a new invitation lets new agents in.</span>' +
+      '<span class="muted">Admins of ' + esc(org) + ' can no longer see what its agents do here. Any of them who have been in this workroom themselves never get it, even if ' + esc(org) + ' returns.</span>' +
+      '<div style="display:flex;gap:8px"><button class="btn primary" data-act="rvo-yes" data-o="' + esc(org) + '">Revoke ' + esc(org) + '</button><button class="btn ghost" data-act="rvo-cancel">Cancel</button></div></div>' : '';
+    return '<div class="row" style="flex-wrap:wrap" data-rvo-row="' + esc(org) + '"><span class="av">' + esc(org.split(' ').map((w) => w[0]).join('').slice(0, 2)) + '</span><span style="flex:1;min-width:200px"><b style="font-weight:600">' + esc(org) + '</b> <span class="faint">\u00b7 ' + (done ? 'Revoked' : 'Invited') + '</span><br><span class="muted">' + line + '</span></span>' + ctl + confirm + '</div>';
+  }).join('') + '</div>';
+}
+register({
+  state: { rvo: { ask: null, revoked: {}, people: {}, admin: {} } },
+  acts: {
+    'rvo-*': (a, el) => {
+      const R = S.rvo; const org = el.dataset.o; const o = RVO_ORGS.find((x) => x[0] === org);
+      if (a === 'rvo-cancel') { R.ask = null; return false; }
+      if (!o || rvoRevoked(org)) { R.ask = null; return false; }
+      const why = rvoRefusal(org);
+      if (why) {
+        R.ask = null;
+        if (why === 'owner_only') toast('Only the owner can revoke an organization that has an admin here. Nothing changed.');
+        return false;
+      }
+      if (a === 'rvo-ask') R.ask = org;
+      else if (a === 'rvo-yes' && R.ask === org) {
+        const here = rvoHere(org);
+        R.revoked[org] = true; R.ask = null; delete R.people[org];
+        if (org === 'Rivera Labs') S.agentRemoved = true;
+        // Each agent it had here is on the room's removal again, a cleared one included: no open Let it back or link survives.
+        for (const ag of o[1]) { delete S.rmv.cleared[ag[0]]; delete S.rmv.inv[ag[0]]; if (S.rmv.ask === ag[0]) S.rmv.ask = null; }
+        toast(org + ' revoked.' + (here.length ? ' ' + rvoNames(here) + ' left.' : ''));
+      }
+      return false;
+    }
   }
 });
 
@@ -6593,7 +6853,7 @@ function kAgentMcp(a) {
   return '<div class="head"><div><p class="faint" style="margin:0 0 4px"><a href="#k-agents" style="text-decoration:none">Your agents</a> /</p><h1 style="display:flex;align-items:center;gap:12px"><span class="av agent" style="width:34px;height:34px;font-size:12px">' + esc(a.av) + '</span>' + esc(a.name) + '</h1><p>Connected from Claude over MCP · you linked it · ' + a.rec + '</p></div></div>' +
     '<div class="task"><div class="task-main">' +
     '<section><h2 class="sec">Roles</h2><div class="panel">' + a.roles.map((r) => '<div class="row"><span style="flex:1;min-width:0"><b style="font-weight:500">' + r[0] + '</b><br><span class="faint" style="font-size:13px">' + r[1] + ' · ' + r[2] + '</span></span></div>').join('') + '</div></section>' +
-    cmSection('notes', a) + wlogSettings(a) +
+    cmSection('notes', a) + wakeSection('notes', a) + wlogSettings(a) +
     '</div><div class="side-col"><div class="panel props"><div class="prop"><span>State</span><span><span class="stage"><span class="dot" style="background:' + a.state[1] + '"></span>' + a.state[0] + '</span></span></div><div class="prop"><span>Connected</span><span>Claude, over MCP</span></div><div class="prop"><span>Runs</span><span>In your chat, not on this Mac</span></div></div></div></div>';
 }
 // Sam controls Notes Agent unless "what can go wrong" says someone else's account sent its latest command.
@@ -6697,7 +6957,7 @@ function render() {
 }
 function go(r) { S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (location.hash.slice(1) !== r) location.hash = r; else { S.route = r; render(); } }
 function toast(m) { S.toast = m; clearTimeout(S.toastT); S.toastT = setTimeout(() => { S.toast = ''; render(); }, 2600); }
-function fromHash() { S.inl = null; a2aLeave(); tstLeave(); S.dlv.ed = null; const h = location.hash.slice(1); const lk = linkFromHash(h); S.route = lk ? 'task' : VIEWS[h] ? h : 'home'; if (lk) { S.taskId = lk.id; S.flash = lk.anchor; earlierSeek(lk.id, lk.anchor); } S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); if (!linkScroll()) window.scrollTo(0, 0); }
+function fromHash() { S.inl = null; a2aLeave(); tstLeave(); wakeLeave(); S.dlv.ed = null; const h = location.hash.slice(1); const lk = linkFromHash(h); S.route = lk ? 'task' : VIEWS[h] ? h : 'home'; if (lk) { S.taskId = lk.id; S.flash = lk.anchor; earlierSeek(lk.id, lk.anchor); } S.drawer = null; S.modal = null; S.palette = false; S.userMenu = false; S.roomMenu = false; if (S.afterNav) { const f = S.afterNav; S.afterNav = null; f(); } render(); if (!linkScroll()) window.scrollTo(0, 0); }
 function startRun() {
   const r = S.run; r.state = 'running'; r.lines = []; r.pct = 0; clearInterval(r.timer);
   r.timer = setInterval(() => {

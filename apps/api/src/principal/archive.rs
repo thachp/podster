@@ -183,6 +183,33 @@ pub(super) fn capped_event(
     Ok(())
 }
 
+/// A person's change event on an agent, under the same cap counted for that person alone: at most so many of `kind` by
+/// `actor` in the window. Nobody's changes, the agent's own included, can use up another's count and leave their change
+/// unrecorded, and one person still can't grow the agent's events without end (the delta check of PR 1433). Counted from
+/// this Principal's own events in the same transaction, in the same table: no new schema.
+pub(super) fn capped_event_by_actor(
+    sql: &SqlStorage,
+    kind: &str,
+    actor: &str,
+    reason: &str,
+    now: i64,
+) -> R<()> {
+    use podster_core::change_events::{records_change_event, window_start};
+    exec(sql, EVENT_SCHEMA, vec![])?;
+    let recent = rows(
+        sql,
+        "SELECT COUNT(*) AS n FROM agent_event WHERE type = ? AND actor_id = ? AND created_at > ?",
+        vec![kind.into(), actor.into(), window_start(now).into()],
+    )?
+    .first()
+    .and_then(|r| r["n"].as_u64())
+    .unwrap_or(0);
+    if records_change_event(recent) {
+        event(sql, kind, actor, reason, now)?;
+    }
+    Ok(())
+}
+
 fn restore(sql: &SqlStorage, actor: &str, reason: &str, now: i64) -> R<()> {
     exec(
         sql,

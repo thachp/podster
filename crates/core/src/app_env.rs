@@ -20,6 +20,7 @@
 //!
 //! **Codes.** A refusal of a change reaches a caller as `error.code` (`setAppEnvVar`, `removeAppEnvVar`,
 //! `approveRelease`), so those are marked `errors`.
+use hmac::{Hmac, Mac};
 use sha2::{Digest, Sha256};
 
 use crate::preview::Environment;
@@ -382,6 +383,57 @@ pub fn value_hash(release_id: &str, name: &str, value: &str) -> String {
         .iter()
         .map(|b| format!("{b:02x}"))
         .collect()
+}
+
+/// Before every [`fingerprint_digest`]'s text, so it can never be read as a [`value_hash`] or another hash's.
+pub const FINGERPRINT_FORMAT: &str = "podster-app-env-fingerprint/1";
+
+/// The length, in bytes, of the subkey a secret's fingerprint digest is keyed with.
+pub const FINGERPRINT_KEY_BYTES: usize = 32;
+
+/// **What a request's idempotency fingerprint keeps of one value** (the design's rule 4; APP-ENV.md "Before secrets",
+/// item 1): never the value itself, only a digest over the format, the name and the value, each ended by NUL, as
+/// lower-case hexadecimal. `kind` is the kind the request names, `None` for anything not a kind the room knows.
+///
+/// - **A plain value** gets an unkeyed SHA-256. The room's people read it anyway, and the whole fingerprint was already an
+///   unkeyed hash of the body holding it.
+/// - **Anything else** (a secret, once the secret slice adds it, or a kind the room doesn't know) gets an HMAC-SHA256
+///   under `key`, a subkey of the sealing key, so a kept fingerprint can never confirm a guessed low-entropy value.
+///   With no key it gets **no digest at all** (`None`): the value is left out, never hashed unkeyed. That is the design's
+///   way before `APP_ENV_KEY` exists, when no secret can be set, so no record of one is ever kept; and after it, a
+///   retry made while the key is missing can never match a record made under it, which answers
+///   `idempotency_mismatch` rather than replay.
+///
+/// The match on the kind is exhaustive on purpose: a kind added later must say here which way it goes.
+pub fn fingerprint_digest(
+    kind: Option<EnvKind>,
+    name: &str,
+    value: &str,
+    key: Option<&[u8; FINGERPRINT_KEY_BYTES]>,
+) -> Option<String> {
+    let text = format!("{FINGERPRINT_FORMAT}\0{name}\0{value}\0");
+    let bytes: Vec<u8> = match kind {
+        Some(EnvKind::Plain) => Sha256::digest(text.as_bytes()).to_vec(),
+        // **A hard rule for the secret slice.** With no key this arm gives `None` for every value, so two sets of
+        // different secrets under one name share a fingerprint, and a retry with another secret would replay the first
+        // answer. That is safe only because no secret can be set without the key: the secret slice MUST refuse a secret
+        // set before `command_checked` runs whenever the subkey is missing, and must never store one without it.
+        None => {
+            let mut mac = <Hmac<Sha256> as Mac>::new_from_slice(key?).ok()?;
+            mac.update(text.as_bytes());
+            mac.finalize().into_bytes().to_vec()
+        }
+    };
+    Some(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+/// Whether a variable of this kind has its value given back in any answer, the stored replay of a change included
+/// (APP-ENV.md "Before secrets", item 1). A plain value is; a secret, once the secret slice adds it, never is. Exhaustive
+/// on purpose, so a kind added later must say.
+pub fn value_answered(kind: EnvKind) -> bool {
+    match kind {
+        EnvKind::Plain => true,
+    }
 }
 
 /// Why an approval's `env_version` is refused (the design's section 5).
